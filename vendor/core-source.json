@@ -1,10 +1,10 @@
 {
-  "version": "0.5.7-rc.160-preview.172",
-  "file": "agent-mc-world-0.5.7-rc.160-preview.172-a9b3ad6e.tgz",
-  "sha256": "a9b3ad6e5107d60ffc23c40c1434727436ddfd742472272120c95e3b3d658831",
+  "version": "0.5.7-rc.160-preview.173",
+  "file": "agent-mc-world-0.5.7-rc.160-preview.173-20cccb4c.tgz",
+  "sha256": "20cccb4c12d40369be8e26b6353bb825ca499d3c2b064acfc7762661908dee41",
   "repository": "https://github.com/jcs130/minecraft-ai-friend",
   "sourceDirectory": "packages/agent-mc-world",
-  "sourceCommit": "c1c5b55c9dd0805889d24e9f61b6d043d55d636c",
+  "sourceCommit": "c99ea4607d06a2486242ade5f0fca627bddee491",
   "integrationBranch": "main",
   "sourcePushed": true,
   "channel": "unpublished-candidate",
@@ -13,5 +13,5 @@
     "mode": "explicit-versioned-viewer-assets"
   },
   "registryPublished": false,
-  "rebuildNote": "Preserve breathing after an idle wet rescue and respect failed worksite approaches."
+  "rebuildNote": "Recall the last observed contents of the specified container in the active account and world."
 }
