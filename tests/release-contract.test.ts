@@ -20,6 +20,20 @@ describe('installable World', () => {
     const require = createRequire(import.meta.url);
     expect(require('agent-mc-world/package.json').version).toBe(source.version);
   });
+  it('exposes editable API 5 defaults and preserves optional notebook identity at preflight', () => {
+    const cfg = { ...worldDefinition.defaults(), host: 'example.test', username: 'visitor' };
+    expect(cfg).toMatchObject({
+      knowledge: { minedojo: { indexFile: '', retrieval: 'hybrid' } },
+      viewDistance: 12, memoryAgentId: '', localSkinEnabled: true,
+    });
+    const preflight = () => worldDefinition.preflight!({ cfg } as never);
+    expect(preflight).not.toThrow();
+    cfg.memoryAgentId = 'notebook-1';
+    expect(preflight).not.toThrow();
+    cfg.memoryAgentId = 'invalid\nidentifier';
+    expect(preflight).toThrow(/memoryAgentId/);
+  });
+
   it('constructs without connecting and observes the configured server and port', async () => {
     const cfg = { ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host: 'example.test', port: 25577, username: 'visitor' };
     assertMinecraftReady(cfg);

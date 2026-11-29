@@ -1,10 +1,10 @@
 {
-  "version": "0.5.7-rc.160-preview.173",
-  "file": "agent-mc-world-0.5.7-rc.160-preview.173-20cccb4c.tgz",
-  "sha256": "20cccb4c12d40369be8e26b6353bb825ca499d3c2b064acfc7762661908dee41",
+  "version": "0.5.7-rc.160-preview.175",
+  "file": "agent-mc-world-0.5.7-rc.160-preview.175-55b10661.tgz",
+  "sha256": "55b106615f8ac3f905d21f1de26a78c38e3cfba0825bada7c0592fc65a3cd243",
   "repository": "https://github.com/jcs130/minecraft-ai-friend",
   "sourceDirectory": "packages/agent-mc-world",
-  "sourceCommit": "c99ea4607d06a2486242ade5f0fca627bddee491",
+  "sourceCommit": "31295c3842defaa09bc8c4746171dca16b96ed8c",
   "integrationBranch": "main",
   "sourcePushed": true,
   "channel": "unpublished-candidate",
@@ -13,5 +13,5 @@
     "mode": "explicit-versioned-viewer-assets"
   },
   "registryPublished": false,
-  "rebuildNote": "Recall the last observed contents of the specified container in the active account and world."
+  "rebuildNote": "Consume listener state, acknowledged UDP writes and monotonic Opus pacing from the shared core."
 }

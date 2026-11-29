@@ -32,7 +32,11 @@ try {
       assert.equal(sdk.status().phase, 'disconnected');
       const world = MYMC.create({id:'mymc', cfg, dataDir, botDir:root, repoRoot:root, packageDir:root,
         timezone:'UTC', botName:'Fixture', secret:()=>'', storeSecret:()=>{}, persist:()=>{}, restart:async()=>{}});
-      assert.equal(world.tools().some(t => t.name === 'mymc_guide'), server === 'rpg');
+      const worldTools = world.tools();
+      assert.equal(worldTools.some(t => t.name === 'mymc_guide'), server === 'rpg');
+      const sdkListener = sdk.tools().find(t => t.name === 'mc_svc')?.parameters.properties.listenerUuid;
+      assert.equal(sdkListener?.format, 'uuid');
+      assert.equal(worldTools.find(t => t.name === 'mymc_svc')?.parameters.properties.listenerUuid?.format, 'uuid');
     } finally { await sdk.disconnect(); }
   }
   console.log('Installed SDK and World passed the three-profile isolation check.');

@@ -16,15 +16,26 @@ function adapterSchema(value: unknown): unknown {
 }
 type HostConfig = MinecraftClientConfig & HostCombatConfig & { hostDecisions?: HostCombatConfig['hostDecisions'] & { choice?: { decisionProvider?: string } } };
 
+// The API 5 settings panel persists a blank optional ID. Expose the core's omitted value
+// so an unconfigured Agent continues to read the notebook scoped to its own name.
+function coreConfig(cfg: HostConfig): HostConfig {
+  return new Proxy(cfg, {
+    get(target, key, receiver) {
+      if (key === 'hostDecisions') return undefined;
+      const value = Reflect.get(target, key, receiver);
+      return key === 'memoryAgentId' && typeof value === 'string' && !value.trim() ? undefined : value;
+    },
+  });
+}
+
+
 /** Host naming only. No game commands, server coordinates or RPG rules. */
 class CorticoMinecraftWorld extends MinecraftClientWorld {
   private fastCombat: HostCombatDriver | null = null;
   private readonly learning: WorldOperationLearning;
   override readonly id = 'mc';
   constructor(private readonly adapterOptions: MinecraftWorldOptions & { cfg: HostConfig }) {
-    super({ ...adapterOptions, cfg: new Proxy(adapterOptions.cfg, {
-      get: (target, key, receiver) => key === 'hostDecisions' ? undefined : Reflect.get(target, key, receiver),
-    }) });
+    super({ ...adapterOptions, cfg: coreConfig(adapterOptions.cfg) });
     this.learning = new WorldOperationLearning(adapterOptions.dataDir, () => this.requestFacts());
   }
   protected override choiceProvider() { return this.adapterOptions.cfg.hostDecisions?.choice?.decisionProvider?.trim() || undefined; }
@@ -88,8 +99,13 @@ class CorticoMinecraftWorld extends MinecraftClientWorld {
 
 export const MC: WorldDefinition<HostConfig> & { exclusiveResource: string } = {
   id: 'mc', label: '联机版我的世界', exclusiveResource: 'minecraft-client',
-  defaults: () => ({ ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), hostDecisions: { choice: { decisionProvider: '' } } }),
-  preflight: ctx => { const cfg = mountServerProfile(ctx.cfg); assertMinecraftReady(cfg); validateHostCombat(cfg); },
+  defaults: () => ({
+    ...structuredClone(MINECRAFT_CLIENT_DEFAULTS),
+    knowledge: { minedojo: { indexFile: '', retrieval: 'hybrid' } },
+    viewDistance: 12, memoryAgentId: '', localSkinEnabled: true,
+    hostDecisions: { choice: { decisionProvider: '' } },
+  }),
+  preflight: ctx => { const cfg = mountServerProfile(ctx.cfg); assertMinecraftReady(coreConfig(cfg)); validateHostCombat(cfg); },
   create: ctx => new CorticoMinecraftWorld({ cfg: mountServerProfile(ctx.cfg),
     timezone: ctx.timezone, botName: ctx.botName, dataDir: ctx.dataDir }),
 };
