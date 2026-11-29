@@ -9418,6 +9418,11 @@
           },
           "whisper": {
             "type": "boolean"
+          },
+          "listenerUuid": {
+            "type": "string",
+            "format": "uuid",
+            "description": "status: read one player’s server-reported SVC state; null means unknown."
           }
         }
       },
