@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-mc-task-agent",
-  "version": "0.1.0-dev.20261130.3",
+  "version": "0.1.0-dev.20261130.4",
   "type": "module",
   "description": "Official Cortico World bridge for the autonomous Minecraft core",
   "license": "MIT",

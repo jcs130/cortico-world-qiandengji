@@ -30,6 +30,8 @@
 - World 在 `mc-task-agent.result` 中回传原任务结果。需要查询或取消已知任务时，用 `mc_task_control` 携带同一回执里的三个标识和 `action: "status"` 或 `action: "cancel"`。旧连接的回执会被明确拒绝。
 - MC 核心核对动作终态并保留原生编号。当前 World 参数接入模型并转发其结果，带确定性目标校验的宿主可在核心 SDK 传入校验器。模型报告使用 `reported`。
 
+环境变化和身体反射沿用核心的投递优先级。昼夜与紧急状况可唤醒主人格，普通增量可以随批次送达。宿主分批渲染时读取当前连接的精简现场。执行中的子动作终态作为短证据搭车，完整目标结束才单独通知。原始游戏事件和回执可用其运行标识与游标追溯。
+
 游戏内沟通使用 `mc_chat {"text":"我在工作台旁。"}` 发公屏，或用 `mc_chat {"text":"我在工作台旁。","to":"PlayerName"}` 发给指定账号。使用 `mc_voice` 查看或发附近语音，使用 `mc_svc` 操作当前连接上的原生 Simple Voice Chat。`audio_handle` 可引用同一 Cortico 实例内已有的 PCM16 WAV。玩家聊天和转写进入 `mc-task-agent.chat`；发送侧的文字及语音回执只归档在 `mc-task-agent.communication`。发送完成表示客户端传输结束，接收端听感需要实测。
 
 对于使用原生 SVC 的服务器，在客户端配置的 `world.simpleVoiceChat` 显式启用 `enabled`，填写匹配版本的 `officialJar`，并按目标服务器设置 `udpPort`。`publicChatArtifactUrl` 指向演出扩展的语音素材服务基址。同一份公屏文字由核心通过 `/api/voice-artifacts` 获取 WAV，再由当前游戏连接的 SVC 播出。需要接收语音转写时配置 `transcriptionEndpoint`。私聊和游戏命令保留各自的文字投递范围。

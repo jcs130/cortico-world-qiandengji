@@ -9,6 +9,7 @@ import {
   type MinecraftTaskResponsesOptions,
 } from 'agent-mc-world/client';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
+import { currentScene, EVIDENCE, minecraftObservation, OBSERVATION, SNAPSHOT } from './observation.ts';
 
 interface Options {
   enabled: boolean;
@@ -92,6 +93,9 @@ const definition: WorldDefinition<Options> = {
       { type: TASK_RESULT, description: { zh: '原任务的执行终态。', en: 'Terminal result of the original task.' } },
       { type: GAME_CHAT, description: { zh: '同一游戏连接收到的玩家消息。', en: 'Player message from the same game connection.' } },
       { type: GAME_COMMUNICATION, description: { zh: '游戏文字及语音发送回执，仅归档。', en: 'Archived evidence for game chat and voice delivery.' } },
+      { type: OBSERVATION, description: { zh: '当前服务器的世界变化、环境提示或身体反射。', en: 'Native world changes, scene cues or reflexes from this game connection.' } },
+      { type: SNAPSHOT, description: { zh: '随事件批次采样当前位置、环境、身体与队列。', en: 'Current place, environment, body and queue sampled at event delivery.' }, trigger: 'piggyback', tags: ['snapshot'] },
+      { type: EVIDENCE, description: { zh: '原生子动作终态，随批次送达。', en: 'Native action terminals delivered with the next batch.' }, trigger: 'piggyback' },
     ],
   },
   create(context): World {
@@ -168,14 +172,62 @@ const definition: WorldDefinition<Options> = {
         const instanceScope = minecraftScope(options.cfg, cfg.scopeLabel);
         const current = () => active?.lease === lease;
         const requests = new Map<string, RequestScope>();
+        let pendingScene: { key: string; at: number; after: number } | undefined;
+        let lastScene: { key: string; at: number } | undefined;
+        const armScene = (key: string | undefined, eventTime?: string) => {
+          const now = Date.now();
+          if (!key) return;
+          const observedAt = eventTime ? Date.parse(eventTime) : NaN;
+          const after = Number.isFinite(observedAt) ? observedAt : now - 1500;
+          if (pendingScene?.key === key && now - pendingScene.at < 300_000) {
+            pendingScene.after = Math.max(pendingScene.after, after);
+            return;
+          }
+          if (lastScene?.key === key && now - lastScene.at < 10_000) return;
+          const ticket = { key, at: now, after };
+          pendingScene = ticket;
+          const meta: Record<string, unknown> = { ...instanceScope, world: key };
+          worldHost.pushDeferred({
+            type: SNAPSHOT, tags: ['snapshot'], senderKey: context.id, origin: 'external', meta,
+            render: () => {
+              if (pendingScene !== ticket) return null;
+              pendingScene = undefined;
+              if (!current()) return null;
+              const status = body.status();
+              const scope = observedScope(instanceScope, status.facts);
+              if (status.connection?.ready !== true || scope.world !== key) return null;
+              // The native engine refreshes its own facts cache. An immediate
+              // cue can arrive first; skip the older scene instead of delaying
+              // the cue or calling a model-visible read tool to refresh it.
+              const scene = currentScene(status.facts, Math.max(ticket.after, Date.now() - 1500));
+              if (!scene) return null;
+              lastScene = { key, at: Date.now() };
+              Object.assign(meta, scope);
+              return `${scopePrefix(scope)} [当前现场]\n${scene}`;
+            },
+          }, { trigger: 'piggyback' });
+        };
         const body = new MinecraftAgentClient({
           ...options, log,
           resolveBlob: handle => current() ? worldHost.blob(handle) : null,
           eventObservers: [(event, facts) => {
+            if (!current() || event.run !== body.journal.run) return;
             const message = minecraftCommunicationEvent(event);
-            if (!current() || !message) return;
+            if (!message) {
+              const observation = minecraftObservation(event);
+              if (!observation) return;
+              const scope = observedScope(instanceScope, facts());
+              armScene(scope.world, event.ts);
+              void worldHost.pushEvent({
+                type: observation.type, ts: event.ts, source: context.id, origin: event.origin,
+                senderKey: context.id, text: `${scopePrefix(scope)} ${observation.text}`,
+                meta: { ...scope, nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
+              }, { trigger: observation.trigger }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
+              return;
+            }
             const incoming = message.kind === 'incoming';
             const scope = observedScope(instanceScope, facts(), message.meta.deliveryWorld);
+            if (incoming) armScene(scope.world, message.ts);
             void worldHost.pushEvent({
               type: incoming ? GAME_CHAT : GAME_COMMUNICATION, ts: message.ts, source: context.id, origin: message.origin,
               senderKey: message.senderKey, text: `${scopePrefix(scope)} ${message.text}`,
@@ -199,6 +251,7 @@ const definition: WorldDefinition<Options> = {
             const stale = !sameGeneration(request.execution, body.executionState());
             const scope = stale ? request.scope : observedScope(instanceScope, body.status().facts);
             const startedWorld = request.scope.world;
+            if (!stale) armScene(scope.world);
             await worldHost.pushEvent({
               type: TASK_RESULT, ts: new Date().toISOString(), source: context.id, origin: 'internal', senderKey: context.id,
               text: JSON.stringify({ id, run: result.run, status: result.status, ...scope, startedWorld,
@@ -209,7 +262,10 @@ const definition: WorldDefinition<Options> = {
           },
         });
         active = { lease, body, worker, task, scope: instanceScope, requests };
-        try { await body.connect(); }
+        try {
+          await body.connect();
+          if (current()) armScene(observedScope(instanceScope, body.status().facts).world);
+        }
         catch (error) { if (current()) active = undefined; throw error; }
       },
       async stop() {

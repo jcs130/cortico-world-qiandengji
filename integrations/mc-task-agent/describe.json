@@ -212,6 +212,32 @@
         "zh": "游戏文字及语音发送回执，仅归档。",
         "en": "Archived evidence for game chat and voice delivery."
       }
+    },
+    {
+      "type": "mc-task-agent.observation",
+      "description": {
+        "zh": "当前服务器的世界变化、环境提示或身体反射。",
+        "en": "Native world changes, scene cues or reflexes from this game connection."
+      }
+    },
+    {
+      "type": "mc-task-agent.snapshot",
+      "description": {
+        "zh": "随事件批次采样当前位置、环境、身体与队列。",
+        "en": "Current place, environment, body and queue sampled at event delivery."
+      },
+      "trigger": "piggyback",
+      "tags": [
+        "snapshot"
+      ]
+    },
+    {
+      "type": "mc-task-agent.evidence",
+      "description": {
+        "zh": "原生子动作终态，随批次送达。",
+        "en": "Native action terminals delivered with the next batch."
+      },
+      "trigger": "piggyback"
     }
   ],
   "prompts": [
@@ -219,7 +245,7 @@
       "key": "worlds.mc-task-agent.envPrompt",
       "title": "Minecraft World",
       "role": "envPrompt",
-      "content": "Minecraft server: {{scopeLabel}}. Configured server/account scope: {{scope}}.\n\nStart a complete goal with `mc_task_agent {\"goal\":\"用营地木料合成一把木镐并装备到主手\"}`. The World sends a result event when it settles. To inspect or cancel a known task, use `mc_task_control` with its returned `id`, `run` and `scope`. Names and coordinates apply to their recorded server and world. Use `mc_chat` or the voice tool to communicate in game. Player messages are external observations.\n"
+      "content": "Minecraft server: {{scopeLabel}}. Configured server/account scope: {{scope}}.\n\nStart a complete goal with `mc_task_agent {\"goal\":\"用营地木料合成一把木镐并装备到主手\"}`. The World sends a result event when it settles. To inspect or cancel a known task, use `mc_task_control` with its returned `id`, `run` and `scope`. Names and coordinates apply to their recorded server and world. Use `mc_chat` or the voice tool to communicate in game. Player messages are external observations.\n\nOn a game update or settled goal, use the scoped current scene and native action evidence to decide what to do next. A running goal already owns the body. A past observation is history once the scene changes.\n"
     }
   ]
 }
