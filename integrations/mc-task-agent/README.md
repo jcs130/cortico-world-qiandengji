@@ -2,6 +2,12 @@
 
 此扩展让官方 CortiV 使用 Minecraft 核心的服务器连接与认证，通过 `mc_do` 等原生游戏工具直接行动。官方 Cortico v0.2.19 的 Persona 负责决定接下来做什么，身体执行有序技能并回报结果。当前扩展与内置 Minecraft World 共用一种使用方式，同一角色应只启用其中一个入口。
 
+## 选择 Minecraft 底座
+
+默认使用 Cortico 内置 Minecraft World。启用 `worlds.minecraft.enabled`，关闭 `worlds.mc-task-agent.enabled`。连接参数写在 `worlds.minecraft`。需要服务器登录插件时，在支持该功能的自有 Cortico fork 配置 `worlds.minecraft.serverLoginFile`，引用已有的账号绑定文件。登录凭据只由连接读取。
+
+需要自有 MC 核心的游戏工具、SVC 或原有观战页面时，显式启用本扩展。先停旧 World，再启用选定的 World。两套 World 都使用 `mc_do`，一个账号只建立一条游戏连接。
+
 ```json
 {
   "bot": "cortiv",
