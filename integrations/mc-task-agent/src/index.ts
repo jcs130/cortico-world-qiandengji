@@ -63,10 +63,17 @@ const definition: WorldDefinition<Options> = {
         const body = new MinecraftAgentClient({
           ...options, log,
           eventObservers: [event => {
-            if (!host || event.origin !== 'external' || !event.senderKey || event.type !== 'minecraft.chat') return;
+            const meta = event.meta;
+            if (!host || event.origin !== 'external' || !event.senderKey || event.type !== 'minecraft.chat'
+              || event.contextDelivery === 'archive-only' || meta?.channel === 'system'
+              || meta?.outgoing === true || meta?.direction === 'outgoing') return;
             void host.pushEvent({
               type: GAME_CHAT, ts: event.ts, source: context.id, origin: 'external',
               senderKey: event.senderKey, text: event.text,
+              meta: {
+                channel: meta?.channel, uname: meta?.uname, senderUuid: meta?.senderUuid,
+                speakerOrigin: meta?.speakerOrigin, identityEvidence: meta?.identityEvidence,
+              },
             }).catch(error => log.warn('Minecraft chat event delivery failed', { error: String(error) }));
           }],
         });
