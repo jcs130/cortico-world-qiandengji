@@ -1,8 +1,8 @@
 {
   "name": "cortico-world-mc-task-agent",
-  "version": "0.1.0-dev.20261130.4",
+  "version": "0.1.0-dev.20261130.5",
   "type": "module",
-  "description": "Official Cortico World bridge for the autonomous Minecraft core",
+  "description": "Cortico Minecraft World adapter for authenticated server connections",
   "license": "MIT",
   "keywords": ["cortico-world", "minecraft"],
   "main": "./src/index.ts",

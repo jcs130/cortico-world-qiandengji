@@ -1,8 +1,6 @@
-# Minecraft 任务 World
+# Minecraft World 服务器适配
 
-此 World 使用 Cortico v0.2.19 的官方 World API 6。Cortico 继续运行 CortiV 和自己的对话循环。World 接受一条完整目标，把执行交给 `agent-mc-world`，用原任务编号回传终态。
-
-选任意已授权的 Minecraft 实例。比较官方基线时启用 `worlds.minecraft`；试用任务 World 时，把它禁用并启用 `worlds.mc-task-agent`。同一角色只挂载一个身体。此包使用独立的 `agent-mc-world` 客户端配置，沿用该配置中已明确选择的服务端档案和认证方式。
+此扩展让官方 CortiV 使用 Minecraft 核心的服务器连接与认证，通过 `mc_do` 等原生游戏工具直接行动。官方 Cortico v0.2.19 的 Persona 负责决定接下来做什么，身体执行有序技能并回报结果。当前扩展与内置 Minecraft World 共用一种使用方式，同一角色应只启用其中一个入口。
 
 ```json
 {
@@ -12,28 +10,18 @@
     "mc-task-agent": {
       "enabled": true,
       "scopeLabel": "TIG 小鱼服",
-      "clientConfig": "private/minecraft-client.json",
-      "model": "your-configured-model",
-      "modelUrl": "http://127.0.0.1:4000/v1/responses",
-      "modelSecret": "MC_MODEL_KEY",
-      "reasoningEffort": "none"
+      "clientConfig": "private/minecraft-client.json"
     }
   }
 }
 ```
 
-`clientConfig` 的相对路径从部署目录解析。`modelSecret` 是 Cortico 私有环境中已有的变量名，匿名端点可留空。连接模型由 MC 核心使用，宿主可以沿用它原有的模型。初次构建用共享核心的已验证候选归档。当前版本为本地集成试验。
+`clientConfig` 的相对路径从部署目录解析，沿用 Minecraft 核心配置选中的服务器档案和认证。工具仅作用于该档案的连接。按档案、地址和账号生成的公开范围标识附在游戏动作和现场回执上。底层提供证据时附上当前维度。可通过事件的身体运行编号和游标追溯原生记录。
 
-请按部署填写 `scopeLabel`。旧配置可省略并由 SDK 选择的服务器档案派生显示名。任务、回执和游戏聊天带有独立的 `scope`，通过当前档案、连接地址和账号生成。SDK 可提供证据时，附上脱敏的 `realm` 标识和接收端的精确世界键 `world`。跨服的同名玩家和同坐标没有共同身份。旧连接的迟到结果保持原归属，留作核对。
+- `mc_do {"steps":[{"skill":"goto","at":[2,64,0]}]}` 立即回报受理。等待 `mc-task-agent.evidence` 的原生动作终态，或主动用 `mc_queue` 读取当前队列。动作结束可以继续接下一组动作。
+- `mc_goal`、`mc_map` 和 `mc_blueprint` 记录当前世界里的目标、路标和蓝图。用 `mc_bag`、`mc_check`、`mc_view_map` 查看现状，用 `mc_stop` 中止身体的动作。涉及服主权限的传送由服务器配置管理。
+- 昼夜和身体反射按原生优先级投递。现场摘要随该批次送达，读取早于事件的缓存时等待下次有效读数。任务动作为完成或受阻的原生结果，长程目标由主人格按事实判断。
 
-- 提交 `mc_task_agent {"goal":"用营地物资做一把木镐并拿在主手"}`。游戏连接和宿主调用提供任务身份，受理回执含 `scope`、`id`、`run`。
-- World 在 `mc-task-agent.result` 中回传原任务结果。需要查询或取消已知任务时，用 `mc_task_control` 携带同一回执里的三个标识和 `action: "status"` 或 `action: "cancel"`。旧连接的回执会被明确拒绝。
-- MC 核心核对动作终态并保留原生编号。当前 World 参数接入模型并转发其结果，带确定性目标校验的宿主可在核心 SDK 传入校验器。模型报告使用 `reported`。
+游戏内沟通使用 `mc_chat {"text":"我在工作台旁。"}` 发公屏，用 `mc_chat {"text":"我在工作台旁。","to":"PlayerName"}` 发给对应账号。 `mc_voice` 负责附近语音， `mc_svc` 负责当前连接上的 Simple Voice Chat。 `audio_handle` 可引用同一 Cortico 实例内已有的 PCM16 WAV。玩家聊天和转写进入 `mc-task-agent.chat`，发送侧回执仅归档在 `mc-task-agent.communication`。
 
-环境变化和身体反射沿用核心的投递优先级。昼夜与紧急状况可唤醒主人格，普通增量可以随批次送达。宿主分批渲染时读取当前连接的精简现场。执行中的子动作终态作为短证据搭车，完整目标结束才单独通知。原始游戏事件和回执可用其运行标识与游标追溯。
-
-游戏内沟通使用 `mc_chat {"text":"我在工作台旁。"}` 发公屏，或用 `mc_chat {"text":"我在工作台旁。","to":"PlayerName"}` 发给指定账号。使用 `mc_voice` 查看或发附近语音，使用 `mc_svc` 操作当前连接上的原生 Simple Voice Chat。`audio_handle` 可引用同一 Cortico 实例内已有的 PCM16 WAV。玩家聊天和转写进入 `mc-task-agent.chat`；发送侧的文字及语音回执只归档在 `mc-task-agent.communication`。发送完成表示客户端传输结束，接收端听感需要实测。
-
-对于使用原生 SVC 的服务器，在客户端配置的 `world.simpleVoiceChat` 显式启用 `enabled`，填写匹配版本的 `officialJar`，并按目标服务器设置 `udpPort`。`publicChatArtifactUrl` 指向演出扩展的语音素材服务基址。同一份公屏文字由核心通过 `/api/voice-artifacts` 获取 WAV，再由当前游戏连接的 SVC 播出。需要接收语音转写时配置 `transcriptionEndpoint`。私聊和游戏命令保留各自的文字投递范围。
-
-官方 N.E.K.O. v0.9.1 示例把单条自然语言任务交给独立游戏 Agent，并按 `task_id` 回传结果。这里使用同一职责边界和 Cortico 原生事件接口。[N.E.K.O. 官方示例](https://github.com/Project-N-E-K-O/N.E.K.O/blob/v0.9.1/plugin/plugins/game_agent_minecraft/README.md)
+原生 SVC 由客户端档案的 `world.simpleVoiceChat` 配置。要给公屏文字配音，可把 `publicChatArtifactUrl` 指向演出扩展的素材服务。发送回执记录的是本地传输，游戏接收端听感仍需实测。
