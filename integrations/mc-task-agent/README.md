@@ -4,9 +4,9 @@
 
 ## 选择 Minecraft 底座
 
-默认使用 Cortico 内置 Minecraft World。启用 `worlds.minecraft.enabled`，关闭 `worlds.mc-task-agent.enabled`。连接参数写在 `worlds.minecraft`。需要服务器登录插件时，在支持该功能的自有 Cortico fork 配置 `worlds.minecraft.serverLoginFile`，引用已有的账号绑定文件。登录凭据只由连接读取。
+默认使用 Cortico 内置 Minecraft World。启用 `worlds.minecraft.enabled`，关闭 `worlds.mc-task-agent.enabled`。在自有 Cortico fork 中配置 `worlds.minecraft.serverLoginFile` 引用账号绑定文件，用 `connectedServicesProfileFile` 接入现有的增强观战和语音档案。
 
-需要自有 MC 核心的游戏工具、SVC 或原有观战页面时，显式启用本扩展。先停旧 World，再启用选定的 World。两套 World 都使用 `mc_do`，一个账号只建立一条游戏连接。
+内置 World 的 `controlMode` 默认 `direct`，`worker` 则由目标执行者调用相同的游戏队列。模式变化在重载后生效，两种模式使用同一个认证档案和相同的观战、SVC 配置。需要 SDK 的游戏执行器时可显式选择本扩展，先停止内置 World。
 
 ```json
 {
