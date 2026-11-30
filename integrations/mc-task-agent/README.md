@@ -27,4 +27,8 @@
 - World 将原任务结果以 `mc-task-agent.result` 事件传回。需要显式查看或取消时使用回执里的 `id`、`run`，配合 `status` 或 `cancel`。
 - MC 核心核对动作终态并保留原生编号。当前 World 参数接入模型并转发其结果，带确定性目标校验的宿主可在核心 SDK 传入校验器。模型报告使用 `reported`。
 
+游戏内沟通使用 `mc_chat {"text":"我在工作台旁。"}` 发公屏，或用 `mc_chat {"text":"我在工作台旁。","to":"PlayerName"}` 发给指定账号。使用 `mc_voice` 查看或发附近语音，使用 `mc_svc` 操作当前连接上的原生 Simple Voice Chat。`audio_handle` 可引用同一 Cortico 实例内已有的 PCM16 WAV。玩家聊天和转写进入 `mc-task-agent.chat`；发送侧的文字及语音回执只归档在 `mc-task-agent.communication`。发送完成表示客户端传输结束，接收端听感需要实测。
+
+对于使用原生 SVC 的服务器，在客户端配置的 `world.simpleVoiceChat` 显式启用 `enabled`，填写匹配版本的 `officialJar`，并按目标服务器设置 `udpPort`。`publicChatArtifactUrl` 指向演出扩展的语音素材服务基址。同一份公屏文字由核心通过 `/api/voice-artifacts` 获取 WAV，再由当前游戏连接的 SVC 播出。需要接收语音转写时配置 `transcriptionEndpoint`。私聊和游戏命令保留各自的文字投递范围。
+
 官方 N.E.K.O. v0.9.1 示例把单条自然语言任务交给独立游戏 Agent，并按 `task_id` 回传结果。这里使用同一职责边界和 Cortico 原生事件接口。[N.E.K.O. 官方示例](https://github.com/Project-N-E-K-O/N.E.K.O/blob/v0.9.1/plugin/plugins/game_agent_minecraft/README.md)

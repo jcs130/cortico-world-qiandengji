@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-mc-task-agent",
-  "version": "0.1.0-dev.20261130",
+  "version": "0.1.0-dev.20261130.1",
   "type": "module",
   "description": "Official Cortico World bridge for the autonomous Minecraft core",
   "license": "MIT",
@@ -9,6 +9,6 @@
   "engines": { "node": ">=22" },
   "cortico": { "kind": "world", "api": 6, "tags": ["game", "external-setup"], "describe": "describe.json" },
   "files": ["src", "describe.json", "README.md"],
-  "dependencies": { "agent-mc-world": "0.5.7-rc.160-preview.175" },
+  "dependencies": { "agent-mc-world": "0.5.7-rc.160-preview.176" },
   "peerDependencies": { "cortico": ">=0.2.19 <0.3.0" }
 }
