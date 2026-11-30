@@ -1,0 +1,86 @@
+{
+  "tools": [
+    {
+      "name": "mc_task_agent",
+      "description": "Give the connected Minecraft Agent an entire goal. Start returns immediately. Read status or cancel using the returned run and the same id. Completion means game evidence was verified; a model-only conclusion is reported.",
+      "tags": [
+        "act"
+      ],
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "status",
+              "cancel"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          }
+        },
+        "if": {
+          "properties": {
+            "action": {
+              "const": "start"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "goal"
+          ]
+        },
+        "else": {
+          "required": [
+            "id",
+            "run"
+          ],
+          "not": {
+            "required": [
+              "goal"
+            ]
+          }
+        }
+      },
+      "summary": {
+        "zh": "提交整项游戏任务或查看同一任务的结果。",
+        "en": "Submit a complete Minecraft goal or check its result."
+      }
+    }
+  ],
+  "events": [
+    {
+      "type": "mc-task-agent.result",
+      "description": {
+        "zh": "原任务的执行终态。",
+        "en": "Terminal result of the original task."
+      }
+    },
+    {
+      "type": "mc-task-agent.chat",
+      "description": {
+        "zh": "同一游戏连接收到的玩家消息。",
+        "en": "Player message from the same game connection."
+      }
+    }
+  ]
+}
