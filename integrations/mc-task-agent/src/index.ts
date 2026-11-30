@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { WorldDefinition } from 'cortico/world.ts';
@@ -26,12 +27,26 @@ const GAME_CHAT = 'mc-task-agent.chat';
 const GAME_COMMUNICATION = 'mc-task-agent.communication';
 const scopeDocs = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
 const taskTool = {
-  ...MINECRAFT_TASK_AGENT_TOOL,
-  description: MINECRAFT_TASK_AGENT_TOOL.description + ' Pass scope from the original receipt to assert the same server/account binding.',
+  name: MINECRAFT_TASK_AGENT_TOOL.name,
+  tags: MINECRAFT_TASK_AGENT_TOOL.tags,
+  description: 'Start one new goal on the current Minecraft server. Supply only goal; the receipt gives id, run and scope. The original result arrives as an event.',
   parameters: {
-    ...MINECRAFT_TASK_AGENT_TOOL.parameters,
+    type: 'object', additionalProperties: false, required: ['goal'],
     properties: {
-      ...MINECRAFT_TASK_AGENT_TOOL.parameters.properties,
+      goal: MINECRAFT_TASK_AGENT_TOOL.parameters.properties.goal,
+    },
+  },
+};
+const controlTool = {
+  name: 'mc_task_control',
+  tags: MINECRAFT_TASK_AGENT_TOOL.tags,
+  description: 'Check or cancel an existing Minecraft task. Copy id, run and scope exactly from its receipt. A new goal goes to mc_task_agent with goal only.',
+  parameters: {
+    type: 'object', additionalProperties: false, required: ['action', 'id', 'run', 'scope'],
+    properties: {
+      action: { type: 'string', enum: ['status', 'cancel'] },
+      id: MINECRAFT_TASK_AGENT_TOOL.parameters.properties.id,
+      run: MINECRAFT_TASK_AGENT_TOOL.parameters.properties.run,
       scope: { type: 'string', pattern: '^mc:[0-9a-f]{24}$' },
     },
   },
@@ -68,7 +83,10 @@ const definition: WorldDefinition<Options> = {
   describe: {
     tools: [{
       ...taskTool,
-      summary: { zh: '提交整项游戏任务或查看同一任务的结果。', en: 'Submit a complete Minecraft goal or check its result.' },
+      summary: { zh: '提交一个新的游戏目标。', en: 'Submit one new Minecraft goal.' },
+    }, {
+      ...controlTool,
+      summary: { zh: '按原回执查询或取消游戏任务。', en: 'Check or cancel a Minecraft task with its original receipt.' },
     }, ...communicationTools.map(({ tool, summary }) => ({ ...tool, summary }))],
     events: [
       { type: TASK_RESULT, description: { zh: '原任务的执行终态。', en: 'Terminal result of the original task.' } },
@@ -100,24 +118,41 @@ const definition: WorldDefinition<Options> = {
         async handler(args, ctx) {
           const instance = active;
           if (!instance) return { text: 'Minecraft World is not connected.', failed: true };
-          const { scope, ...taskArgs } = args;
-          if (scope !== undefined && scope !== instance.scope.scope) {
-            return { text: `${scopePrefix(instance.scope)} Task scope mismatch. Current scope is ${instance.scope.scope}.`, failed: true };
+          const { goal } = args;
+          if (Object.keys(args).some(key => key !== 'goal') || typeof goal !== 'string' || !goal.trim() || goal.length > 4_000) {
+            return { text: 'To start a new task use mc_task_agent {"goal":"your game goal"} only. To check or cancel, use mc_task_control and copy id, run and scope from the original receipt.', failed: true };
           }
-          const id = typeof taskArgs.id === 'string' ? taskArgs.id : ctx.callId;
-          const capture = id && taskArgs.action === 'start' && !instance.requests.has(id);
-          const currentScope = observedScope(instance.scope, instance.body.status().facts);
-          if (capture && id) instance.requests.set(id, { execution: instance.body.executionState(), scope: currentScope });
+          const id = ctx.callId ?? randomUUID();
+          const original = instance.requests.get(id);
+          const scope = original?.scope ?? observedScope(instance.scope, instance.body.status().facts);
+          if (!original) instance.requests.set(id, { execution: instance.body.executionState(), scope });
           let admitted = false;
           try {
-            const reply = await instance.task.handler(taskArgs, { role: ctx.role, log, signal: ctx.signal, callId: ctx.callId });
+            const reply = await instance.task.handler({ action: 'start', id, goal }, { role: ctx.role, log, signal: ctx.signal, callId: ctx.callId });
             if (typeof reply === 'string' || reply.failed || !reply.data) return toWorldOutcome(reply);
             admitted = true;
-            const taskScope = (id ? instance.requests.get(id)?.scope : undefined) ?? currentScope;
-            return toWorldOutcome({ ...reply, text: JSON.stringify({ ...reply.data, ...taskScope }) });
+            return toWorldOutcome({ ...reply, text: JSON.stringify({ ...reply.data, ...scope }) });
           } finally {
-            if (capture && id && !admitted) instance.requests.delete(id);
+            if (!original && !admitted) instance.requests.delete(id);
           }
+        },
+      }, {
+        ...controlTool,
+        async handler(args, ctx) {
+          const instance = active;
+          if (!instance) return { text: 'Minecraft World is not connected.', failed: true };
+          const { action, id, run, scope } = args;
+          if ((action !== 'status' && action !== 'cancel') || typeof id !== 'string' || typeof run !== 'string' || typeof scope !== 'string') {
+            return { text: 'Use status or cancel and copy id, run and scope from the same original task receipt.', failed: true };
+          }
+          if (scope !== instance.scope.scope || run !== instance.body.journal.run) {
+            return { text: `${scopePrefix(instance.scope)} That receipt belongs to a different server or connection run. No task was started or retried.`, failed: true };
+          }
+          const original = instance.requests.get(id);
+          if (!original) return { text: 'Unknown task ID in this run. Copy the ID from an actual receipt or wait for its result event.', failed: true };
+          const reply = await instance.task.handler({ action, id, run }, { role: ctx.role, log, signal: ctx.signal, callId: ctx.callId });
+          if (typeof reply === 'string' || reply.failed || !reply.data) return toWorldOutcome(reply);
+          return toWorldOutcome({ ...reply, text: JSON.stringify({ ...reply.data, ...original.scope }) });
         },
       }, ...communicationTools.map(({ tool }): ReturnType<World['tools']>[number] => ({
         ...tool,

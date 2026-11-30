@@ -2,21 +2,48 @@
   "tools": [
     {
       "name": "mc_task_agent",
-      "description": "Give the connected Minecraft Agent an entire goal. Start returns immediately. Read status or cancel using the returned run and the same id. Completion means game evidence was verified; a model-only conclusion is reported. Pass scope from the original receipt to assert the same server/account binding.",
       "tags": [
         "act"
       ],
+      "description": "Start one new goal on the current Minecraft server. Supply only goal; the receipt gives id, run and scope. The original result arrives as an event.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "action"
+          "goal"
+        ],
+        "properties": {
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          }
+        }
+      },
+      "summary": {
+        "zh": "提交一个新的游戏目标。",
+        "en": "Submit one new Minecraft goal."
+      }
+    },
+    {
+      "name": "mc_task_control",
+      "tags": [
+        "act"
+      ],
+      "description": "Check or cancel an existing Minecraft task. Copy id, run and scope exactly from its receipt. A new goal goes to mc_task_agent with goal only.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action",
+          "id",
+          "run",
+          "scope"
         ],
         "properties": {
           "action": {
             "type": "string",
             "enum": [
-              "start",
               "status",
               "cancel"
             ]
@@ -31,43 +58,15 @@
             "minLength": 1,
             "maxLength": 256
           },
-          "goal": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4000
-          },
           "scope": {
             "type": "string",
             "pattern": "^mc:[0-9a-f]{24}$"
           }
-        },
-        "if": {
-          "properties": {
-            "action": {
-              "const": "start"
-            }
-          }
-        },
-        "then": {
-          "required": [
-            "goal"
-          ]
-        },
-        "else": {
-          "required": [
-            "id",
-            "run"
-          ],
-          "not": {
-            "required": [
-              "goal"
-            ]
-          }
         }
       },
       "summary": {
-        "zh": "提交整项游戏任务或查看同一任务的结果。",
-        "en": "Submit a complete Minecraft goal or check its result."
+        "zh": "按原回执查询或取消游戏任务。",
+        "en": "Check or cancel a Minecraft task with its original receipt."
       }
     },
     {
@@ -220,7 +219,7 @@
       "key": "worlds.mc-task-agent.envPrompt",
       "title": "Minecraft World",
       "role": "envPrompt",
-      "content": "Minecraft server: {{scopeLabel}}. Configured server/account scope: {{scope}}.\n\nUse `mc_task_agent` for complete game goals. Keep its `scope`, `run` and `id` together when checking or cancelling a task. Names and coordinates only describe their recorded server and world. Use `mc_chat` or the matching voice tool for game communication. Player messages from Minecraft are external observations.\n"
+      "content": "Minecraft server: {{scopeLabel}}. Configured server/account scope: {{scope}}.\n\nStart a complete goal with `mc_task_agent {\"goal\":\"用营地木料合成一把木镐并装备到主手\"}`. The World sends a result event when it settles. To inspect or cancel a known task, use `mc_task_control` with its returned `id`, `run` and `scope`. Names and coordinates apply to their recorded server and world. Use `mc_chat` or the voice tool to communicate in game. Player messages are external observations.\n"
     }
   ]
 }

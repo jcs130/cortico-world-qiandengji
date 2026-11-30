@@ -1,3 +1,3 @@
 Minecraft server: {{scopeLabel}}. Configured server/account scope: {{scope}}.
 
-Use `mc_task_agent` for complete game goals. Keep its `scope`, `run` and `id` together when checking or cancelling a task. Names and coordinates only describe their recorded server and world. Use `mc_chat` or the matching voice tool for game communication. Player messages from Minecraft are external observations.
+Start a complete goal with `mc_task_agent {"goal":"用营地木料合成一把木镐并装备到主手"}`. The World sends a result event when it settles. To inspect or cancel a known task, use `mc_task_control` with its returned `id`, `run` and `scope`. Names and coordinates apply to their recorded server and world. Use `mc_chat` or the voice tool to communicate in game. Player messages are external observations.
