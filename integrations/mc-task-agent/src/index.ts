@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { WorldDefinition } from 'cortico/world.ts';
 import {
   MinecraftAgentClient, MinecraftTaskWorker, MINECRAFT_TASK_AGENT_TOOL, MINECRAFT_CHAT_TOOL,
@@ -6,6 +7,7 @@ import {
   createMinecraftTaskAgentTool, createResponsesTaskDecider, loadMinecraftClientConfig, nullLogger,
   type MinecraftTaskResponsesOptions,
 } from 'agent-mc-world/client';
+import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
 
 interface Options {
   enabled: boolean;
@@ -13,14 +15,27 @@ interface Options {
   model: string;
   modelUrl: string;
   modelSecret: string;
+  scopeLabel: string;
   reasoningEffort: NonNullable<MinecraftTaskResponsesOptions['reasoningEffort']>;
 }
 type World = ReturnType<WorldDefinition<Options>['create']>;
-type Host = Parameters<World['start']>[0];
+type RequestScope = { execution: Pick<ReturnType<MinecraftAgentClient['executionState']>, 'run' | 'generation'>; scope: MinecraftScope };
 
 const TASK_RESULT = 'mc-task-agent.result';
 const GAME_CHAT = 'mc-task-agent.chat';
 const GAME_COMMUNICATION = 'mc-task-agent.communication';
+const scopeDocs = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
+const taskTool = {
+  ...MINECRAFT_TASK_AGENT_TOOL,
+  description: MINECRAFT_TASK_AGENT_TOOL.description + ' Pass scope from the original receipt to assert the same server/account binding.',
+  parameters: {
+    ...MINECRAFT_TASK_AGENT_TOOL.parameters,
+    properties: {
+      ...MINECRAFT_TASK_AGENT_TOOL.parameters.properties,
+      scope: { type: 'string', pattern: '^mc:[0-9a-f]{24}$' },
+    },
+  },
+};
 const communicationTools = [
   { tool: MINECRAFT_CHAT_TOOL, summary: { zh: '发送游戏公屏或私聊。', en: 'Send Minecraft public chat or a private message.' } },
   { tool: PROXIMITY_VOICE_TOOL, summary: { zh: '使用当前服务器配置的附近语音。', en: 'Use the nearby voice route configured for the current server.' } },
@@ -40,16 +55,19 @@ const definition: WorldDefinition<Options> = {
   id: 'mc-task-agent',
   label: 'Minecraft 任务',
   defaults: () => ({
-    enabled: false, clientConfig: '', model: '', modelUrl: '', modelSecret: '', reasoningEffort: 'none',
+    enabled: false, clientConfig: '', model: '', modelUrl: '', modelSecret: '', scopeLabel: '', reasoningEffort: 'none',
   }),
   preflight({ cfg }) {
     if (!cfg.clientConfig.trim() || !cfg.model.trim() || !cfg.modelUrl.trim()) {
       throw new Error('Minecraft task World requires clientConfig, model and modelUrl.');
     }
+    if (typeof cfg.scopeLabel !== 'string' || /[\x00-\x1f\x7f]/.test(cfg.scopeLabel) || cfg.scopeLabel.length > 64) {
+      throw new Error('Minecraft task scopeLabel must be a single label of at most 64 characters.');
+    }
   },
   describe: {
     tools: [{
-      ...MINECRAFT_TASK_AGENT_TOOL,
+      ...taskTool,
       summary: { zh: '提交整项游戏任务或查看同一任务的结果。', en: 'Submit a complete Minecraft goal or check its result.' },
     }, ...communicationTools.map(({ tool, summary }) => ({ ...tool, summary }))],
     events: [
@@ -60,18 +78,46 @@ const definition: WorldDefinition<Options> = {
   },
   create(context): World {
     const { cfg } = context;
-    let host: Host | undefined;
-    let active: { body: MinecraftAgentClient; worker: MinecraftTaskWorker; task: ReturnType<typeof createMinecraftTaskAgentTool> } | undefined;
+    let active: {
+      lease: symbol;
+      body: MinecraftAgentClient;
+      worker: MinecraftTaskWorker;
+      task: ReturnType<typeof createMinecraftTaskAgentTool>;
+      scope: MinecraftScope;
+      requests: Map<string, RequestScope>;
+    } | undefined;
     const log = nullLogger();
     return {
       id: context.id,
-      envPromptVars: () => null,
+      envPromptVars: () => ({ scopeLabel: active?.scope.scopeLabel || cfg.scopeLabel || 'Minecraft',
+        scope: active?.scope.scope ?? 'not connected' }),
+      webUi: () => ({ promptDocs: [{
+        key: 'worlds.mc-task-agent.envPrompt', title: 'Minecraft World', description: 'Scope and game tool contract.',
+        path: scopeDocs, role: 'envPrompt',
+      }] }),
       tools: () => [{
-        ...MINECRAFT_TASK_AGENT_TOOL,
+        ...taskTool,
         async handler(args, ctx) {
-          if (!active) return { text: 'Minecraft World is not connected.', failed: true };
-          const reply = await active.task.handler(args, { role: ctx.role, log, signal: ctx.signal, callId: ctx.callId });
-          return toWorldOutcome(reply);
+          const instance = active;
+          if (!instance) return { text: 'Minecraft World is not connected.', failed: true };
+          const { scope, ...taskArgs } = args;
+          if (scope !== undefined && scope !== instance.scope.scope) {
+            return { text: `${scopePrefix(instance.scope)} Task scope mismatch. Current scope is ${instance.scope.scope}.`, failed: true };
+          }
+          const id = typeof taskArgs.id === 'string' ? taskArgs.id : ctx.callId;
+          const capture = id && taskArgs.action === 'start' && !instance.requests.has(id);
+          const currentScope = observedScope(instance.scope, instance.body.status().facts);
+          if (capture && id) instance.requests.set(id, { execution: instance.body.executionState(), scope: currentScope });
+          let admitted = false;
+          try {
+            const reply = await instance.task.handler(taskArgs, { role: ctx.role, log, signal: ctx.signal, callId: ctx.callId });
+            if (typeof reply === 'string' || reply.failed || !reply.data) return toWorldOutcome(reply);
+            admitted = true;
+            const taskScope = (id ? instance.requests.get(id)?.scope : undefined) ?? currentScope;
+            return toWorldOutcome({ ...reply, text: JSON.stringify({ ...reply.data, ...taskScope }) });
+          } finally {
+            if (capture && id && !admitted) instance.requests.delete(id);
+          }
         },
       }, ...communicationTools.map(({ tool }): ReturnType<World['tools']>[number] => ({
         ...tool,
@@ -83,17 +129,22 @@ const definition: WorldDefinition<Options> = {
       async start(worldHost) {
         if (active) return;
         const options = loadMinecraftClientConfig(resolve(context.botDir, cfg.clientConfig));
+        const lease = Symbol(context.id);
+        const instanceScope = minecraftScope(options.cfg, cfg.scopeLabel);
+        const current = () => active?.lease === lease;
+        const requests = new Map<string, RequestScope>();
         const body = new MinecraftAgentClient({
           ...options, log,
-          resolveBlob: handle => host?.blob(handle) ?? null,
-          eventObservers: [event => {
+          resolveBlob: handle => current() ? worldHost.blob(handle) : null,
+          eventObservers: [(event, facts) => {
             const message = minecraftCommunicationEvent(event);
-            if (!host || !message) return;
+            if (!current() || !message) return;
             const incoming = message.kind === 'incoming';
-            void host.pushEvent({
+            const scope = observedScope(instanceScope, facts(), message.meta.deliveryWorld);
+            void worldHost.pushEvent({
               type: incoming ? GAME_CHAT : GAME_COMMUNICATION, ts: message.ts, source: context.id, origin: message.origin,
-              senderKey: message.senderKey, text: message.text,
-              meta: { ...message.meta, communicationKind: message.kind },
+              senderKey: message.senderKey, text: `${scopePrefix(scope)} ${message.text}`,
+              meta: { ...message.meta, ...scope, communicationKind: message.kind },
             }, incoming ? { trigger: message.trigger } : { deliver: false })
               .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
           }],
@@ -107,19 +158,26 @@ const definition: WorldDefinition<Options> = {
         const task = createMinecraftTaskAgentTool(worker, {
           currentRun: () => body.journal.run,
           async onSettled(id, result) {
-            await host?.pushEvent({
+            if (!current()) return;
+            const request = requests.get(id);
+            if (!request || result.run !== request.execution.run) return;
+            const stale = !sameGeneration(request.execution, body.executionState());
+            const scope = stale ? request.scope : observedScope(instanceScope, body.status().facts);
+            const startedWorld = request.scope.world;
+            await worldHost.pushEvent({
               type: TASK_RESULT, ts: new Date().toISOString(), source: context.id, origin: 'internal', senderKey: context.id,
-              text: JSON.stringify({ id, run: result.run, status: result.status, summary: result.summary,
+              text: JSON.stringify({ id, run: result.run, status: result.status, ...scope, startedWorld,
+                summary: `${scopePrefix(scope)} ${result.summary}`,
                 executions: result.steps.flatMap(step => step.execution ? [step.execution] : []) }),
-            }, { trigger: 'flush' });
+              meta: { ...scope, startedWorld, scopeStale: stale },
+            }, stale ? { deliver: false } : { trigger: 'flush' });
           },
         });
-        host = worldHost;
-        try { await body.connect(); active = { body, worker, task }; }
-        catch (error) { host = undefined; throw error; }
+        active = { lease, body, worker, task, scope: instanceScope, requests };
+        try { await body.connect(); }
+        catch (error) { if (current()) active = undefined; throw error; }
       },
       async stop() {
-        host = undefined;
         const previous = active;
         active = undefined;
         try { await previous?.worker.close(); }

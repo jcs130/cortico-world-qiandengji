@@ -11,6 +11,7 @@
     "minecraft": { "enabled": false },
     "mc-task-agent": {
       "enabled": true,
+      "scopeLabel": "TIG 小鱼服",
       "clientConfig": "private/minecraft-client.json",
       "model": "your-configured-model",
       "modelUrl": "http://127.0.0.1:4000/v1/responses",
@@ -23,8 +24,10 @@
 
 `clientConfig` 的相对路径从部署目录解析。`modelSecret` 是 Cortico 私有环境中已有的变量名，匿名端点可留空。连接模型由 MC 核心使用，宿主可以沿用它原有的模型。初次构建用共享核心的已验证候选归档。当前版本为本地集成试验。
 
+请按部署填写 `scopeLabel`。旧配置可省略并由 SDK 选择的服务器档案派生显示名。任务、回执和游戏聊天带有独立的 `scope`，通过当前档案、连接地址和账号生成。SDK 可提供证据时，附上脱敏的 `realm` 标识和接收端的精确世界键 `world`。跨服的同名玩家和同坐标没有共同身份。旧连接的迟到结果保持原归属，留作核对。
+
 - 提交 `mc_task_agent {"action":"start","goal":"用营地物资做一把木镐并拿在主手"}`。受理回执含 `id` 和 `run`。
-- World 将原任务结果以 `mc-task-agent.result` 事件传回。需要显式查看或取消时使用回执里的 `id`、`run`，配合 `status` 或 `cancel`。
+- World 将原任务结果以 `mc-task-agent.result` 事件传回。查看或取消时携带回执里的 `scope`、`id`、`run`，配合 `status` 或 `cancel`。显式提供的 `scope` 与当前绑定不符时，World 拒绝调用。
 - MC 核心核对动作终态并保留原生编号。当前 World 参数接入模型并转发其结果，带确定性目标校验的宿主可在核心 SDK 传入校验器。模型报告使用 `reported`。
 
 游戏内沟通使用 `mc_chat {"text":"我在工作台旁。"}` 发公屏，或用 `mc_chat {"text":"我在工作台旁。","to":"PlayerName"}` 发给指定账号。使用 `mc_voice` 查看或发附近语音，使用 `mc_svc` 操作当前连接上的原生 Simple Voice Chat。`audio_handle` 可引用同一 Cortico 实例内已有的 PCM16 WAV。玩家聊天和转写进入 `mc-task-agent.chat`；发送侧的文字及语音回执只归档在 `mc-task-agent.communication`。发送完成表示客户端传输结束，接收端听感需要实测。

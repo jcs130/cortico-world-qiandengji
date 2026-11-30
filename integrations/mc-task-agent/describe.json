@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "mc_task_agent",
-      "description": "Give the connected Minecraft Agent an entire goal. Start returns immediately. Read status or cancel using the returned run and the same id. Completion means game evidence was verified; a model-only conclusion is reported.",
+      "description": "Give the connected Minecraft Agent an entire goal. Start returns immediately. Read status or cancel using the returned run and the same id. Completion means game evidence was verified; a model-only conclusion is reported. Pass scope from the original receipt to assert the same server/account binding.",
       "tags": [
         "act"
       ],
@@ -35,6 +35,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 4000
+          },
+          "scope": {
+            "type": "string",
+            "pattern": "^mc:[0-9a-f]{24}$"
           }
         },
         "if": {
@@ -209,6 +213,14 @@
         "zh": "游戏文字及语音发送回执，仅归档。",
         "en": "Archived evidence for game chat and voice delivery."
       }
+    }
+  ],
+  "prompts": [
+    {
+      "key": "worlds.mc-task-agent.envPrompt",
+      "title": "Minecraft World",
+      "role": "envPrompt",
+      "content": "Minecraft server: {{scopeLabel}}. Configured server/account scope: {{scope}}.\n\nUse `mc_task_agent` for complete game goals. Keep its `scope`, `run` and `id` together when checking or cancelling a task. Names and coordinates only describe their recorded server and world. Use `mc_chat` or the matching voice tool for game communication. Player messages from Minecraft are external observations.\n"
     }
   ]
 }
