@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-rc.6
+
+- 采用共享 Minecraft 核心 `0.5.7-rc.160-preview.204`，包含熔炉投料确认与烹炼状态修复。
+
 ## 0.1.0-rc.5
 
 - Install Multiplayer Minecraft from one World archive.
