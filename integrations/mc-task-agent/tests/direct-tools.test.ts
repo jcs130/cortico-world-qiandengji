@@ -42,6 +42,9 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
     const compact = JSON.stringify(exposed.find(tool => tool.name === name)!.parameters).length;
     assert.ok(compact < full / 2, `${name}: ${compact} vs. ${full}`);
   }
+  const activeDirect26 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
+  const direct26Chars = exposed.filter(t => activeDirect26.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
+  assert.ok(direct26Chars < 46000, `Expected active 26 tools < 46000 chars, got ${direct26Chars}`);
 });
 
 test('a fresh World starts disabled with an empty custom connection and a compatible advanced profile field', () => {

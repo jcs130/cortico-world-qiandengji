@@ -16,6 +16,8 @@ const directNames = [
   'mc_script', 'mc_help', 'mc_tool_help', 'mc_review_view', 'mc_analyze', 'mc_blueprint_submit',
 ] as const;
 
+const coreToolNames = new Set(['mc_do', 'mc_observe', 'mc_script', 'mc_bag', 'mc_queue', 'mc_stop']);
+
 export const worldTools = [
   ...directNames.map(name => {
     const tool = MINECRAFT_TOOL_DECLS.find(declaration => declaration.name === name);
@@ -28,8 +30,11 @@ export const worldTools = [
     .replaceAll('minecraft.analysis', 'mc-task-agent.analysis');
   // Move repeated annotations behind shared SDK help. Inline structural
   // constraints and top-level parameter instructions remain in the prefix.
+  const limits = coreToolNames.has(name)
+    ? { descriptionChars: 600, parameterChars: 350 }
+    : { descriptionChars: 240, parameterChars: 120 };
   const projected = compactToolSchema({ name, description: documented }, parameters, {
-    helpTool: 'mc_tool_help', descriptionChars: 1200, parameterChars: 5000,
+    helpTool: 'mc_tool_help', ...limits,
     collapseProperties: Infinity, nestedCollapseProperties: Infinity,
   });
   return { name, description: projected.description, parameters: projected.schema as typeof parameters,
@@ -51,7 +56,7 @@ export const qiandengjiTools = nativeDeclarations.filter(tool => qiandengjiNames
   const name = publicPackName(tool.name);
   const describe = (text: string) => text.replace(/\bmymc_([a-z][a-z0-9_]*)\b/gu, 'mc_$1');
   const projected = compactToolSchema({ name, description: describe(tool.description) }, tool.parameters, {
-    helpTool: 'mc_tool_help', descriptionChars: 1200, parameterChars: 5000,
+    helpTool: 'mc_tool_help', descriptionChars: 240, parameterChars: 120,
     collapseProperties: Infinity, nestedCollapseProperties: Infinity,
   });
   // Keep literal enum/pattern values and examples within the schema intact.
