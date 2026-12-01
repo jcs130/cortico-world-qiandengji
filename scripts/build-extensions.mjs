@@ -1,4 +1,4 @@
-/** Build the public API 6 World and private API 5 compatibility adapter. */
+/** Build the public API 6 World, with the private API 5 adapter by default. */
 import { build, transform } from 'esbuild';
 import { cp, mkdir, readFile, readdir, writeFile, rm, mkdtemp } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import ts from 'typescript';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const publicOnly = process.argv.includes('--public-only');
 const walk = async dir => (await Promise.all((await readdir(dir, { withFileTypes: true })).map(e =>
   e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]))).flat();
 const pack = join(root, 'packages/qiandengji');
@@ -41,14 +42,15 @@ for (const source of await walk(sourceBase)) {
   }
   await writeFile(target, text);
 }
-for (const folder of ['adapters/cortico', 'integrations/qiandengji']) {
+const worldFolders = publicOnly ? ['integrations/qiandengji'] : ['adapters/cortico', 'integrations/qiandengji'];
+for (const folder of worldFolders) {
   const base = join(root, folder);
   const browserName = folder === 'integrations/qiandengji' ? 'webui' : 'console';
   await rm(join(base, 'dist'), { recursive: true, force: true });
   await mkdir(join(base, 'dist'), { recursive: true });
   await build({ entryPoints: [join(root, 'src/console-client.ts')], outfile: join(base, `dist/${browserName}.js`),
     bundle: true, format: 'esm', platform: 'browser', target: 'es2022' });
-  await cp(join(root, 'adapters/cortico/console/style.css'), join(base, `dist/${browserName}.css`));
+  await cp(join(root, 'src/console/style.css'), join(base, `dist/${browserName}.css`));
   await cp(join(root, 'LICENSE'), join(base, 'LICENSE'));
   await writeFile(join(base, 'dist/verify.mjs'), `import {readFile,access} from 'node:fs/promises';
 const root=new URL('../',import.meta.url),p=JSON.parse(await readFile(new URL('package.json',root),'utf8'));
@@ -112,7 +114,9 @@ try {
   if (dirname(temporary) !== resolve(tmpdir()) || !temporary.split(/[\\/]/).at(-1).startsWith('mymc-describe-')) throw Error('Invalid description temporary path');
   await rm(temporary, { recursive: true, force: true });
 }
-console.log('Built neutral server pack, API 6 public World and private compatibility adapter; no host framework enters the server pack.');
+console.log(publicOnly
+  ? 'Built neutral server pack and public API 6 World.'
+  : 'Built neutral server pack, public API 6 World and private compatibility adapter.');
 
 // Emit the neutral server contract from its real source graph, without the host adapter.
 const configFile = ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile);

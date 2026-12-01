@@ -3,7 +3,7 @@
   "include": [
     "src/console-client.ts",
     "src/connection-panel.ts",
-    "adapters/cortico/console/**/*.ts"
+    "src/console/**/*.ts"
   ],
   "exclude": ["node_modules", "dist", "adapters/**/tests/**"]
 }

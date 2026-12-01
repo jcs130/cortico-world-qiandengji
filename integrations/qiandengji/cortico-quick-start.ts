@@ -3,7 +3,7 @@ import { parseMinecraftServerAddress, prepareMinecraftViewerAssets, type ViewerA
 import { join } from 'node:path';
 import type { MymcConfigSection } from './config.ts';
 import { mymcLoginName, mymcServerConfig, mymcServerProfiles, mymcSelectedServer } from './config.ts';
-import type { WorldContext } from '../../adapters/cortico/types.ts';
+import type { WorldContext } from '../../src/cortico-world-types.ts';
 import { QiandengjiPortalAccess } from './portal-access.ts';
 
 /** Host setup only. No independent game loop, model configuration or credential copies. */

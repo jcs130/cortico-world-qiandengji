@@ -1,5 +1,5 @@
 import type { WebUiClientBundle } from 'cortico/web/shared/client-panel.ts';
-import minecraftBundle from '../adapters/cortico/console/client.ts';
+import minecraftBundle from './console/client.ts';
 import { connectionPanel } from './connection-panel.ts';
 import { quickStartPanel } from './quick-start-panel.ts';
 import {storageMigrationPanel} from './storage-panel.ts';
