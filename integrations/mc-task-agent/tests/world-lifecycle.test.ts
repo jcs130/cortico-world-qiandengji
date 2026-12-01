@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import type { WorldContext } from 'cortico/world.ts';
+import { MinecraftAgentClient, nullLogger } from 'agent-mc-world/client';
+import definition from '../src/index.ts';
+
+type World = ReturnType<typeof definition.create>;
+
+function fixture(t: TestContext, presentationActivity = false) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mc-task-world-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'client.json'), JSON.stringify({ dataDir: './body', world: {
+    host: 'sandbox.invalid', username: 'TestPlayer', version: '1.21.1', viewerSpeechSourceId: 'fixture-viewer',
+  } }));
+  const cfg = { ...definition.defaults(), enabled: true, clientConfig: 'client.json', scopeLabel: 'Sandbox', presentationActivity };
+  const context: WorldContext<typeof cfg> = { cfg, id: definition.id, botName: 'Test Persona', timezone: 'UTC', botDir: dataDir,
+    dataDir, packageDir: dataDir, repoRoot: dataDir, secret: () => '', storeSecret() {}, persist() {}, restart: async () => {} };
+  const world = definition.create(context);
+  const host: Parameters<World['start']>[0] = {
+    log: nullLogger(), async pushEvent({ blobs: _blobs, ...event }) { return { ...event, cursor: 1, origin: event.origin ?? 'external' }; },
+    pushDeferred() {}, drainPendingEvents: async () => [], reportUsage() {}, blob: () => null,
+    store: { get: () => undefined, latestCursor: () => 0, range: () => [], around: () => [], grep: () => [] },
+    modelFacts: { model: () => 'fixture', accepts: () => false, contextWindow: () => undefined },
+  };
+  return { world, host };
+}
+
+test('the adapter uses one SDK body and speech bypasses a pending main tool', async t => {
+  const { world, host } = fixture(t);
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  const disconnect = t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'beginTurn', () => ({ id: 'turn-a' }));
+  const endTurn = t.mock.method(MinecraftAgentClient.prototype, 'endTurn', async () => {});
+  let finish: (() => void) | undefined;
+  const actionRunning = new Promise<void>(resolve => { finish = resolve; });
+  const call = t.mock.method(MinecraftAgentClient.prototype, 'call', async (name: string) => {
+    if (name === 'mc_do') await actionRunning;
+    return { text: name === 'mc_do' || name === 'mc_analyze' ? 'Task accepted' : 'Chat sent' };
+  });
+  const tool = (name: string) => world.tools().find(item => item.name === name)!;
+  const role = { role: 'main', round: 1, log: host.log };
+  assert.deepEqual(await tool('mc_bag').handler({}, role), { text: 'Minecraft World is not connected.', failed: true });
+  await world.start(host);
+  await world.start(host);
+  const signal = new AbortController().signal;
+  const action = tool('mc_do').handler({ steps: [{ skill: 'goto', at: [2, 64, 0] }] },
+    { ...role, callId: 'action-1', signal });
+  await Promise.resolve();
+  assert.deepEqual(await tool('mc_chat').handler({ text: 'hello' }, { ...role, callId: 'chat-1', signal }), { text: 'Chat sent' });
+  assert.match((await tool('mc_analyze').handler({ op: 'battle' }, { ...role, callId: 'analysis-1', signal }) as { text: string }).text, /Task accepted$/);
+  assert.deepEqual(call.mock.calls.map(access => access.arguments[2]), [
+    { requestId: 'action-1', signal, turnId: 'turn-a' }, { requestId: 'chat-1', signal, turnId: undefined },
+    { requestId: 'analysis-1', signal, turnId: undefined },
+  ]);
+  finish?.();
+  assert.match((await action as { text: string }).text, /^\[Minecraft · Sandbox\]\nTask accepted$/);
+  world.onTurnEnded?.();
+  await world.stop();
+  await world.stop();
+  assert.equal(connect.mock.callCount(), 1);
+  assert.equal(disconnect.mock.callCount(), 1);
+  assert.deepEqual(endTurn.mock.calls[0]?.arguments, ['turn-a']);
+  assert.equal(connect.mock.calls[0]?.this, disconnect.mock.calls[0]?.this);
+});
+
+test('a failed SDK startup disconnects the same body before trying again', async t => {
+  const { world, host } = fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => { throw new Error('test startup failed'); });
+  const disconnect = t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  await assert.rejects(() => world.start(host), /test startup failed/);
+  await world.stop();
+  assert.equal(disconnect.mock.callCount(), 1);
+});
+
+test('Stage receives only verified scoped samples, archived without waking the Agent', async t => {
+  const { world, host } = fixture(t, true);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const observedAt = Date.now();
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready: true }, facts: {
+    world: { key: 'minecraft:fixture_world', source: 'vanilla-login', dimensionType: 'minecraft:overworld' },
+    performanceActivity: { mode: 'travel', observedAt, activityId: 'walk-1', scopeId: 'native-private-scope' },
+  } }));
+  const push = t.mock.method(host, 'pushEvent');
+  await world.start(host);
+  try {
+    assert.equal(push.mock.callCount(), 1);
+    const [event, options] = push.mock.calls[0].arguments;
+    assert.deepEqual(options, { deliver: false });
+    assert.equal(event.type, 'mc-task-agent.activity');
+    assert.equal(event.source, 'mc-task-agent');
+    assert.equal(event.ts, new Date(observedAt).toISOString());
+    assert.equal(event.meta?.world, 'minecraft:fixture_world');
+    assert.equal(event.meta?.dimension, 'minecraft:overworld');
+    assert.deepEqual(event.meta?.performanceActivity, {
+      source: 'mc-task-agent', activityId: 'walk-1', observedAt, mode: 'travel',
+      scopeId: (event.meta?.performanceActivity as { scopeId?: string }).scopeId,
+    });
+    assert.match((event.meta?.performanceActivity as { scopeId: string }).scopeId, /^[a-f0-9]{64}$/);
+  } finally {
+    await world.stop();
+  }
+});
