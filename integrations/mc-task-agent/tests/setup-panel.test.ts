@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readSetupAuth, setupAuthPanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLamps } from '../src/setup-panel.ts';
+
+test('stock World settings provide labeled server presets, blank advanced override and no password field', () => {
+  const group = setupConfigGroup('zh');
+  assert.equal(group.owner, 'world:mc-task-agent');
+  const fields = group.schema.properties;
+  const prefix = 'worlds.mc-task-agent.';
+  const choices = setupConfigOptions(fields[prefix + 'serverPreset']['x-options']!, 'zh');
+  assert.deepEqual(choices.map(row => row.value).sort(), ['custom', 'qiandengji', 'tig']);
+  assert.deepEqual(setupConfigOptions(fields[prefix + 'auth']['x-options']!, 'en').map(row => row.value),
+    ['', 'microsoft', 'offline']);
+  assert.equal(fields[prefix + 'loginConfigFile']['x-path']?.kind, 'file');
+  assert.equal(Object.keys(fields).some(key => /password|token|secret/i.test(key)), false);
+  assert.ok(Object.values(fields).every(field => field['x-hot'] === false));
+  assert.equal(setupDefaults.username, '');
+  assert.equal(setupDefaults.auth, '');
+  assert.equal(setupDefaults.viewerPort, 0);
+  assert.deepEqual(setupConfigOptions('unknown', 'en'), []);
+});
+
+test('connection lamps distinguish disconnected, connecting, ready and changed settings', () => {
+  assert.equal(setupLamps({ configured: false }, 'en')[0].state, 'offline');
+  assert.equal(setupLamps({ configured: true, phase: 'retrying' }, 'en')[0].state, 'loading');
+  assert.equal(setupLamps({ configured: true, ready: true }, 'en')[0].state, 'online');
+  assert.match(setupLamps({ configured: true, ready: true, needsRestart: true }, 'en')[0].hint ?? '', /Restart/);
+});
+
+test('operator POST returns only a current Microsoft device challenge for the actual agent account', async () => {
+  assert.equal(setupAuthPanel().id, 'account');
+  assert.equal(setupAuthPanel().getMethods, undefined);
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const challenge = {
+    verificationUri: 'https://www.microsoft.com/link', userCode: 'AB12-34CD', expiresAt,
+    deviceCode: 'must-not-leave-sdk', accessToken: 'must-not-leave-sdk',
+  };
+  const state = {
+    configuredAuthentication: { agent: 'microsoft' },
+    connection: { accounts: {
+      observer: { mode: 'microsoft', phase: 'awaiting-user', challenge },
+      agent: { mode: 'microsoft', phase: 'awaiting-user', challenge, detail: 'must-not-leave-sdk' },
+    } },
+    facts: { text: 'must-not-leave-sdk' },
+  };
+  assert.deepEqual(await readSetupAuth(async () => state), {
+    phase: 'awaiting-user',
+    challenge: { verificationUri: challenge.verificationUri, userCode: challenge.userCode, expiresAt },
+  });
+  for (const uri of [
+    'javascript:alert(1)', 'http://www.microsoft.com/link', 'https://www.microsoft.com.evil.test/link',
+    'https://www.microsoft.com/link?code=AB12', 'https://www.microsoft.com:8080/link',
+  ]) {
+    challenge.verificationUri = uri;
+    assert.deepEqual(await readSetupAuth(async () => state), { phase: 'connecting' });
+  }
+  challenge.verificationUri = 'https://www.microsoft.com/link';
+  challenge.expiresAt = new Date(Date.now() - 10_000).toISOString();
+  assert.deepEqual(await readSetupAuth(async () => state), { phase: 'connecting' });
+  state.connection.accounts.agent.mode = 'offline';
+  state.configuredAuthentication.agent = 'offline';
+  assert.deepEqual(await readSetupAuth(async () => state), { phase: 'offline' });
+  assert.deepEqual(await readSetupAuth(async () => { throw new Error('must-not-leave-sdk'); }), { phase: 'unavailable' });
+  assert.deepEqual(await readSetupAuth(), { phase: 'inactive' });
+});
+
+test('account panel uses only its POST status method and clears a stale or removed device code', async () => {
+  const module = await import(new URL('../src/setup-webui.mjs', import.meta.url).href);
+  class Element {
+    readonly children: Element[] = [];
+    textContent = '';
+    hidden = false;
+    href = '';
+    append(...children: Element[]) { this.children.push(...children); }
+    setAttribute() {}
+    removeAttribute(name: string) { if (name === 'href') this.href = ''; }
+  }
+  const doc = { createElement: () => new Element(), createTextNode: () => new Element() };
+  const root = Object.assign(new Element(), { ownerDocument: doc });
+  const controller = new AbortController();
+  let poll: (() => void) | undefined;
+  const calls: Array<[string, unknown[]]> = [];
+  let reply: unknown = { phase: 'awaiting-user', challenge: { verificationUri: 'https://www.microsoft.com/link',
+    userCode: 'AB12-34CD', expiresAt: new Date(Date.now() + 60_000).toISOString() } };
+  module.default.panels.account.mount({
+    root, language: 'en', signal: controller.signal,
+    interval(fn: () => void) { poll = fn; },
+    async invoke(method: string, args: unknown[]) { calls.push([method, args]); return reply; },
+  });
+  await Promise.resolve();
+  const challenge = root.children[2];
+  const [code, , link] = challenge.children;
+  assert.equal(code.textContent, 'AB12-34CD');
+  assert.equal(link.href, 'https://www.microsoft.com/link');
+  assert.equal(challenge.hidden, false);
+  reply = { phase: 'ready' };
+  poll?.();
+  await Promise.resolve();
+  assert.equal(challenge.hidden, true);
+  assert.equal(code.textContent, '');
+  assert.equal(link.href, '');
+  controller.abort();
+  poll?.();
+  assert.deepEqual(calls, [['status', []], ['status', []]]);
+});
