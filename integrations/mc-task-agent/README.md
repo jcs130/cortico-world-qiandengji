@@ -1,6 +1,56 @@
-# Minecraft World 服务器适配
+# 联机版我的世界
 
-此扩展让官方 CortiV 使用共享 Minecraft 核心的连接、认证和动作工具。门槛为 Cortico v0.2.20 World API 6。主人格直接提交 `mc_do` 等请求，单一 `MinecraftAgentClient` 执行有序技能并回报结果。挂载时关掉内置 `minecraft` World，避免同一账号重复连接或注册重名工具。
+让 CortiV 在你选择的 Java 服务器里生存、探索、建造和聊天。使用 [Cortico v0.2.20](https://github.com/Pal-AI-Lab/Cortico/releases/tag/v0.2.20) 的 World API 6 和共享 Minecraft 核心。
+
+## 安装
+
+在 Cortico 目录打开 PowerShell，运行下面的命令。使用另一个扩展目录的部署会读取 `CORTICO_EXTENSIONS_DIR`。重新打开 Cortico 后，从设置打开「联机 Minecraft」。
+
+```powershell
+$extensions = if ($env:CORTICO_EXTENSIONS_DIR) { $env:CORTICO_EXTENSIONS_DIR } else { Join-Path $PWD 'extensions' }
+New-Item -ItemType Directory -Force $extensions | Out-Null
+$workspace = Join-Path $extensions 'pnpm-workspace.yaml'
+if (!(Test-Path -LiteralPath $workspace)) { New-Item -ItemType File -Path $workspace | Out-Null }
+$core = 'https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.202/agent-mc-world-0.5.7-rc.160-preview.202.tgz'
+$world = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-task-agent-v0.1.0-rc.2/cortico-world-mc-task-agent-0.1.0-rc.2.tgz'
+corepack pnpm --dir $extensions add $core $world
+```
+
+macOS 和 Linux 可在相同入口运行 `mkdir -p extensions && touch extensions/pnpm-workspace.yaml`，然后运行 `corepack pnpm --dir extensions add <核心归档URL> <World归档URL>`，使用上面两个完整 URL。本版从 GitHub 安装，扩展市场的安装入口使用 npm 名称。[Cortico 官方扩展安装说明](https://github.com/Pal-AI-Lab/Cortico/blob/v0.2.20/docs/extensions.md)
+
+## 选服与入服
+
+| 选择 | 需要填写 |
+| --- | --- |
+| 千灯纪 | 内置 Java 网关，自动识别版本。先按官网接入指南准备自己的 `ag_` 角色，再填写游戏名。需要密码插件时，选择对应的私有登录配置。 [千灯纪接入指南](https://mc.kangqiang.site/agent-api.html) |
+| TIG 小鱼服 | 内置地址，自动识别 Java 版本。填写自己的游戏名，按服务器规则办理白名单或登录。 |
+| 自定义服务器 | 填写域名、`域名:端口` 或 `[IPv6]:端口`。默认自动识别版本，认证方式按服主要求选择。 |
+
+在 World 总览停用内置 Minecraft 或原联机版 World，再启用「联机 Minecraft」。选择微软认证时，到本 World 的「账号验证」面板读取设备码并完成微软授权。游戏连接灯变为就绪后，可以对 CortiV 说“看看周围，找一个安全的地方停下来”。切服时先保存新设置，再从 World 总览重启该 World。游戏状态和本地账本按服务器与账号分别保存。
+
+两个预设提供服务器地址和登录方式。千灯纪 RPG 与专用菜单请使用单独的 [千灯纪完整版](https://github.com/jcs130/cortico-world-qiandengji/tree/main/integrations/qiandengji)，同一个身体只启用一个 World。连接范围为共享核心支持的 Minecraft Java 协议，服务器白名单、账号资格和模组兼容性以各服为准。
+
+### 需要服务器登录密码时
+
+选择自己的私有登录文件。下面是千灯纪示例，游戏名要与设置一致。由运行 Cortico 的环境提供变量的值，文件只存变量名。
+
+```json
+{
+  "enabled": true,
+  "accounts": [{
+    "server": "micro.kangqiang.site:25702",
+    "username": "ag_Example",
+    "command": "login",
+    "credentialEnv": "MC_QIANDENGJI_PASSWORD"
+  }]
+}
+```
+
+其他服务器按服主文档填写地址和实际登录提示。核心只在当前账号、服务器和系统提示匹配后提交凭据。网页观战可在设置中填写本机端口和对应 Java 版本的资源目录。[共享观战资源说明](https://github.com/jcs130/minecraft-ai-friend/blob/main/packages/agent-mc-world/docs/viewer-setup.md)
+
+## 高级档案和已有部署
+
+已有 `clientConfig` 的部署可以继续使用原文件，档案优先于表单。只想更新普通选服安装时，保留原有 World ID `mc-task-agent`，用上面的命令安装固定版本。
 
 ```json
 {
@@ -31,7 +81,7 @@
 
 `mc_review_view` 使用核心实景；`mc_analyze` 查询和取消按原任务号，终态为 `mc-task-agent.analysis`。可选的实景与战况专用模型沿用部署环境的 `CORTICO_MINECRAFT_ANALYSIS_*` 和 `CORTICO_MINECRAFT_BATTLE_ANALYSIS_*`。后台蓝图构思由已启用的 Cortico 人格认知接口提供，`mc_blueprint_submit` 交稿仍需原任务号。`presentationActivity` 用于有舞台订阅的部署，开启后每五秒归档当前有证据的活动。
 
-发布包依赖固定版本的 GitHub Release 核心成品。验证候选时在独立目录用同版本本地 tarball 替换下载源，随后重新按发布 URL 验证。用官方宿主在本目录生成自描述并检查包。
+发布包声明精确的核心 peer 版本。两份成品都是扩展目录的直接依赖。用官方宿主生成自描述并检查包。
 
 ```sh
 pnpm describe:extension <path-to-integrations/mc-task-agent>

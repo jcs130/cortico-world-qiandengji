@@ -1,8 +1,8 @@
 {
   "name": "cortico-world-mc-task-agent",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "type": "module",
-  "description": "Cortico World for the shared Minecraft Agent SDK",
+  "description": "Multiplayer Minecraft Java World for Cortico with server presets and custom connections",
   "license": "MIT",
   "keywords": ["cortico-world", "minecraft"],
   "main": "./src/index.ts",
@@ -12,15 +12,16 @@
     "url": "git+https://github.com/jcs130/cortico-world-qiandengji.git",
     "directory": "integrations/mc-task-agent"
   },
-  "cortico": { "kind": "world", "api": 6, "tags": ["game", "external-setup", "voice"], "describe": "describe.json" },
+  "cortico": { "kind": "world", "api": 6, "displayName": "联机版我的世界", "tags": ["game", "external-setup", "voice"], "describe": "describe.json", "webUiClient": "src/setup-webui.mjs" },
   "files": ["src", "describe.json", "README.md", "CHANGELOG.md", "LICENSE"],
   "scripts": {
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
-  "dependencies": {
-    "agent-mc-world": "https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.202/agent-mc-world-0.5.7-rc.160-preview.202.tgz"
+  "peerDependencies": {
+    "agent-mc-world": "0.5.7-rc.160-preview.202",
+    "cortico": ">=0.2.20 <0.3.0"
   },
-  "peerDependencies": { "cortico": ">=0.2.20 <0.3.0" },
+  "peerDependenciesMeta": { "cortico": { "optional": true } },
   "devDependencies": { "@types/node": "22.20.1", "typescript": "^5.7.2" }
 }

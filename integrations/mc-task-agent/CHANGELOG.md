@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-rc.2
+
+- Add Qiandengji, TIG and custom Java server setup in Cortico settings.
+- Show Microsoft device authorization in an operator-only panel.
+- Isolate the default game state directory by selected server and account. Keep existing private client profiles compatible.
+- Pin the shared core as an exact peer so both GitHub release files install directly with stock Cortico's pnpm.
+
 ## 0.1.0-rc.1
 
 - Mount the shared Minecraft Agent SDK as a Cortico World API 6 extension.

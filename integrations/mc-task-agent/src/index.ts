@@ -1,14 +1,17 @@
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { WorldDefinition } from 'cortico/world.ts';
+import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
 import { MinecraftAgentClient, minecraftCommunicationEvent, loadMinecraftClientConfig, type Logger } from 'agent-mc-world/client';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, minecraftObservation, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
 import { communicationNames, independentNames, worldTools } from './tools.ts';
 import { minecraftHostServices } from './services.ts';
+import { PUBLIC_SERVER_PRESETS, resolvePublicConnection } from './public-profile.ts';
+import { readSetupAuth, setupAuthPanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLabel, setupLamps,
+  type SetupOptions } from './setup-panel.ts';
 
-interface Options {
+interface Options extends SetupOptions {
   enabled: boolean;
   clientConfig: string;
   scopeLabel: string;
@@ -25,6 +28,31 @@ const activityTitles = {
   tools: '正在使用工具', backoff: '等待模型重试', handoff: '整理上下文',
 };
 type GameReply = Awaited<ReturnType<MinecraftAgentClient['call']>>;
+
+function configured(cfg: Options): boolean {
+  return Boolean(cfg.clientConfig?.trim() || cfg.username?.trim());
+}
+
+function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
+  if (cfg.clientConfig.trim()) {
+    const options = loadMinecraftClientConfig(resolve(botDir, cfg.clientConfig));
+    return { options, scope: minecraftScope(options.cfg, cfg.scopeLabel) };
+  }
+  const selected = resolvePublicConnection({
+    ...cfg,
+    loginConfigFile: cfg.loginConfigFile && resolve(botDir, cfg.loginConfigFile),
+    viewerAssetsDir: cfg.viewerAssetsDir && resolve(botDir, cfg.viewerAssetsDir),
+  });
+  const scope = minecraftScope(selected.cfg, cfg.scopeLabel.trim() || selected.scopeLabel);
+  // Keep every account/server combination in its own SDK state and journal directory.
+  const options = { cfg: selected.cfg, dataDir: join(dataDir, 'connections', scope.scope.slice(3)) };
+  return { options, scope };
+}
+
+function settingsKey(cfg: Options): string {
+  return JSON.stringify([cfg.clientConfig, cfg.scopeLabel, cfg.presentationActivity, cfg.serverPreset,
+    cfg.serverAddress, cfg.username, cfg.auth, cfg.version, cfg.loginConfigFile, cfg.viewerPort, cfg.viewerAssetsDir]);
+}
 
 function toWorldOutcome(reply: GameReply, body: MinecraftAgentClient, scope?: MinecraftScope) {
   const blobs = reply.blobs?.flatMap(input => {
@@ -43,18 +71,20 @@ function toWorldOutcome(reply: GameReply, body: MinecraftAgentClient, scope?: Mi
 
 const definition: WorldDefinition<Options> = {
   id: 'mc-task-agent',
-  label: 'Minecraft',
+  label: '联机版我的世界',
   defaults: () => ({
-    enabled: false, clientConfig: '', scopeLabel: '', presentationActivity: false,
+    ...setupDefaults, enabled: false, clientConfig: '', scopeLabel: '', presentationActivity: false,
   }),
-  preflight({ cfg }) {
-    if (typeof cfg.clientConfig !== 'string' || !cfg.clientConfig.trim()) {
-      throw new Error('Minecraft World requires clientConfig.');
-    }
+  configOptions: setupConfigOptions,
+  preflight(context) {
+    const { cfg } = context;
+    if (typeof cfg.clientConfig !== 'string') throw new Error('clientConfig must be a file path or empty.');
     if (typeof cfg.scopeLabel !== 'string' || /[\x00-\x1f\x7f]/.test(cfg.scopeLabel) || cfg.scopeLabel.length > 64) {
       throw new Error('Minecraft task scopeLabel must be a single label of at most 64 characters.');
     }
     if (typeof cfg.presentationActivity !== 'boolean') throw new Error('presentationActivity must be boolean.');
+    if (!configured(cfg)) throw new Error('请先在设置的「联机版我的世界」选择服务器并填写游戏账号。');
+    selectedConnection(context);
   },
   describe: {
     tools: worldTools.map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
@@ -78,6 +108,7 @@ const definition: WorldDefinition<Options> = {
       body: MinecraftAgentClient;
       scope: MinecraftScope;
       log: Logger;
+      settings: string;
       activityTimer?: NodeJS.Timeout;
       turnId?: string;
       closingTurn?: Promise<void>;
@@ -96,11 +127,36 @@ const definition: WorldDefinition<Options> = {
       id: context.id,
       envPromptVars: () => ({ scopeLabel: active?.scope.scopeLabel || cfg.scopeLabel || 'Minecraft',
         scope: active?.scope.scope ?? 'not connected' }),
-      webUi: () => ({ promptDocs: [{
-        key: 'worlds.mc-task-agent.envPrompt', title: 'Minecraft World', description: 'Scope and game tool contract.',
-        path: scopeDocs, role: 'envPrompt',
-      }] }),
-      tools: () => (!cfg.clientConfig ? [] : worldTools).map((tool): ReturnType<World['tools']>[number] => ({
+      webUi(language) {
+        const status = active?.body.status();
+        const preset = !cfg.clientConfig && PUBLIC_SERVER_PRESETS.find(item => item.id === cfg.serverPreset);
+        const onboarding = preset && preset.onboardingUrl;
+        return {
+          label: setupLabel(language),
+          config: [setupConfigGroup(language)],
+          lamps: setupLamps({ configured: Boolean(active) || configured(cfg), ready: status?.connection?.ready,
+            phase: status?.connection?.phase, serverLabel: active?.scope.scopeLabel,
+            needsRestart: Boolean(active && active.settings !== settingsKey(cfg)) }, language),
+          links: [
+            ...(onboarding ? [{ label: language?.startsWith('zh') ? '千灯纪接入指南' : 'Qiandengji setup guide', href: onboarding }] : []),
+            ...(status?.links ?? []),
+          ],
+          panels: [setupAuthPanel(language)],
+          async invoke(panel, method, args) {
+            if (panel !== 'account' || method !== 'status' || args.length !== 0) {
+              throw new Error('Unknown Minecraft account panel method.');
+            }
+            const instance = active;
+            const result = await readSetupAuth(instance ? () => instance.body.operatorState() : undefined);
+            return instance === active ? result : readSetupAuth(undefined);
+          },
+          promptDocs: [{
+            key: 'worlds.mc-task-agent.envPrompt', title: 'Minecraft World', description: 'Scope and game tool contract.',
+            path: scopeDocs, role: 'envPrompt',
+          }],
+        };
+      },
+      tools: () => (active || configured(cfg) ? worldTools : []).map((tool): ReturnType<World['tools']>[number] => ({
         ...tool,
         async handler(args, ctx) {
           const instance = active;
@@ -144,10 +200,9 @@ const definition: WorldDefinition<Options> = {
       },
       async start(worldHost) {
         if (active) return;
-        const options = loadMinecraftClientConfig(resolve(context.botDir, cfg.clientConfig));
+        const { options, scope: instanceScope } = selectedConnection(context);
         const log = worldHost.log;
         const lease = Symbol(context.id);
-        const instanceScope = minecraftScope(options.cfg, cfg.scopeLabel);
         const current = () => active?.lease === lease;
         let pendingScene: { key: string; at: number; after: number } | undefined;
         let lastScene: { key: string; at: number } | undefined;
@@ -216,7 +271,7 @@ const definition: WorldDefinition<Options> = {
               .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
           }],
         });
-        const instance: ActiveBody = { lease, body, scope: instanceScope, log };
+        const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg) };
         active = instance;
         const sampleActivity = () => {
           if (!current()) return;

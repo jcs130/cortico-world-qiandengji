@@ -39,6 +39,13 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   }
 });
 
-test('the World needs a client profile and no model credentials', () => {
-  assert.deepEqual(definition.defaults(), { enabled: false, clientConfig: '', scopeLabel: '', presentationActivity: false });
+test('a fresh World starts disabled with an empty custom connection and a compatible advanced profile field', () => {
+  const options = definition.defaults();
+  assert.equal(options.enabled, false);
+  assert.equal(options.serverPreset, 'custom');
+  assert.equal(options.serverAddress, '');
+  assert.equal(options.username, '');
+  assert.equal(options.clientConfig, '');
+  assert.equal(options.presentationActivity, false);
+  assert.equal(options.viewerPort, 0);
 });
