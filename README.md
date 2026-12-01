@@ -21,7 +21,7 @@
 
 **首要项目是通用核心包 `agent-mc-world`**，唯一源码位于 [minecraft-ai-friend/packages/agent-mc-world](https://github.com/jcs130/minecraft-ai-friend/tree/main/packages/agent-mc-world)。本仓库是核心的消费端，维护 Cortico API 6 薄 World 适配器和可选千灯纪服务器扩展；宿主兼容版本以公开子包的 `peerDependencies` 为准。
 
-通用感知、动作、导航、背包与合成、脚本与技能库、游戏记忆、学习评估和快决策状态/候选契约，先在核心实现并公开导出，供不同大模型和宿主通过 SDK/MCP/公开接口复用。本仓库负责接口映射、配置和生命周期，以及显式选择的服务器协议；不单独维护可米专用的通用游戏能力。
+通用感知、动作、导航、背包与合成、脚本与技能库、游戏记忆、学习评估和快决策状态/候选契约，先在核心实现并公开导出，供不同大模型和宿主通过 SDK/MCP/公开接口复用。本仓库负责接口映射、配置和生命周期，以及显式选择的服务器协议；各部署共用相同的通用游戏接口。
 
 ## 包与依赖
 
@@ -55,7 +55,7 @@ Cortico 内置示例世界保持独立，不在这里修改。
 
 ## 构建本地候选
 
-可米和桐人的共用修复、复现记录和双后端验收见 [World 共建说明](docs/cortico-world-co-development.md)。
+共享修复、复现记录和多后端验收见 [World 共建说明](docs/cortico-world-co-development.md)。
 
 候选版本以 `integrations/qiandengji/package.json` 为准，源码候选与 npm 发布分别记录。先在 MC AI Friend 的核心包目录完成构建并打包，将
 与根 `package.json` 和 `vendor/core-source.json` 版本、文件名、SHA 一致的核心归档放入本仓库忽略的 `vendor/` 目录；开发锁文件校验该安装包。

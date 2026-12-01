@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-mc-task-agent",
-  "version": "0.1.0-rc.2",
+  "version": "0.1.0-rc.3",
   "type": "module",
   "description": "Multiplayer Minecraft Java World for Cortico with server presets and custom connections",
   "license": "MIT",
@@ -19,7 +19,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "peerDependencies": {
-    "agent-mc-world": "0.5.7-rc.160-preview.202",
+    "agent-mc-world": "0.5.7-rc.160-preview.203",
     "cortico": ">=0.2.20 <0.3.0"
   },
   "peerDependenciesMeta": { "cortico": { "optional": true } },
