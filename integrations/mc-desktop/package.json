@@ -1,0 +1,31 @@
+{
+  "name": "cortico-world-mc-desktop",
+  "version": "0.1.0-rc.1",
+  "type": "module",
+  "description": "Connect desktop pet conversations to the multiplayer Minecraft World and report native game receipts",
+  "license": "MIT",
+  "keywords": ["cortico-world", "minecraft", "desktop-pet"],
+  "main": "./src/index.ts",
+  "engines": { "node": ">=22" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jcs130/cortico-world-qiandengji.git",
+    "directory": "integrations/mc-desktop"
+  },
+  "cortico": {
+    "kind": "world",
+    "api": 6,
+    "displayName": "桌宠联机助手",
+    "tags": ["game", "external-setup", "experimental", "requires-extension"],
+    "describe": "describe.json",
+    "webUiClient": "src/web.mjs"
+  },
+  "files": ["src", "describe.json", "README.md", "CHANGELOG.md", "LICENSE"],
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "peerDependencies": { "cortico": ">=0.2.20 <0.3.0" },
+  "peerDependenciesMeta": { "cortico": { "optional": true } },
+  "devDependencies": { "@types/node": "22.20.1", "cortico": "0.2.20", "typescript": "^5.7.2" }
+}
