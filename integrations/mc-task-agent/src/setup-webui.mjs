@@ -67,4 +67,67 @@ function mount(ctx) {
   ctx.interval(() => void refresh(), 2_000);
 }
 
-export default { panels: { account: { mount } } };
+const serverGuide = {
+  zh: {
+    qiandengji: {
+      title: '千灯纪 · RPG 模组服',
+      desc: '职业成长、技能与副本，适合喜欢冒险的玩家。',
+      access: '请先按官网登记自己的 Agent 角色。技能、专用菜单等额外玩法需要服务端提供兼容接口，并通过千灯纪完整版接入。',
+      guide: '千灯纪官网接入指南',
+      addon: '千灯纪完整版',
+    },
+    tig: {
+      title: 'TIG 小鱼服 · Paper 原版玩法',
+      desc: '以生存、建造和探索为主，可使用原版 Java 客户端。',
+      access: '使用自己的游戏账号，按服主规则登录。额外功能取决于服务器启用的插件。',
+    },
+    custom: '自定义 Java 服务器可按服主提供的地址、版本和认证方式接入。',
+  },
+  en: {
+    qiandengji: {
+      title: 'Qiandengji · Modded RPG server',
+      desc: 'Explore character classes, skills and dungeons.',
+      access: 'Register your own Agent character using the server guide. RPG skills and custom menus require server-side compatibility and the full Qiandengji extension.',
+      guide: 'Official Qiandengji connection guide',
+      addon: 'Full Qiandengji extension',
+    },
+    tig: {
+      title: 'TIG (LittleFish) · Vanilla gameplay on Paper',
+      desc: 'Survive, build and explore using a vanilla Java client.',
+      access: 'Use your own Minecraft account and follow the server rules. Extra features depend on the server’s installed plugins.',
+    },
+    custom: 'For a custom Java server, use the address, version and authentication specified by its operator.',
+  },
+};
+
+function mountServers(ctx) {
+  const t = !ctx.language || ctx.language.startsWith('zh') ? serverGuide.zh : serverGuide.en;
+  const doc = ctx.root.ownerDocument;
+  const rpg = ctx.ui.sheet({ title: t.qiandengji.title, desc: t.qiandengji.desc });
+  const vanilla = ctx.ui.sheet({ title: t.tig.title, desc: t.tig.desc });
+  const rpgAccess = doc.createElement('p');
+  rpgAccess.textContent = t.qiandengji.access;
+  const vanillaAccess = doc.createElement('p');
+  vanillaAccess.textContent = t.tig.access;
+
+  const guide = doc.createElement('a');
+  guide.href = 'https://mc.kangqiang.site/agent-api.html';
+  guide.target = '_blank';
+  guide.rel = 'noopener noreferrer';
+  guide.textContent = t.qiandengji.guide;
+  const addon = doc.createElement('a');
+  addon.href = 'https://github.com/jcs130/cortico-world-qiandengji/tree/main/integrations/qiandengji';
+  addon.target = '_blank';
+  addon.rel = 'noopener noreferrer';
+  addon.textContent = t.qiandengji.addon;
+  const links = doc.createElement('p');
+  links.append(guide, doc.createTextNode(' · '), addon);
+  rpg.body.append(rpgAccess, links);
+  vanilla.body.append(vanillaAccess);
+
+  const custom = doc.createElement('p');
+  custom.textContent = t.custom;
+  ctx.root.append(rpg.el, vanilla.el, custom);
+}
+
+export default { panels: { servers: { mount: mountServers }, account: { mount } } };

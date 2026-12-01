@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readSetupAuth, setupAuthPanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLamps } from '../src/setup-panel.ts';
+import { readSetupAuth, setupAuthPanel, setupServerGuidePanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLamps } from '../src/setup-panel.ts';
 
 test('stock World settings provide labeled server presets, blank advanced override and no password field', () => {
   const group = setupConfigGroup('zh');
@@ -9,6 +9,10 @@ test('stock World settings provide labeled server presets, blank advanced overri
   const prefix = 'worlds.mc-task-agent.';
   const choices = setupConfigOptions(fields[prefix + 'serverPreset']['x-options']!, 'zh');
   assert.deepEqual(choices.map(row => row.value).sort(), ['custom', 'qiandengji', 'tig']);
+  assert.deepEqual(choices.map(row => row.label), ['千灯纪（RPG 模组服）', 'TIG 小鱼服（Paper 原版玩法）', '自定义服务器']);
+  assert.deepEqual(setupServerGuidePanel('zh'), { id: 'servers', title: '服务器介绍' });
+  assert.deepEqual(setupServerGuidePanel('en'), { id: 'servers', title: 'Server guide' });
+  assert.match(fields[prefix + 'serverPreset'].description ?? '', /原版 Java 客户端/u);
   assert.deepEqual(setupConfigOptions(fields[prefix + 'auth']['x-options']!, 'en').map(row => row.value),
     ['', 'microsoft', 'offline']);
   assert.equal(fields[prefix + 'loginConfigFile']['x-path']?.kind, 'file');

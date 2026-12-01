@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-rc.4
+
+- Add a setup guide that explains modded RPG and vanilla-style Paper servers before connecting.
+
 ## 0.1.0-rc.3
 
 - Update the exact core pin to the release with character-neutral SDK documentation.
