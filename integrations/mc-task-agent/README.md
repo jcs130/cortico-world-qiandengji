@@ -11,8 +11,8 @@ $extensions = if ($env:CORTICO_EXTENSIONS_DIR) { $env:CORTICO_EXTENSIONS_DIR } e
 New-Item -ItemType Directory -Force $extensions | Out-Null
 $workspace = Join-Path $extensions 'pnpm-workspace.yaml'
 if (!(Test-Path -LiteralPath $workspace)) { New-Item -ItemType File -Path $workspace | Out-Null }
-$core = 'https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.202/agent-mc-world-0.5.7-rc.160-preview.202.tgz'
-$world = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-task-agent-v0.1.0-rc.2/cortico-world-mc-task-agent-0.1.0-rc.2.tgz'
+$core = 'https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.203/agent-mc-world-0.5.7-rc.160-preview.203.tgz'
+$world = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-task-agent-v0.1.0-rc.3/cortico-world-mc-task-agent-0.1.0-rc.3.tgz'
 corepack pnpm --dir $extensions add $core $world
 ```
 

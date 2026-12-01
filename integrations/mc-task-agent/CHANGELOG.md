@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-rc.3
+
+- Update the exact core pin to the release with character-neutral SDK documentation.
+
 ## 0.1.0-rc.2
 
 - Add Qiandengji, TIG and custom Java server setup in Cortico settings.

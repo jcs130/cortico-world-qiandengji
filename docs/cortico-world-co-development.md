@@ -1,6 +1,6 @@
-# 可米与桐人的 World 共建
+# 多后端 World 共建
 
-两端使用本仓库的 `cortico-world-qiandengji`。可米可选 Mineflayer 或真实 Java 客户端，桐人选择 `numen`。各自的 Cortico、模型、人设和记忆由各自的部署维护。角色绑定、服务端权限和动作账本归对应的身体驱动。
+不同部署可共用本仓库的 `cortico-world-qiandengji`。身体可选择 Mineflayer、真实 Java 客户端或 Numen。各自的 Cortico、模型、人设和记忆由各自的部署维护。角色绑定、服务端权限和动作账本归对应的身体驱动。
 
 ## 修到共用的代码里
 

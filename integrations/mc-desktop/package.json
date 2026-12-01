@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-mc-desktop",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "type": "module",
   "description": "Connect desktop pet conversations to the multiplayer Minecraft World and report native game receipts",
   "license": "MIT",

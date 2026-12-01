@@ -28,9 +28,9 @@ $extensions = Join-Path $data 'extensions'
 New-Item -ItemType Directory -Force -Path $extensions | Out-Null
 $workspace = Join-Path $extensions 'pnpm-workspace.yaml'
 if (!(Test-Path -LiteralPath $workspace)) { New-Item -ItemType File -Path $workspace | Out-Null }
-$core = 'https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.202/agent-mc-world-0.5.7-rc.160-preview.202.tgz'
-$world = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-task-agent-v0.1.0-rc.2/cortico-world-mc-task-agent-0.1.0-rc.2.tgz'
-$desktop = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-desktop-v0.1.0-rc.1/cortico-world-mc-desktop-0.1.0-rc.1.tgz'
+$core = 'https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.203/agent-mc-world-0.5.7-rc.160-preview.203.tgz'
+$world = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-task-agent-v0.1.0-rc.3/cortico-world-mc-task-agent-0.1.0-rc.3.tgz'
+$desktop = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-desktop-v0.1.0-rc.2/cortico-world-mc-desktop-0.1.0-rc.2.tgz'
 corepack pnpm@11.28.6 --dir $extensions add $core $world $desktop
 ```
 
@@ -47,6 +47,6 @@ macOS 和 Linux 将相同三个归档 URL 安装到本实例数据目录下的 `
 
 ## 形象、语音和直播
 
-官方桌宠自带气泡、麦克风、可导入的形象包和 OBS 透明浏览器源。可米的 VRM、Drama 音色、唱歌和实际起声口型由个人形象包和可选演出扩展提供，各自独立配置。本联机助手只需要官方桌宠和联机 World。[官方桌宠功能与形象包](https://github.com/Pal-AI-Lab/Coopanion/blob/v0.2.27/packages/cortico-world-desktop-pet/README.md)
+官方桌宠自带气泡、麦克风、可导入的形象包和 OBS 透明浏览器源。形象包和音色由使用者自行选择。需要完整语音或音乐时，可另行配置兼容的演出扩展。本联机助手使用官方桌宠和联机 World。[官方桌宠功能与形象包](https://github.com/Pal-AI-Lab/Coopanion/blob/v0.2.27/packages/cortico-world-desktop-pet/README.md)
 
 验收以实际游戏动作回执和桌宠气泡为准。原生窗口、真实麦克风和输出设备、OBS 实画、正式服务器账号及个人音色的听感需要在对应环境验证。
