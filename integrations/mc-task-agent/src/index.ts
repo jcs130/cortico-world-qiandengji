@@ -1,0 +1,264 @@
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { WorldDefinition } from 'cortico/world.ts';
+import { MinecraftAgentClient, minecraftCommunicationEvent, loadMinecraftClientConfig, type Logger } from 'agent-mc-world/client';
+import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, minecraftObservation, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
+import { communicationNames, independentNames, worldTools } from './tools.ts';
+import { minecraftHostServices } from './services.ts';
+
+interface Options {
+  enabled: boolean;
+  clientConfig: string;
+  scopeLabel: string;
+  presentationActivity: boolean;
+}
+type World = ReturnType<WorldDefinition<Options>['create']>;
+
+const GAME_CHAT = 'mc-task-agent.chat';
+const GAME_COMMUNICATION = 'mc-task-agent.communication';
+const GAME_ACTIVITY = 'mc-task-agent.activity';
+const scopeDocs = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
+const activityTitles = {
+  idle: '等待新事件', delivering: '接收新事件', model: '正在决定下一步',
+  tools: '正在使用工具', backoff: '等待模型重试', handoff: '整理上下文',
+};
+type GameReply = Awaited<ReturnType<MinecraftAgentClient['call']>>;
+
+function toWorldOutcome(reply: GameReply, body: MinecraftAgentClient, scope?: MinecraftScope) {
+  const blobs = reply.blobs?.flatMap(input => {
+    if (!('handle' in input)) return [input];
+    const stored = body.journal.blob(input.handle);
+    return [stored ? { ...stored, fallbackText: input.fallbackText } : input];
+  });
+  const payload = reply.text || (reply.data ? JSON.stringify(reply.data) : '');
+  const execution = reply.execution ? ` [${reply.execution.id} · ${reply.execution.phase}]` : '';
+  return {
+    text: scope ? `${scopePrefix(scope)}${execution}\n${payload}` : payload,
+    ...(blobs?.length ? { blobs } : {}),
+    ...(reply.failed ? { failed: true as const } : {}),
+  };
+}
+
+const definition: WorldDefinition<Options> = {
+  id: 'mc-task-agent',
+  label: 'Minecraft',
+  defaults: () => ({
+    enabled: false, clientConfig: '', scopeLabel: '', presentationActivity: false,
+  }),
+  preflight({ cfg }) {
+    if (typeof cfg.clientConfig !== 'string' || !cfg.clientConfig.trim()) {
+      throw new Error('Minecraft World requires clientConfig.');
+    }
+    if (typeof cfg.scopeLabel !== 'string' || /[\x00-\x1f\x7f]/.test(cfg.scopeLabel) || cfg.scopeLabel.length > 64) {
+      throw new Error('Minecraft task scopeLabel must be a single label of at most 64 characters.');
+    }
+    if (typeof cfg.presentationActivity !== 'boolean') throw new Error('presentationActivity must be boolean.');
+  },
+  describe: {
+    tools: worldTools.map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
+    events: [
+      { type: GAME_CHAT, description: { zh: '同一游戏连接收到的玩家消息。', en: 'Player message from the same game connection.' } },
+      { type: CHAT_INTENT, description: { zh: '对当前角色提出、需要进入主循环的游戏行动请求。', en: 'Directed player request for an action in this game connection.' } },
+      { type: CHAT_REPLY, description: { zh: '快速交流已处理的简短回执。', en: 'A short receipt for conversation handled asynchronously.' }, trigger: 'piggyback' },
+      { type: GAME_COMMUNICATION, description: { zh: '游戏文字及语音发送回执，仅归档。', en: 'Archived evidence for game chat and voice delivery.' } },
+      { type: GAME_ACTIVITY, description: { zh: '供舞台读取的当前活动，仅归档。', en: 'Archived scoped activity sample for optional stage presentation.' } },
+      { type: OBSERVATION, description: { zh: '当前服务器的世界变化、环境提示或身体反射。', en: 'Native world changes, scene cues or reflexes from this game connection.' } },
+      { type: SYSTEM, description: { zh: '当前服务器的系统提示和命令反馈。', en: 'Current server notices and command feedback.' }, trigger: 'piggyback' },
+      { type: ANALYSIS, description: { zh: '当前作用域内后台分析的终态。', en: 'Background analysis terminal in the current scope.' }, trigger: 'debounce' },
+      { type: SNAPSHOT, description: { zh: '随事件批次采样当前位置、环境、身体与队列。', en: 'Current place, environment, body and queue sampled at event delivery.' }, trigger: 'piggyback', tags: ['snapshot'] },
+      { type: EVIDENCE, description: { zh: '带服务器范围和动作编号的原生终态。', en: 'Scoped native action terminal with the original execution ID.' } },
+    ],
+  },
+  create(context): World {
+    const { cfg } = context;
+    interface ActiveBody {
+      lease: symbol;
+      body: MinecraftAgentClient;
+      scope: MinecraftScope;
+      log: Logger;
+      activityTimer?: NodeJS.Timeout;
+      turnId?: string;
+      closingTurn?: Promise<void>;
+    }
+    let active: ActiveBody | undefined;
+    function closeDecisionTurn(instance: ActiveBody) {
+      if (instance.closingTurn || !instance.turnId) return instance.closingTurn;
+      const turnId = instance.turnId;
+      instance.closingTurn = instance.body.endTurn(turnId)
+        .then(() => { instance.turnId = undefined; })
+        .catch(error => instance.log.warn('Minecraft decision turn did not close', { error: String(error) }))
+        .finally(() => { instance.closingTurn = undefined; });
+      return instance.closingTurn;
+    }
+    return {
+      id: context.id,
+      envPromptVars: () => ({ scopeLabel: active?.scope.scopeLabel || cfg.scopeLabel || 'Minecraft',
+        scope: active?.scope.scope ?? 'not connected' }),
+      webUi: () => ({ promptDocs: [{
+        key: 'worlds.mc-task-agent.envPrompt', title: 'Minecraft World', description: 'Scope and game tool contract.',
+        path: scopeDocs, role: 'envPrompt',
+      }] }),
+      tools: () => (!cfg.clientConfig ? [] : worldTools).map((tool): ReturnType<World['tools']>[number] => ({
+        ...tool,
+        async handler(args, ctx) {
+          const instance = active;
+          if (!instance) return { text: 'Minecraft World is not connected.', failed: true };
+          if ('scope' in args && args.scope !== instance.scope.scope) {
+            return { text: `${scopePrefix(instance.scope)} The supplied scope belongs to another server. Recheck the current scene.`, failed: true };
+          }
+          const { body } = instance;
+          const communication = communicationNames.has(tool.name);
+          let turnId: string | undefined;
+          if (!independentNames.has(tool.name) && ctx.role === 'main' && ctx.round !== undefined) {
+            await instance.closingTurn;
+            if (instance !== active) return { text: 'Minecraft connection changed.', failed: true };
+            ctx.signal?.throwIfAborted();
+            instance.turnId ??= body.beginTurn().id;
+            turnId = instance.turnId;
+          }
+          const generation = body.executionState();
+          const reply = await body.call(tool.name, args, { requestId: ctx.callId, signal: ctx.signal, turnId });
+          if (instance !== active || !sameGeneration(generation, body.executionState())) {
+            return { text: 'Minecraft connection changed. Recheck the current scene before acting again.', failed: true };
+          }
+          // API 6 can end a turn only at tool-definition level. Release a
+          // dynamic SDK boundary after its failed receipt so official Cortico
+          // can read the evidence and correct the next tool call.
+          if (turnId && reply.control?.endTurnRequested) await closeDecisionTurn(instance);
+          return toWorldOutcome(reply, body, communication ? undefined : observedScope(instance.scope, body.status().facts));
+        },
+      })),
+      onTurnEnded() {
+        if (active) void closeDecisionTurn(active);
+      },
+      onRunPhase(phase) {
+        const body = active?.body;
+        if (!body) return;
+        body.publishAgentActivity({ id: `${body.journal.run}:host-phase`, run: body.journal.run,
+          at: phase.enteredAt, source: 'system2', kind: 'phase', title: activityTitles[phase.state],
+          status: phase.state === 'idle' ? 'completed' : 'running', round: phase.round,
+          result: { state: phase.state, running: phase.running.filter(name => name.startsWith('mc_')), retryAt: phase.retryAt },
+        });
+      },
+      async start(worldHost) {
+        if (active) return;
+        const options = loadMinecraftClientConfig(resolve(context.botDir, cfg.clientConfig));
+        const log = worldHost.log;
+        const lease = Symbol(context.id);
+        const instanceScope = minecraftScope(options.cfg, cfg.scopeLabel);
+        const current = () => active?.lease === lease;
+        let pendingScene: { key: string; at: number; after: number } | undefined;
+        let lastScene: { key: string; at: number } | undefined;
+        const armScene = (key: string | undefined, eventTime?: string) => {
+          const now = Date.now();
+          if (!key) return;
+          const observedAt = eventTime ? Date.parse(eventTime) : NaN;
+          const after = Number.isFinite(observedAt) ? observedAt : now - 1500;
+          if (pendingScene?.key === key && now - pendingScene.at < 300_000) {
+            pendingScene.after = Math.max(pendingScene.after, after);
+            return;
+          }
+          if (lastScene?.key === key && now - lastScene.at < 10_000) return;
+          const ticket = { key, at: now, after };
+          pendingScene = ticket;
+          const meta: Record<string, unknown> = { ...instanceScope, world: key };
+          worldHost.pushDeferred({
+            type: SNAPSHOT, tags: ['snapshot'], senderKey: context.id, origin: 'external', meta,
+            render: () => {
+              if (pendingScene !== ticket) return null;
+              pendingScene = undefined;
+              if (!current()) return null;
+              const status = body.status();
+              const scope = observedScope(instanceScope, status.facts);
+              if (status.connection?.ready !== true || scope.world !== key) return null;
+              // The native engine refreshes its own facts cache. An immediate
+              // cue can arrive first; skip the older scene instead of delaying
+              // the cue or calling a model-visible read tool to refresh it.
+              const scene = currentScene(status.facts, Math.max(ticket.after, Date.now() - 1500));
+              if (!scene) return null;
+              lastScene = { key, at: Date.now() };
+              Object.assign(meta, scope);
+              return `${scopePrefix(scope)} [当前现场]\n${scene}`;
+            },
+          }, { trigger: 'piggyback' });
+        };
+        const body = new MinecraftAgentClient({
+          ...options, log, agentName: context.botName, timezone: context.timezone,
+          autoAcknowledgeBarriers: true, modelFacts: worldHost.modelFacts,
+          ...minecraftHostServices(worldHost, context.secret),
+          resolveBlob: handle => current() ? worldHost.blob(handle) : null,
+          eventObservers: [(event, facts) => {
+            if (!current() || event.run !== body.journal.run) return;
+            const message = minecraftCommunicationEvent(event);
+            if (!message) {
+              const observation = minecraftObservation(event);
+              if (!observation) return;
+              const scope = observedScope(instanceScope, facts());
+              if (observation.deliver !== false) armScene(scope.world, event.ts);
+              void worldHost.pushEvent({
+                type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
+                senderKey: observation.senderKey ?? context.id, text: `${scopePrefix(scope)} ${observation.text}`,
+                meta: { ...scope, ...observation.meta, nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
+              }, { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
+              return;
+            }
+            const incoming = message.kind === 'incoming';
+            const scope = observedScope(instanceScope, facts(), message.meta.deliveryWorld);
+            if (incoming) armScene(scope.world, message.ts);
+            void worldHost.pushEvent({
+              type: incoming ? GAME_CHAT : GAME_COMMUNICATION, ts: message.ts, source: context.id, origin: message.origin,
+              senderKey: message.senderKey, text: `${scopePrefix(scope)} ${message.text}`,
+              meta: { ...message.meta, ...scope, nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor,
+                communicationKind: message.kind },
+            }, incoming ? { trigger: message.trigger } : { deliver: false })
+              .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
+          }],
+        });
+        const instance: ActiveBody = { lease, body, scope: instanceScope, log };
+        active = instance;
+        const sampleActivity = () => {
+          if (!current()) return;
+          const status = body.status();
+          const native = status.facts?.performanceActivity;
+          if (status.connection?.ready !== true || !native || !Number.isFinite(native.observedAt)) return;
+          const ts = new Date(native.observedAt).toISOString();
+          const scopeId = createHash('sha256').update(JSON.stringify([body.journal.run, instanceScope.scope, native.scopeId])).digest('hex');
+          const scope = observedScope(instanceScope, status.facts);
+          const dimension = scope.world ? status.facts?.world?.dimensionType : undefined;
+          void worldHost.pushEvent({ type: GAME_ACTIVITY, ts, source: context.id, origin: 'internal',
+            text: '', meta: { ...scope, ...(dimension ? { dimension } : {}),
+              performanceActivity: { ...native, scopeId, source: context.id } },
+          }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
+        };
+        try {
+          await body.connect();
+          if (current()) {
+            armScene(observedScope(instanceScope, body.status().facts).world);
+            if (cfg.presentationActivity) {
+              sampleActivity();
+              instance.activityTimer = setInterval(sampleActivity, 5000);
+              instance.activityTimer.unref();
+            }
+          }
+        }
+        catch (error) {
+          if (current()) {
+            active = undefined;
+            await body.disconnect().catch(cleanup => log.warn('Minecraft startup cleanup failed', { error: String(cleanup) }));
+          }
+          throw error;
+        }
+      },
+      async stop() {
+        const previous = active;
+        active = undefined;
+        clearInterval(previous?.activityTimer);
+        await previous?.body.disconnect();
+      },
+    };
+  },
+};
+
+export default definition;

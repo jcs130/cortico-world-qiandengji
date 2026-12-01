@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { minecraftScope, observedScope, sameGeneration, scopePrefix } from '../src/scope.ts';
+
+test('same player name, coordinates and level key do not merge different configured servers', () => {
+  const account = { auth: 'offline', username: 'SameName', port: 25565 };
+  const a = minecraftScope({ ...account, activeServer: 'tig', host: 'one.test' }, 'TIG');
+  const b = minecraftScope({ ...account, activeServer: 'qiandengji', host: 'two.test' }, '千灯纪');
+  const delivery = { key: 'minecraft:overworld', source: 'vanilla-login', position: [0, 64, 0] };
+  assert.notEqual(a.scope, b.scope);
+  assert.equal(observedScope(a, null, delivery).world, observedScope(b, null, delivery).world);
+  assert.notEqual(scopePrefix(observedScope(a, null, delivery)), scopePrefix(observedScope(b, null, delivery)));
+  assert.ok(!JSON.stringify(a).includes('one.test') && !JSON.stringify(a).includes(account.username));
+  assert.equal(minecraftScope({ ...account, activeServer: 'tig', host: 'ONE.test' }, '新名字').scope, a.scope);
+});
+
+test('world and realm stay absent until the SDK attests them', () => {
+  const scope = minecraftScope({ activeServer: 'tig', host: 'one.test', port: 25565, username: 'SameName' }, '');
+  const current = { ...scope };
+  assert.equal(current.scopeLabel, 'tig');
+  assert.deepEqual(observedScope(scope, null, { key: 'minecraft:overworld', source: 'unknown' }), scope);
+  assert.equal(observedScope(scope, null, { key: 'minecraft:overworld', source: 'vanilla-respawn' }).world, 'minecraft:overworld');
+  assert.equal(observedScope(scope, null, { key: null, source: 'vanilla-login' }).world, undefined);
+});
+
+test('an acknowledgement delayed across a body generation or run stays stale', async () => {
+  let live = { run: 'body-run-a', generation: 9 };
+  const atSubmission = live;
+  let accept!: () => void;
+  const delayed = new Promise<void>(resolve => { accept = resolve; });
+  const acknowledged = delayed.then(() => sameGeneration(atSubmission, live));
+  live = { run: 'body-run-a', generation: 10 };
+  accept();
+  assert.equal(await acknowledged, false);
+  assert.equal(sameGeneration(atSubmission, { run: 'body-run-b', generation: 9 }), false);
+  assert.equal(sameGeneration(atSubmission, { ...atSubmission }), true);
+});

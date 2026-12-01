@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
+import definition from '../src/index.ts';
+
+const required = [
+  'mc_analyze', 'mc_bag', 'mc_blocked', 'mc_blueprint', 'mc_blueprint_submit', 'mc_chat', 'mc_check', 'mc_command', 'mc_do', 'mc_escape',
+  'mc_goal', 'mc_help', 'mc_knowledge', 'mc_life', 'mc_map', 'mc_observe', 'mc_policy', 'mc_queue',
+  'mc_review_view', 'mc_scout', 'mc_script', 'mc_stop', 'mc_svc', 'mc_tool_help', 'mc_view_map', 'mc_voice',
+];
+
+test('the World declares the direct gameplay, communication and script tools in a stable SDK-derived order', () => {
+  const exposed = definition.describe?.tools ?? [];
+  assert.deepEqual(exposed.map(tool => tool.name).sort(), required);
+  assert.equal(exposed[0]?.name, 'mc_do');
+  assert.equal(new Set(exposed.map(tool => tool.name)).size, exposed.length);
+});
+
+test('compact model-facing schemas retain structural signatures, with exact SDK help for dense gameplay', () => {
+  // Descriptions, examples, and display annotations don't define validation.
+  function structure(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(structure);
+    if (value === null || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).filter(([key]) => !['description', 'title', 'examples'].includes(key) && !key.startsWith('x-'))
+      .map(([key, child]) => [key, structure(child)]));
+  }
+  const exposed = definition.describe?.tools ?? [];
+  const exactHelp = exposed.find(tool => tool.name === 'mc_tool_help')!;
+  assert.match(JSON.stringify(exactHelp.parameters), /"full"/);
+  for (const name of ['mc_do', 'mc_scout', 'mc_script', 'mc_blueprint', 'mc_blueprint_submit', 'mc_map', 'mc_view_map', 'mc_chat']) {
+    const sdk = MINECRAFT_TOOL_DECLS.find(tool => tool.name === name)!;
+    const mounted = exposed.find(tool => tool.name === name)!;
+    assert.deepEqual(structure(mounted.parameters), structure(sdk.parameters), name);
+  }
+  for (const name of ['mc_do', 'mc_scout']) {
+    const full = JSON.stringify(MINECRAFT_TOOL_DECLS.find(tool => tool.name === name)!.parameters).length;
+    const compact = JSON.stringify(exposed.find(tool => tool.name === name)!.parameters).length;
+    assert.ok(compact < full / 2, `${name}: ${compact} vs. ${full}`);
+  }
+});
+
+test('the World needs a client profile and no model credentials', () => {
+  assert.deepEqual(definition.defaults(), { enabled: false, clientConfig: '', scopeLabel: '', presentationActivity: false });
+});

@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { EventEnvelope } from 'agent-mc-world/client';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, minecraftObservation, OBSERVATION, SYSTEM } from '../src/observation.ts';
+
+const now = '2026-11-30T06:00:00.000Z';
+function event(type: string, extra: Partial<EventEnvelope> = {}): EventEnvelope {
+  return { type, ts: now, source: 'minecraft', origin: 'external', cursor: 1, run: 'current',
+    text: 'Scene cue.', contextDelivery: 'deliver', ...extra };
+}
+
+test('native day and threat cues preserve the decision wake; routine deltas piggyback', () => {
+  assert.deepEqual(minecraftObservation(event('minecraft.event', { text: 'The sun set.', trigger: 'flush' })),
+    { type: OBSERVATION, text: 'The sun set.', trigger: 'flush' });
+  assert.equal(minecraftObservation(event('minecraft.world', { trigger: 'piggyback' }))?.trigger, 'piggyback');
+  assert.equal(minecraftObservation(event('minecraft.enter'))?.trigger, 'debounce');
+  assert.equal(minecraftObservation(event('minecraft.event', { text: 'x'.repeat(1600) }))?.text.length, 1000);
+});
+
+test('archived, private transport and high-frequency progress stay out of the observation bridge', () => {
+  assert.equal(minecraftObservation(event('minecraft.event', { contextDelivery: 'archive-only' })), null);
+  for (const type of ['minecraft.chat', 'minecraft.voice', 'minecraft.task.progress', 'minecraft.memory']) {
+    assert.equal(minecraftObservation(event(type)), null);
+  }
+});
+
+test('server command feedback stays available as a system event without waking a conversation', () => {
+  const notice = { text: 'Server: home position has been saved.', trigger: 'flush' as const, senderKey: 'minecraft',
+    meta: { channel: 'system' } };
+  assert.deepEqual(minecraftObservation(event('minecraft.chat', notice)),
+    { type: SYSTEM, text: notice.text, trigger: 'piggyback' });
+  assert.equal(minecraftObservation(event('minecraft.chat', { ...notice, text: '/login example-secret' })), null);
+  assert.equal(minecraftObservation(event('minecraft.chat', { ...notice, meta: { channel: 'whisper' } })), null);
+});
+
+test('direct native action terminals retain the original wake and omit raw commands', () => {
+  const execution: NonNullable<EventEnvelope['execution']> = {
+    kind: 'task', id: 'run:7', phase: 'completed', terminal: true, goalCompleted: false,
+    evidence: { steps: [{ skill: 'chat', outcome: 'ok', detail: { text: 'private contents' } }], receipt: 'Old raw text' },
+  };
+  const result = minecraftObservation(event('minecraft.task', { execution, text: 'Raw command or private text.', trigger: 'flush' }));
+  assert.deepEqual(result, { type: EVIDENCE,
+    text: JSON.stringify({ id: 'run:7', kind: 'task', phase: 'completed', steps: [{ skill: 'chat', outcome: 'ok' }] }),
+    meta: { execution: { id: 'run:7', kind: 'task', phase: 'completed', terminal: true,
+      goalCompleted: false, evidence: { steps: [{ skill: 'chat', outcome: 'ok' }] } } },
+    trigger: 'flush' });
+  assert.equal(minecraftObservation(event('minecraft.task', { execution: { ...execution, terminal: false } })), null);
+  assert.equal(minecraftObservation(event('minecraft.task', { text: 'Body recovered.', trigger: 'flush' }))?.trigger, 'flush');
+  assert.equal(minecraftObservation(event('minecraft.task', { trigger: 'piggyback', execution: { ...execution, phase: 'cancelled' } }))?.trigger, 'piggyback');
+  assert.equal(minecraftObservation(event('minecraft.event', { text: '/login synthetic-test-secret' })), null);
+  const blocked = minecraftObservation(event('minecraft.task', { execution: {
+    ...execution, phase: 'blocked', evidence: { steps: [{ skill: 'goto', outcome: 'blocked', decision: { reason: 'no_route' },
+      detail: { text: 'x'.repeat(240) } }] },
+  } }));
+  assert.equal(blocked?.trigger, 'flush');
+  assert.equal(JSON.parse(blocked?.text ?? '{}').steps[0].reason, 'no_route');
+  assert.equal(JSON.parse(blocked?.text ?? '{}').steps[0].detail.length, 120);
+});
+
+test('death and method terminals stay connected to original execution IDs', () => {
+  const execution = { kind: 'observation', id: 'death:2', phase: 'completed', terminal: true, goalCompleted: false,
+    evidence: { outcome: 'death', localId: 9 } } as const;
+  assert.deepEqual(minecraftObservation(event('minecraft.event', { execution }))?.meta?.execution,
+    { ...execution, evidence: { ...execution.evidence, steps: [] } });
+  assert.equal(minecraftObservation(event('minecraft.method', { execution: { ...execution, id: 'method:2', kind: 'method' } }))?.type, EVIDENCE);
+});
+
+test('background analysis retains its scoped terminal identity without resubmitting work', () => {
+  const result = minecraftObservation(event('minecraft.analysis', {
+    text: 'evidence from the requested photograph', trigger: 'debounce',
+    meta: { analysis: { jobId: 'analysis-1', kind: 'view', status: 'completed', scope: 'internal evidence scope' } },
+  }));
+  assert.deepEqual(result, { type: ANALYSIS, trigger: 'debounce', text: 'evidence from the requested photograph',
+    meta: { analysis: { jobId: 'analysis-1', kind: 'view', status: 'completed' } } });
+});
+
+test('scoped game requests reach the main loop, while a handled reply never wakes another conversation', () => {
+  const meta = { gameChatBatchId: 'chat-1', channel: 'nearby', uname: 'FixtureUser', deliveryWorldKey: 'minecraft:overworld' };
+  const intent = event('minecraft.chat.intent', { senderKey: 'FixtureUser', text: 'Can you bring a bed?', meta });
+  assert.deepEqual(minecraftObservation(intent), { type: CHAT_INTENT, origin: 'external', senderKey: 'FixtureUser',
+    text: intent.text, trigger: 'flush', meta });
+  const sent = event('minecraft.chat.reply', { text: 'Answered in game.', meta });
+  assert.deepEqual(minecraftObservation(sent), { type: CHAT_REPLY, text: 'Answered in game.', trigger: 'piggyback', meta });
+  assert.deepEqual(minecraftObservation({ ...sent, contextDelivery: 'archive-only' }), {
+    type: CHAT_REPLY, text: 'Answered in game.', trigger: 'piggyback', meta, deliver: false,
+  });
+});
+
+test('the current scene uses bounded present-tense facts and leaves historical notes to their own tools', () => {
+  const nowMs = Date.parse(now);
+  assert.equal(currentScene(null, nowMs), null);
+  const scene = { text: 'everything', snapshotTypes: [], decision: { sampledAtMs: nowMs, state: {} }, parts: [
+    { key: 'lastTask', text: 'old receipt' }, { key: 'place', text: 'fresh position' },
+    { key: 'carriedInventory', text: 'complete backpack' }, { key: 'body', text: 'fresh vitals' },
+  ] };
+  assert.equal(currentScene(scene, nowMs), 'fresh position\nfresh vitals');
+  assert.equal(currentScene(scene, nowMs + 1), null, 'Earlier daylight readings cannot follow a new night cue');
+});

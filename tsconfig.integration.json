@@ -8,6 +8,7 @@
     "node_modules",
     "dist",
     "adapters/**/tests/**",
-    "integrations/qiandengji-lite/**"
+    "integrations/qiandengji-lite/**",
+    "integrations/mc-task-agent/**"
   ]
 }
