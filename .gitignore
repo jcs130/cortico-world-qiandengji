@@ -9,3 +9,4 @@ coverage/
 .sources/
 scratch/
 *.tgz
+/integrations/qiandengji/describe.json

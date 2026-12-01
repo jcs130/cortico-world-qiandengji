@@ -128,7 +128,7 @@ TIG 和橘乡使用通用 Minecraft 模式；千灯纪的档案须显式设置 `
 - [开发和发布步骤](https://github.com/jcs130/cortico-world-qiandengji/blob/main/docs/release-quick-start.md)。
 - [高级接入说明](https://github.com/jcs130/cortico-world-qiandengji/blob/main/docs/world-advanced.md)。
 
-自描述 `describe.json` 来自实际工具与事件声明，可离线读取。发行包不含部署账号、模型密钥、人设、个人记忆、私有 YSM 角色或直播素材。
+仓根的 `pnpm run build:extensions` 从工具、事件声明和环境提示词生成包内 `describe.json`，供离线读取。发行包不含部署账号、模型密钥、人设、个人记忆、私有 YSM 角色或直播素材。
 项目代码按 MIT 发布；Minecraft 和第三方资源保留各自来源及适用许可，不由代码许可重新授权。
 
 ## 网页验收
