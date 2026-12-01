@@ -2,6 +2,8 @@
 
 日常联机请使用新版 **联机 Minecraft**，在 Cortico 设置里选择千灯纪、TIG 小鱼服或填写自定义 Java 服。新版由共享 MC 核心提供通用玩法，另有千灯纪完整版供需要服务器专用 RPG、菜单和协议的玩家选用。 [新版安装和首次入服](integrations/mc-task-agent/README.md)
 
+在 Coopanion 里用同一个角色接收桌宠指令、玩 Minecraft 并报告动作回执，可选装 [桌宠联机助手](integrations/mc-desktop/README.md)。
+
 **源码整理（2026-11-26）**：完整版候选 `0.4.1-rc.71-preview.128` 已整合生产侧的分页、附近发言归属、试炼实例验收和个人箱恢复，以及主干的 Numen 与命令防重。通用执行能力继续只消费 `agent-mc-world`，不修改官方 Cortico Core。候选构建、发布、部署和真实游戏验收分别记录；下方是历史发行信息，不代表候选已经发布。
 
 **上次记录的发行（2026-11-02）**：完整版 `cortico-world-qiandengji@0.4.1-rc.70` 已在 npm `next` 发布，使用核心 `0.5.7-rc.153` 和服务器包 `0.5.0-rc.49`。仅从 npm 安装 World 的独立消费者已通过界面、官方 Cortico 0.2.12 自描述和 SDK/MCP 验收；公开归档哈希与验收包一致。见[本批分发回执](docs/npm-release-20261102.json)。市场当前卡片仍显示旧 `latest`，安装完整版新版请输入 `cortico-world-qiandengji@next`。
