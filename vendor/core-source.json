@@ -6,13 +6,13 @@
   "sourceDirectory": "packages/agent-mc-world",
   "sourceCommit": "448631378152ee6d95a7b282ebdd742f7787da93",
   "integrationBranch": "main",
-  "sourcePushed": false,
-  "channel": "local-candidate",
+  "sourcePushed": true,
+  "channel": "published-github-prerelease",
   "viewerIncluded": false,
   "viewer": {
     "mode": "explicit-versioned-viewer-assets"
   },
   "registryPublished": false,
   "assetUrl": "https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.206/agent-mc-world-0.5.7-rc.160-preview.206.tgz",
-  "rebuildNote": "An exact local candidate matches the digest. Remote archive pending publication."
+  "rebuildNote": "Exact public GitHub prerelease archive shared with the multiplayer World."
 }
