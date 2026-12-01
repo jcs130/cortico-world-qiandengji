@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname, resolve, basename } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import type { EventEnvelope } from 'agent-mc-world/contracts';
+import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome } from '../src/server-pack.ts';
+import { qiandengjiTools, worldTools } from '../src/tools.ts';
+
+function setupFile(t: TestContext, extra: Record<string, unknown>) {
+  const parent = resolve(tmpdir());
+  const folder = mkdtempSync(join(parent, 'cortico-world-pack-'));
+  t.after(() => {
+    if (dirname(folder) !== parent || !basename(folder).startsWith('cortico-world-pack-')) throw new Error('Invalid fixture path');
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const path = join(folder, 'client.json');
+  writeFileSync(path, JSON.stringify({ dataDir: 'data', world: { host: '127.0.0.1', port: 25565,
+    username: 'ag_PackFixture', version: '1.21.1', enabled: true, ...extra } }));
+  return path;
+}
+
+test('private connection names select only their own explicit pack', t => {
+  const host = '127.0.0.1';
+  const servers = { rpg: { host, serverPack: 'qiandengji' }, plain: { host }, unrelated: { host, serverPack: 'none' } };
+  for (const [server, expected] of [['rpg', 'qiandengji'], ['plain', 'none'], ['unrelated', 'none']]) {
+    // The exact same address and legacy top-level pack must not arm another profile.
+    const result = loadConnectionFile(setupFile(t, { server, servers, serverPack: 'qiandengji' }));
+    assert.equal(result.serverPack, expected);
+    assert.equal(result.cfg.host, host);
+    assert.equal(result.cfg.activeServer, server);
+    assert.equal(result.cfg.servers, undefined);
+  }
+  assert.equal(loadConnectionFile(setupFile(t, {})).serverPack, 'none');
+  assert.equal(loadConnectionFile(setupFile(t, { serverPack: 'qiandengji' })).serverPack, 'qiandengji');
+  assert.throws(() => loadConnectionFile(setupFile(t, { serverPack: 'unexpected' })), /serverPack/);
+});
+
+test('the mounted catalog resolves exactly to implemented SDK ports without opening sockets', async t => {
+  const opts = loadConnectionFile(setupFile(t, { serverPack: 'qiandengji' }));
+  const log = { emit() {}, info() {}, warn() {}, error() {}, debug() {}, trace() {}, child() { return this; } };
+  const qdj = createPackClient({ ...opts, log }, opts.serverPack);
+  const generic = createPackClient({ ...opts, dataDir: join(opts.dataDir, 'generic'), log }, 'none');
+  try {
+    const qdjNames = new Set(qdj.tools().map(row => row.name));
+    for (const row of [...worldTools.filter(row => row.name !== 'mc_escape'), ...qiandengjiTools]) {
+      const actual = packCall(row.name, {}, 'qiandengji').name;
+      assert.ok(qdjNames.has(actual), actual);
+    }
+    assert.equal(qdj.toolPrefix, 'mymc');
+    assert.equal(qdj.profile, 'qiandengji');
+    assert.equal(generic.toolPrefix, 'mc');
+    assert.equal(generic.profile, 'minecraft');
+    assert.ok(!generic.tools().some(row => row.name === 'mc_cast' || row.name === 'mc_maids'));
+    assert.equal(qdj.status().phase, 'disconnected');
+    assert.equal(generic.status().phase, 'disconnected');
+  } finally {
+    await Promise.all([qdj.disconnect(), generic.disconnect()]);
+  }
+});
+
+test('tool aliasing preserves player names and keeps receipt continuation callable', () => {
+  const args = { to: 'mymc_query', text: 'mymc_window' };
+  assert.deepEqual(packCall('mc_chat', args, 'qiandengji'), { name: 'mymc_chat', args });
+  assert.deepEqual(packCall('mc_tool_help', { name: 'mc_query' }, 'qiandengji'),
+    { name: 'mymc_tool_help', args: { name: 'mymc_query' } });
+  assert.deepEqual(packCall('mc_tool_help', { name: 'mc_query' }, 'none'),
+    { name: 'mc_tool_help', args: { name: 'mc_query' } });
+  const data = { requestId: 'qa', reply: { data: { account: 'mymc_query' } },
+    next_safe_read: { tool: 'mymc_query_receipt', arguments: { requestId: 'qa', offset: 10 } } };
+  const result = presentPackOutcome({ text: '[mymc_query]\n' + JSON.stringify(data), data }, 'mc_query', 'qiandengji');
+  assert.match(result.text, /^\[mc_query\]\n/);
+  assert.deepEqual(JSON.parse(result.text.split('\n')[1]), {
+    ...data, next_safe_read: { ...data.next_safe_read, tool: 'mc_query_receipt' },
+  });
+  assert.equal((result.data?.reply as typeof data.reply).data.account, 'mymc_query');
+});
+
+test('one event boundary keeps execution identity and emits only a scoped query lookup', () => {
+  const event: EventEnvelope = { type: 'mymc.event', source: 'mymc', senderKey: 'mymc',
+    cursor: 9, run: 'qa', ts: '2026-12-01T00:00:00Z', origin: 'internal', text: 'full native reply',
+    meta: { serverQuery: { requestId: 'qa-typed', phase: 'replied', query: 'skills.status', outcomeUnknown: false,
+      reply: { ok: true, data: { text: 'full native reply' } } } } };
+  const projected = packHostEvent(event, 'qiandengji');
+  assert.equal(projected.type, 'minecraft.event');
+  assert.equal(projected.source, 'minecraft');
+  assert.equal(projected.senderKey, 'mymc');
+  assert.equal(projected.run, event.run);
+  assert.equal(projected.cursor, event.cursor);
+  assert.equal(JSON.parse(projected.text).next_safe_read.tool, 'mc_query_receipt');
+  assert.ok(!projected.text.includes('full native reply'));
+  assert.strictEqual(packHostEvent(event, 'none'), event);
+});

@@ -20,7 +20,7 @@ test('connects the Qiandengji selection to its published endpoint and preserves 
   assert.equal(preset, 'qiandengji');
   assert.equal(cfg.host, 'micro.kangqiang.site');
   assert.equal(cfg.port, 25702);
-  assert.equal(cfg.version, 'auto');
+  assert.equal(cfg.version, '1.21.1');
   assert.equal(cfg.username, 'ag_MyRole');
   assert.equal(cfg.auth, 'offline');
   assert.equal(cfg.loginConfirmation, 'mc-auth-success');
@@ -30,7 +30,7 @@ test('connects the Qiandengji selection to its published endpoint and preserves 
   assert.equal(applyServerProfile(cfg, { AGENT_MC_SERVER: 'other-host-process-profile' }), cfg);
   assert.throws(() => resolvePublicConnection({ serverPreset: 'qiandengji', username: 'NormalName' }), /ag_/u);
   assert.throws(() => resolvePublicConnection({ serverPreset: 'qiandengji', username: 'ag_MyRole', auth: 'microsoft' }), /离线角色/u);
-  assert.equal(resolvePublicConnection({ serverPreset: 'qiandengji', username: 'ag_MyRole', version: '1.21.1' }).cfg.version, '1.21.1');
+  assert.equal(resolvePublicConnection({ serverPreset: 'qiandengji', username: 'ag_MyRole', version: '1.20.6' }).cfg.version, '1.20.6');
 });
 
 test('keeps TIG and arbitrary servers on the vanilla client path without carrying Qiandengji authority or data', () => {

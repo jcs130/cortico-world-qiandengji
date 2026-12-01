@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-mc-task-agent",
-  "version": "0.1.0-rc.4",
+  "version": "0.1.0-rc.5",
   "type": "module",
   "description": "Multiplayer Minecraft Java World for Cortico with server presets and custom connections",
   "license": "MIT",
@@ -13,13 +13,33 @@
     "directory": "integrations/mc-task-agent"
   },
   "cortico": { "kind": "world", "api": 6, "displayName": "联机版我的世界", "tags": ["game", "external-setup", "voice"], "describe": "describe.json", "webUiClient": "src/setup-webui.mjs" },
-  "files": ["src", "describe.json", "README.md", "CHANGELOG.md", "LICENSE"],
+  "files": ["src", "dist/qiandengji", "describe.json", "README.md", "CHANGELOG.md", "LICENSE"],
+  "imports": {
+    "#qiandengji": {
+      "types": "./dist/qiandengji/types/integrations/qiandengji/neutral.d.ts",
+      "default": "./dist/qiandengji/neutral.js"
+    },
+    "#qiandengji/engine": {
+      "types": "./dist/qiandengji/types/integrations/qiandengji/engine/index.d.ts",
+      "default": "./dist/qiandengji/engine/index.js"
+    },
+    "#qiandengji/manifest": {
+      "types": "./dist/qiandengji/types/integrations/qiandengji/data-packs/qiandengji/manifest.d.ts",
+      "default": "./dist/qiandengji/data-packs/qiandengji/manifest.js"
+    }
+  },
   "scripts": {
+    "stage:server-pack": "node ../../scripts/stage-mc-task-server-pack.mjs",
+    "prepack": "node src/verify-pack.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json"
   },
-  "peerDependencies": {
+  "dependencies": {
     "agent-mc-world": "0.5.7-rc.160-preview.203",
+    "vec3": "0.2.0"
+  },
+  "bundledDependencies": ["agent-mc-world"],
+  "peerDependencies": {
     "cortico": ">=0.2.20 <0.3.0"
   },
   "peerDependenciesMeta": { "cortico": { "optional": true } },

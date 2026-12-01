@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
-import { MinecraftAgentClient, minecraftCommunicationEvent, loadMinecraftClientConfig, type Logger } from 'agent-mc-world/client';
+import type { EventStoreReader } from 'cortico/core/types.ts';
+import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
+import { type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, minecraftObservation, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
-import { communicationNames, independentNames, worldTools } from './tools.ts';
+import { communicationNames, independentNames, qiandengjiTools, worldTools } from './tools.ts';
 import { minecraftHostServices } from './services.ts';
+import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
 import { PUBLIC_SERVER_PRESETS, resolvePublicConnection } from './public-profile.ts';
 import { readSetupAuth, setupAuthPanel, setupServerGuidePanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLabel, setupLamps,
   type SetupOptions } from './setup-panel.ts';
@@ -35,8 +38,8 @@ function configured(cfg: Options): boolean {
 
 function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
   if (cfg.clientConfig.trim()) {
-    const options = loadMinecraftClientConfig(resolve(botDir, cfg.clientConfig));
-    return { options, scope: minecraftScope(options.cfg, cfg.scopeLabel) };
+    const options = loadConnectionFile(resolve(botDir, cfg.clientConfig));
+    return { options, scope: minecraftScope(options.cfg, cfg.scopeLabel), serverPack: options.serverPack };
   }
   const selected = resolvePublicConnection({
     ...cfg,
@@ -46,11 +49,11 @@ function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
   const scope = minecraftScope(selected.cfg, cfg.scopeLabel.trim() || selected.scopeLabel);
   // Keep every account/server combination in its own SDK state and journal directory.
   const options = { cfg: selected.cfg, dataDir: join(dataDir, 'connections', scope.scope.slice(3)) };
-  return { options, scope };
+  return { options, scope, serverPack: selected.preset === 'qiandengji' ? 'qiandengji' as const : 'none' as const };
 }
 
 function settingsKey(cfg: Options): string {
-  return JSON.stringify([cfg.clientConfig, cfg.scopeLabel, cfg.presentationActivity, cfg.serverPreset,
+  return JSON.stringify([cfg.clientConfig, cfg.scopeLabel, cfg.presentationActivity, cfg.desktopInteraction, cfg.serverPreset,
     cfg.serverAddress, cfg.username, cfg.auth, cfg.version, cfg.loginConfigFile, cfg.viewerPort, cfg.viewerAssetsDir]);
 }
 
@@ -83,11 +86,12 @@ const definition: WorldDefinition<Options> = {
       throw new Error('Minecraft task scopeLabel must be a single label of at most 64 characters.');
     }
     if (typeof cfg.presentationActivity !== 'boolean') throw new Error('presentationActivity must be boolean.');
+    if (typeof cfg.desktopInteraction !== 'boolean') throw new Error('desktopInteraction must be boolean.');
     if (!configured(cfg)) throw new Error('请先在设置的「联机版我的世界」选择服务器并填写游戏账号。');
     selectedConnection(context);
   },
   describe: {
-    tools: worldTools.map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
+    tools: [...worldTools, ...qiandengjiTools, desktopResultTool].map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
     events: [
       { type: GAME_CHAT, description: { zh: '同一游戏连接收到的玩家消息。', en: 'Player message from the same game connection.' } },
       { type: CHAT_INTENT, description: { zh: '对当前角色提出、需要进入主循环的游戏行动请求。', en: 'Directed player request for an action in this game connection.' } },
@@ -109,11 +113,14 @@ const definition: WorldDefinition<Options> = {
       scope: MinecraftScope;
       log: Logger;
       settings: string;
+      serverPack: ServerPack;
+      desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
       turnId?: string;
       closingTurn?: Promise<void>;
     }
     let active: ActiveBody | undefined;
+    const desktopEnabled = () => active ? Boolean(active.desktopStore) : cfg.desktopInteraction;
     function closeDecisionTurn(instance: ActiveBody) {
       if (instance.closingTurn || !instance.turnId) return instance.closingTurn;
       const turnId = instance.turnId;
@@ -126,7 +133,10 @@ const definition: WorldDefinition<Options> = {
     return {
       id: context.id,
       envPromptVars: () => ({ scopeLabel: active?.scope.scopeLabel || cfg.scopeLabel || 'Minecraft',
-        scope: active?.scope.scope ?? 'not connected' }),
+        scope: active?.scope.scope ?? 'not connected', desktopGuide: desktopEnabled() ? desktopGuide : '',
+        serverGuide: active?.serverPack === 'qiandengji'
+          ? 'Qiandengji RPG: open mc_guide for a topic, mc_query for current server facts, mc_skills for observed skills, and mc_window for native menus. Use each native receipt for its actual result.'
+          : '' }),
       webUi(language) {
         const status = active?.body.status();
         const preset = !cfg.clientConfig && PUBLIC_SERVER_PRESETS.find(item => item.id === cfg.serverPreset);
@@ -141,8 +151,15 @@ const definition: WorldDefinition<Options> = {
             ...(onboarding ? [{ label: language?.startsWith('zh') ? '千灯纪接入指南' : 'Qiandengji setup guide', href: onboarding }] : []),
             ...(status?.links ?? []),
           ],
-          panels: [setupServerGuidePanel(language), setupAuthPanel(language)],
+          panels: [
+            setupServerGuidePanel(language), setupAuthPanel(language),
+            ...(desktopEnabled() ? [{ id: 'activity', title: !language || language.startsWith('zh') ? 'Minecraft 回执' : 'Minecraft receipts' }] : []),
+          ],
           async invoke(panel, method, args) {
+            if (panel === 'activity' && method === 'list' && args.length === 0 && desktopEnabled()) {
+              const instance = active;
+              return { receipts: instance?.desktopStore ? listReceipts(instance.desktopStore, instance.scope.scope) : [] };
+            }
             if (panel !== 'account' || method !== 'status' || args.length !== 0) {
               throw new Error('Unknown Minecraft account panel method.');
             }
@@ -156,36 +173,54 @@ const definition: WorldDefinition<Options> = {
           }],
         };
       },
-      tools: () => (active || configured(cfg) ? worldTools : []).map((tool): ReturnType<World['tools']>[number] => ({
-        ...tool,
-        async handler(args, ctx) {
-          const instance = active;
-          if (!instance) return { text: 'Minecraft World is not connected.', failed: true };
-          if ('scope' in args && args.scope !== instance.scope.scope) {
-            return { text: `${scopePrefix(instance.scope)} The supplied scope belongs to another server. Recheck the current scene.`, failed: true };
-          }
-          const { body } = instance;
-          const communication = communicationNames.has(tool.name);
-          let turnId: string | undefined;
-          if (!independentNames.has(tool.name) && ctx.role === 'main' && ctx.round !== undefined) {
-            await instance.closingTurn;
-            if (instance !== active) return { text: 'Minecraft connection changed.', failed: true };
-            ctx.signal?.throwIfAborted();
-            instance.turnId ??= body.beginTurn().id;
-            turnId = instance.turnId;
-          }
-          const generation = body.executionState();
-          const reply = await body.call(tool.name, args, { requestId: ctx.callId, signal: ctx.signal, turnId });
-          if (instance !== active || !sameGeneration(generation, body.executionState())) {
-            return { text: 'Minecraft connection changed. Recheck the current scene before acting again.', failed: true };
-          }
-          // API 6 can end a turn only at tool-definition level. Release a
-          // dynamic SDK boundary after its failed receipt so official Cortico
-          // can read the evidence and correct the next tool call.
-          if (turnId && reply.control?.endTurnRequested) await closeDecisionTurn(instance);
-          return toWorldOutcome(reply, body, communication ? undefined : observedScope(instance.scope, body.status().facts));
-        },
-      })),
+      tools() {
+        const instance = active;
+        if (!instance && !configured(cfg)) return [];
+        const mountedPack = instance?.serverPack ?? 'none';
+        const qdj = mountedPack === 'qiandengji';
+        const playReady = qdj && instance?.body.status().connection?.ready === true;
+        const catalog = qdj ? worldTools.filter(tool => tool.name !== 'mc_escape') : worldTools;
+        const tools = [...catalog, ...(playReady ? qiandengjiTools : [])].map((tool): ReturnType<World['tools']>[number] => ({
+          ...tool,
+          async handler(args, ctx) {
+            if (!instance || !active) return { text: 'Minecraft World is not connected.', failed: true };
+            if (instance !== active) return { text: 'Minecraft connection changed. Recheck the current scene.', failed: true };
+            if (qdj && instance.body.status().connection?.ready !== true) {
+              return { text: '千灯纪的登录尚未完成。请先到账号验证检查游戏连接。', failed: true };
+            }
+            if ('scope' in args && args.scope !== instance.scope.scope) {
+              return { text: `${scopePrefix(instance.scope)} The supplied scope belongs to another server. Recheck the current scene.`, failed: true };
+            }
+            const { body } = instance;
+            const communication = communicationNames.has(tool.name);
+            let turnId: string | undefined;
+            if (!independentNames.has(tool.name) && ctx.role === 'main' && ctx.round !== undefined) {
+              await instance.closingTurn;
+              if (instance !== active) return { text: 'Minecraft connection changed.', failed: true };
+              ctx.signal?.throwIfAborted();
+              instance.turnId ??= body.beginTurn().id;
+              turnId = instance.turnId;
+            }
+            const generation = body.executionState();
+            const call = packCall(tool.name, args, mountedPack);
+            const reply = await body.call(call.name, call.args, { requestId: ctx.callId, signal: ctx.signal, turnId });
+            if (instance !== active || !sameGeneration(generation, body.executionState())) {
+              return { text: 'Minecraft connection changed. Recheck the current scene before acting again.', failed: true };
+            }
+            // API 6 can end a turn only at tool-definition level. Release a
+            // dynamic SDK boundary after its failed receipt so official Cortico
+            // can read the evidence and correct the next tool call.
+            if (turnId && reply.control?.endTurnRequested) await closeDecisionTurn(instance);
+            return toWorldOutcome(presentPackOutcome(reply, tool.name, mountedPack), body,
+              communication ? undefined : observedScope(instance.scope, body.status().facts));
+          },
+        }));
+        if (instance?.desktopStore) {
+          tools.push(desktopReceiptQuery(instance.desktopStore, instance.scope.scope, () => active === instance));
+        }
+        return tools;
+      },
+
       onTurnEnded() {
         if (active) void closeDecisionTurn(active);
       },
@@ -200,7 +235,7 @@ const definition: WorldDefinition<Options> = {
       },
       async start(worldHost) {
         if (active) return;
-        const { options, scope: instanceScope } = selectedConnection(context);
+        const { options, scope: instanceScope, serverPack } = selectedConnection(context);
         const log = worldHost.log;
         const lease = Symbol(context.id);
         const current = () => active?.lease === lease;
@@ -239,16 +274,17 @@ const definition: WorldDefinition<Options> = {
             },
           }, { trigger: 'piggyback' });
         };
-        const body = new MinecraftAgentClient({
+        const body = createPackClient({
           ...options, log, agentName: context.botName, timezone: context.timezone,
           autoAcknowledgeBarriers: true, modelFacts: worldHost.modelFacts,
           ...minecraftHostServices(worldHost, context.secret),
           resolveBlob: handle => current() ? worldHost.blob(handle) : null,
           eventObservers: [(event, facts) => {
             if (!current() || event.run !== body.journal.run) return;
-            const message = minecraftCommunicationEvent(event);
+            const normalized = packHostEvent(event, serverPack);
+            const message = minecraftCommunicationEvent(normalized);
             if (!message) {
-              const observation = minecraftObservation(event);
+              const observation = minecraftObservation(normalized);
               if (!observation) return;
               const scope = observedScope(instanceScope, facts());
               if (observation.deliver !== false) armScene(scope.world, event.ts);
@@ -270,8 +306,9 @@ const definition: WorldDefinition<Options> = {
             }, incoming ? { trigger: message.trigger } : { deliver: false })
               .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
           }],
-        });
-        const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg) };
+        }, serverPack);
+        const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg), serverPack,
+          ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
         active = instance;
         const sampleActivity = () => {
           if (!current()) return;

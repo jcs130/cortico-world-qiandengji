@@ -13,10 +13,11 @@ describe('installable World', () => {
     const root = fileURLToPath(new URL('../', import.meta.url));
     const source = JSON.parse(readFileSync(join(root, 'vendor/core-source.json'), 'utf8'));
     const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-    expect(manifest.dependencies['agent-mc-world']).toBe(`file:vendor/${source.file}`);
+    expect(new URL(source.assetUrl).protocol).toBe('https:');
+    expect(manifest.dependencies['agent-mc-world']).toBe(source.assetUrl);
     const override = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8').split(/\r?\n/)
       .find(line => /^  agent-mc-world:/.test(line))?.trim();
-    expect(override).toBe(`agent-mc-world: file:vendor/${source.file}`);
+    expect(override).toBe(`agent-mc-world: ${source.assetUrl}`);
     const require = createRequire(import.meta.url);
     expect(require('agent-mc-world/package.json').version).toBe(source.version);
   });

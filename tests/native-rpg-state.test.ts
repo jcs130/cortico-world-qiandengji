@@ -4,7 +4,7 @@ import { NativeRpgState, nativeRpgMessage, readNativeRpgPacket, readNativeRpgSta
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
 import { TacticalMinecraftWorld } from 'agent-mc-world/tactics';
 import { SkillCatalog } from '../src/skill-catalog.ts';
-import { QIANDENGJI_SERVER_QUERIES } from '../integrations/qiandengji/engine/server-query.ts';
+import { QIANDENGJI_SERVER_QUERIES, qiandengjiServerQueriesForPlayer } from '../integrations/qiandengji/engine/server-query.ts';
 import { EventEmitter } from 'node:events';
 import {ChatPolicyState} from '../integrations/qiandengji/engine/chat-policy.ts';
 import {MaidState} from '../integrations/qiandengji/engine/maids.ts';
@@ -184,11 +184,11 @@ it('reads the native profile before the skill list once per live spawn and ignor
     Object.assign(engine, { bridge: { bot }, connectionGeneration: 1, shuttingDown: false, nativeRpg:new NativeRpgState(),
       extensionRespawn: vi.fn(), diag: { write: vi.fn() } });
     engine.extensionSpawn(bot); vi.advanceTimersByTime(1500);
-    expect(bot.chat.mock.calls.map((x: unknown[]) => x[0])).toEqual(['/mycli status --json', '/mycli skills status --json']);
+    expect(bot.chat.mock.calls.map((x: unknown[]) => x[0])).toEqual(['/mycli status --json', '/mycli skills mine --json']);
     vi.advanceTimersByTime(30000); expect(bot.chat).toHaveBeenCalledTimes(2);
     engine.nativeRpg.packet('mcagent:state',packet(),at);
     engine.extensionSpawn(bot);vi.advanceTimersByTime(1500);
-    expect(bot.chat.mock.calls.slice(-3).map((x:unknown[])=>x[0])).toEqual(['/mycli status --json','/mycli skills status --json','/mycli skills tree --json']);
+    expect(bot.chat.mock.calls.slice(-3).map((x:unknown[])=>x[0])).toEqual(['/mycli status --json','/mycli skills mine --json','/mycli skills tree --json']);
     engine.extensionSpawn(bot); engine.connectionGeneration = 2; vi.advanceTimersByTime(1500);
     expect(bot.chat).toHaveBeenCalledTimes(5);
     expect(engine.diag.write).not.toHaveBeenCalled();
@@ -214,12 +214,35 @@ it('adds an independent native skills query, preserves full server detail, and c
   expect(query('status').command([])).toBe('/mycli status --json');
   expect(query('status').matchReply(line(status), [], 'ag_Fixture')).toEqual({ data: status, ok: true });
   const skills = { available: ['arcane_bolt'], common: ['home'], learnable: [{ id: 'frost_bolt', cost: 2, requiredLevel: 3 }], skillPoints: 1 };
-  expect(query('skills.status').command([])).toBe('/mycli skills status --json');
+  expect(query('skills.status').command([])).toBe('/mycli skills mine --json');
   expect(query('skills.status').matchReply(line(skills), [], 'ag_Fixture')).toEqual({ data: skills, ok: true });
   expect(query('status').matchReply(line(skills), [], 'ag_Fixture')).toBeNull();
   expect(query('skills.status').matchReply(line(status), [], 'ag_Fixture')).toBeNull();
   expect(query('skills.status').matchReply(line(skills), [], '')).toBeNull();
   for (const args of [['choose', 'mage'], ['learn', 'arcane_bolt'], ['--json'], ['']]) expect(query('skills.status').command(args)).toBeNull();
+});
+
+it('binds the official current profession envelope to the body UUID without treating no class as a missing reply', () => {
+  const subjectUuid = '21485f8a-0ce7-4426-92a6-32262d715656';
+  const query = qiandengjiServerQueriesForPlayer(subjectUuid).find(item => item.id === 'profession.status')!;
+  const profession = { queryOnly: true, readOnly: true, backend: 'vortex', authority: 'VortexRPG', available: true,
+    loading: false, classSelected: false, class: 'none', classId: '', reason: 'class_required', subjectUuid,
+    level: 1, skills: [], nextCommand: '/mycli profession list' };
+  const reply = (value: unknown) => 'MC_PROFESSION ' + JSON.stringify(value);
+  expect(query.matchReply(reply(profession), [], 'ag_Fixture')).toEqual({ ok: true, data: profession });
+  expect(query.matchReply(reply({ ...profession, subjectUuid: '08a74786-6468-479f-aaac-e06cc3cb2804' }), [], 'ag_Fixture')).toBeNull();
+  expect(query.matchReply(reply({ ...profession, readOnly: false }), [], 'ag_Fixture')).toBeNull();
+  expect(query.matchReply(reply({ ...profession, classSelected: true }), [], 'ag_Fixture')).toBeNull();
+});
+
+it('keeps the official basic skills journal page out of current spell eligibility', () => {
+  const page = { schemaVersion: 1, type: 'basic_skills', readOnly: true, filter: 'skills', page: 1, pages: 6, pageSize: 7, total: 36,
+    items: [{ itemId: 'basic_skill:travel', group: 'skills', sourceSystem: 'basic_skill', sourceId: 'travel' }],
+    groups: ['guild', 'skills'], refreshCommand: '/mycli skills 1', nextCommand: '/mycli skills 2' };
+  expect(QIANDENGJI_SERVER_QUERIES.find(item => item.id === 'skills.status')?.matchReply(line(page), [], 'ag_Fixture')).toBeNull();
+  const state = new NativeRpgState();
+  expect(state.chat(line(page), at)).toBe(false);
+  expect(state.hasCurrentSkills()).toBe(false);
 });
 
 it('projects actual plugin/CLI data through the engine facts and emits only a piggyback observation', () => {

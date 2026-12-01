@@ -2,6 +2,7 @@ import type { WorldDefinition } from 'cortico/world.ts';
 import { PUBLIC_SERVER_PRESETS } from './public-presets.ts';
 
 export interface SetupOptions {
+  desktopInteraction: boolean;
   serverPreset: string;
   serverAddress: string;
   username: string;
@@ -13,6 +14,7 @@ export interface SetupOptions {
 }
 
 export const setupDefaults: Readonly<SetupOptions> = {
+  desktopInteraction: false,
   serverPreset: 'custom',
   serverAddress: '',
   username: '',
@@ -66,8 +68,8 @@ export function setupConfigGroup(language?: string): ConfigGroup {
       type: 'object',
       title: setupLabel(language),
       description: zh
-        ? '选择服务器，填写你自己的账号，再到 World 总览停用内置 Minecraft，启用本 World。修改连接后，在 World 总览重启本 World。'
-        : 'Choose a server and enter your own account. In the World overview, disable built-in Minecraft and activate this World. Restart this World after editing its connection.',
+        ? '先选服务器，再填写自己的游戏账号。保存后，在 World 总览停用其他 Minecraft World，启用「联机 Minecraft」。'
+        : 'Choose your server and enter your own game account. Save, then switch from any other Minecraft World to Multiplayer Minecraft in the World overview.',
       properties: {
         [`${prefix}.serverPreset`]: {
           type: 'string', title: zh ? '服务器' : 'Server', 'x-hot': false,
@@ -85,6 +87,17 @@ export function setupConfigGroup(language?: string): ConfigGroup {
           description: zh ? '填你自己的游戏名。千灯纪请先按官网登记 Agent 角色，再填写该角色的游戏名。微软模式使用你自己的账号标识。'
             : 'Enter your own game username. For Qiandengji, register an Agent character on the server website first. Microsoft mode uses your own account identifier.',
         },
+        [`${prefix}.loginConfigFile`]: {
+          type: 'string', title: zh ? '服务器登录文件' : 'Server login file', 'x-hot': false,
+          'x-path': { kind: 'file', extensions: ['json'] },
+          description: zh ? '千灯纪首次入服时选择与当前角色匹配的私有 JSON 绑定文件。其他服只在需要密码插件时填写。'
+            : 'For first-time Qiandengji access, select the private JSON login binding for this character. On other servers, fill this in only if a password plugin requires it.',
+        },
+        [`${prefix}.desktopInteraction`]: {
+          type: 'boolean', title: zh ? '在 Coopanion 桌宠里玩' : 'Play from the Coopanion desktop pet', 'x-hot': false,
+          description: zh ? '开启后可从桌宠发送游戏指令，并在「Minecraft 回执」核对动作结果。保存后在 World 总览重启。'
+            : 'Enable this to give game instructions from the desktop pet and verify results in Minecraft receipts. Save and restart this World from the overview.',
+        },
         [`${prefix}.auth`]: {
           type: 'string', title: zh ? '账号验证' : 'Account authentication', 'x-hot': false,
           enum: ['', 'microsoft', 'offline'], 'x-options': authOption,
@@ -93,14 +106,8 @@ export function setupConfigGroup(language?: string): ConfigGroup {
         },
         [`${prefix}.version`]: {
           type: 'string', title: zh ? 'Java 协议版本' : 'Java protocol version', 'x-hot': false,
-          description: zh ? '通常留空使用预设。自定义服默认自动识别，可明确填写如 1.21.11。'
-            : 'Leave blank to use the preset. Custom servers negotiate automatically by default, or enter an exact version such as 1.21.11.',
-        },
-        [`${prefix}.loginConfigFile`]: {
-          type: 'string', title: zh ? '私有登录配置文件（可选）' : 'Private login configuration file (optional)', 'x-hot': false,
-          'x-path': { kind: 'file', extensions: ['json'] },
-          description: zh ? '需要服务器密码插件时，选与所填账号、地址匹配的私有绑定文件。此项仅填写路径。'
-            : 'For server password plugins, select a private binding file for this server and account. This field takes a path.',
+          description: zh ? '通常留空。千灯纪使用 Java 1.21.1；其他服务器默认自动识别，也可填写服主指定版本。'
+            : 'Usually left blank. Qiandengji uses Java 1.21.1. Other servers default to automatic detection, with an optional exact version override.',
         },
         [`${prefix}.viewerPort`]: {
           type: 'integer', title: zh ? '网页观战端口（可选）' : 'Web viewer port (optional)', 'x-hot': false,
@@ -169,7 +176,9 @@ interface DeviceChallenge {
 }
 
 export type SetupAuthState =
-  | { phase: 'inactive' | 'offline' | 'connecting' | 'ready' | 'failed' | 'unavailable' }
+  | { phase: 'inactive' | 'offline' | 'connecting' | 'ready' | 'failed' | 'unavailable'
+      | 'server-binding-needed' | 'server-binding-invalid' | 'server-login-pending' | 'server-login-rejected' }
+  | { phase: 'game-ready'; version?: string }
   | { phase: 'awaiting-user'; challenge: DeviceChallenge };
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -177,13 +186,36 @@ function record(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
-/** Copy only the provider's public operator challenge. This is never part of model facts. */
+/** Project only game readiness, typed login state and the current operator device challenge. */
 export async function readSetupAuth(getState?: () => Promise<unknown>): Promise<SetupAuthState> {
   if (!getState) return { phase: 'inactive' };
   let state: Record<string, unknown> | undefined;
   try { state = record(await getState()); }
   catch { return { phase: 'unavailable' }; }
   const connection = record(state?.connection);
+  const transport = record(connection?.connection);
+  const server = record(connection?.server);
+  if (transport?.ready === true) {
+    const version = server?.actualVersion;
+    return typeof version === 'string' && /^\d{1,3}(?:\.\d{1,3}){1,2}$/u.test(version)
+      ? { phase: 'game-ready', version } : { phase: 'game-ready' };
+  }
+  const login = record(transport?.serverLogin);
+  if (login?.stage === 'blocked' || login?.stage === 'required') {
+    if (login.reason === 'account-not-matched' || login.reason === 'invalid-configuration'
+      || login.reason === 'credential-unavailable' || login.reason === 'credential-read-timeout') {
+      return { phase: 'server-binding-invalid' };
+    }
+    return { phase: 'server-login-rejected' };
+  }
+  if (login?.stage === 'armed' || login?.stage === 'submitted' || login?.stage === 'retrying' || login?.stage === 'confirmed') {
+    return { phase: 'server-login-pending' };
+  }
+  const qiandengjiAddress = PUBLIC_SERVER_PRESETS.find(({ id }) => id === 'qiandengji')?.address;
+  if (login?.stage === 'disabled' && typeof server?.host === 'string' && typeof server.port === 'number'
+    && `${server.host.toLowerCase()}:${server.port}` === qiandengjiAddress) {
+    return { phase: 'server-binding-needed' };
+  }
   const account = record(record(connection?.accounts)?.agent);
   if (record(state?.configuredAuthentication)?.agent !== 'microsoft' && account?.mode !== 'microsoft')
     return { phase: 'offline' };

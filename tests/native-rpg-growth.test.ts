@@ -38,3 +38,21 @@ it('uses the original read-only query lane, binds connection and returns the com
  expect(commands).toEqual(['/mycli skills tree --json']);
  }finally{lane.reset('done')}
 });
+
+it('reports the official talent-tree prerequisite as a confirmed rejection instead of an unknown timeout', () => {
+  const lane = new ServerQueryLane();
+  const commands: string[] = [];
+  const context = { generation: 'now', username: 'ag_Fixture', afterSequence: 4, send: (command: string) => commands.push(command) };
+  const blocked = { success: false, reason: 'class_required', nextCommand: '/mycli profession list', outcome: 'not_executed',
+    changed: false, saveState: 'not_applicable', saved: false };
+  try {
+    const started = lane.call({ query: 'skills.tree' }, QIANDENGJI_SERVER_QUERIES, context);
+    expect(lane.receive(line({ ...blocked, changed: true }), 'now', 'ag_Fixture', 5)).toBe(false);
+    expect(lane.receive(line({ ...blocked, nextCommand: '/mycli profession choose knight' }), 'now', 'ag_Fixture', 6)).toBe(false);
+    expect(lane.receive(line(blocked), 'old', 'ag_Fixture', 7)).toBe(false);
+    expect(lane.receive(line(blocked), 'now', 'ag_Fixture', 8)).toBe(true);
+    const receipt = lane.call({ requestId: started.data?.requestId }, QIANDENGJI_SERVER_QUERIES, context);
+    expect(receipt.data).toMatchObject({ phase: 'replied', goal_completed: false, reply: { ok: false, data: blocked } });
+    expect(commands).toEqual(['/mycli skills tree --json']);
+  } finally { lane.reset('done'); }
+});
