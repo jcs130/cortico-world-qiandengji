@@ -29,7 +29,7 @@ New-Item -ItemType Directory -Force -Path $extensions | Out-Null
 $workspace = Join-Path $extensions 'pnpm-workspace.yaml'
 if (!(Test-Path -LiteralPath $workspace)) { New-Item -ItemType File -Path $workspace | Out-Null }
 $core = 'https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.203/agent-mc-world-0.5.7-rc.160-preview.203.tgz'
-$world = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-task-agent-v0.1.0-rc.3/cortico-world-mc-task-agent-0.1.0-rc.3.tgz'
+$world = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-task-agent-v0.1.0-rc.4/cortico-world-mc-task-agent-0.1.0-rc.4.tgz'
 $desktop = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-desktop-v0.1.0-rc.2/cortico-world-mc-desktop-0.1.0-rc.2.tgz'
 corepack pnpm@11.28.6 --dir $extensions add $core $world $desktop
 ```

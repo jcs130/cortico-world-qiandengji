@@ -33,14 +33,20 @@ const prefix = 'worlds.' + WORLD;
 const serversOption = WORLD + '.presets';
 const authOption = WORLD + '.auth';
 
+const serverLabels = {
+  qiandengji: { zh: '千灯纪（RPG 模组服）', en: 'Qiandengji (Modded RPG)' },
+  tig: { zh: 'TIG 小鱼服（Paper 原版玩法）', en: 'TIG (Vanilla-style Paper)' },
+  custom: { zh: '自定义服务器', en: 'Custom Java server' },
+};
+
 const chinese = (language?: string) => language?.startsWith('zh') ?? true;
 export const setupLabel = (language?: string) => chinese(language) ? '联机 Minecraft' : 'Multiplayer Minecraft';
 
 export function setupConfigOptions(kind: string, language?: string): Array<{ value: string; label: string }> {
   const zh = chinese(language);
-  if (kind === serversOption) return PUBLIC_SERVER_PRESETS.map(({ id, label }) => ({
+  if (kind === serversOption) return PUBLIC_SERVER_PRESETS.map(({ id }) => ({
     value: id,
-    label: zh ? label : id === 'qiandengji' ? 'Qiandengji' : id === 'tig' ? 'TIG (LittleFish)' : 'Custom server',
+    label: serverLabels[id][zh ? 'zh' : 'en'],
   }));
   if (kind === authOption) return [
     { value: '', label: zh ? '服务器预设' : 'Server preset default' },
@@ -66,6 +72,8 @@ export function setupConfigGroup(language?: string): ConfigGroup {
         [`${prefix}.serverPreset`]: {
           type: 'string', title: zh ? '服务器' : 'Server', 'x-hot': false,
           enum: PUBLIC_SERVER_PRESETS.map(({ id }) => id), 'x-options': serversOption,
+          description: zh ? '千灯纪侧重 RPG 职业和副本。TIG 可用原版 Java 客户端，以生存、建造和探索为主。'
+            : 'Qiandengji focuses on RPG classes and dungeons. TIG supports vanilla Java clients for survival, building, and exploration.',
         },
         [`${prefix}.serverAddress`]: {
           type: 'string', title: zh ? '自定义服务器地址' : 'Custom server address', 'x-hot': false,
@@ -143,6 +151,11 @@ export function setupLamps(status: SetupConnectionStatus, language?: string): Wo
   return [{ label, state: 'offline', hint: zh ? '启用本 World 以连接。更改设置后，可在 World 总览重启。'
     : 'Activate this World to connect. Restart it in the World overview after changing settings.' }];
 }
+
+export const setupServerGuidePanel = (language?: string): NonNullable<WorldUi['panels']>[number] => ({
+  id: 'servers',
+  title: chinese(language) ? '服务器介绍' : 'Server guide',
+});
 
 export const setupAuthPanel = (language?: string): NonNullable<WorldUi['panels']>[number] => ({
   id: 'account',

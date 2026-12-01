@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force $extensions | Out-Null
 $workspace = Join-Path $extensions 'pnpm-workspace.yaml'
 if (!(Test-Path -LiteralPath $workspace)) { New-Item -ItemType File -Path $workspace | Out-Null }
 $core = 'https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.203/agent-mc-world-0.5.7-rc.160-preview.203.tgz'
-$world = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-task-agent-v0.1.0-rc.3/cortico-world-mc-task-agent-0.1.0-rc.3.tgz'
+$world = 'https://github.com/jcs130/cortico-world-qiandengji/releases/download/cortico-world-mc-task-agent-v0.1.0-rc.4/cortico-world-mc-task-agent-0.1.0-rc.4.tgz'
 corepack pnpm --dir $extensions add $core $world
 ```
 
@@ -20,10 +20,12 @@ macOS 和 Linux 可在相同入口运行 `mkdir -p extensions && touch extension
 
 ## 选服与入服
 
+在 World 的「服务器介绍」可以先比较两类内置服务器，再决定使用哪一种。
+
 | 选择 | 需要填写 |
 | --- | --- |
-| 千灯纪 | 内置 Java 网关，自动识别版本。先按官网接入指南准备自己的 `ag_` 角色，再填写游戏名。需要密码插件时，选择对应的私有登录配置。 [千灯纪接入指南](https://mc.kangqiang.site/agent-api.html) |
-| TIG 小鱼服 | 内置地址，自动识别 Java 版本。填写自己的游戏名，按服务器规则办理白名单或登录。 |
+| 千灯纪 · RPG 模组服 | 有职业、技能和副本。专用功能依赖服务器兼容接口，可另装千灯纪完整版。内置 Java 网关，自动识别版本。先按官网接入指南准备自己的 `ag_` 角色，再填写游戏名。需要密码插件时，选择对应的私有登录配置。 [千灯纪接入指南](https://mc.kangqiang.site/agent-api.html) |
+| TIG 小鱼服 · Paper 原版玩法 | 可用原版 Java 客户端，以生存、探索和建造为主。额外玩法按该服插件和规则提供。内置地址，自动识别 Java 版本。填写自己的游戏名，按服务器规则办理白名单或登录。 |
 | 自定义服务器 | 填写域名、`域名:端口` 或 `[IPv6]:端口`。默认自动识别版本，认证方式按服主要求选择。 |
 
 在 World 总览停用内置 Minecraft 或原联机版 World，再启用「联机 Minecraft」。选择微软认证时，到本 World 的「账号验证」面板读取设备码并完成微软授权。游戏连接灯变为就绪后，可以对 CortiV 说“看看周围，找一个安全的地方停下来”。切服时先保存新设置，再从 World 总览重启该 World。游戏状态和本地账本按服务器与账号分别保存。

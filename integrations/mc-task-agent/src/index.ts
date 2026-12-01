@@ -8,7 +8,7 @@ import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, minecraftObs
 import { communicationNames, independentNames, worldTools } from './tools.ts';
 import { minecraftHostServices } from './services.ts';
 import { PUBLIC_SERVER_PRESETS, resolvePublicConnection } from './public-profile.ts';
-import { readSetupAuth, setupAuthPanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLabel, setupLamps,
+import { readSetupAuth, setupAuthPanel, setupServerGuidePanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLabel, setupLamps,
   type SetupOptions } from './setup-panel.ts';
 
 interface Options extends SetupOptions {
@@ -141,7 +141,7 @@ const definition: WorldDefinition<Options> = {
             ...(onboarding ? [{ label: language?.startsWith('zh') ? '千灯纪接入指南' : 'Qiandengji setup guide', href: onboarding }] : []),
             ...(status?.links ?? []),
           ],
-          panels: [setupAuthPanel(language)],
+          panels: [setupServerGuidePanel(language), setupAuthPanel(language)],
           async invoke(panel, method, args) {
             if (panel !== 'account' || method !== 'status' || args.length !== 0) {
               throw new Error('Unknown Minecraft account panel method.');
