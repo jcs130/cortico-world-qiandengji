@@ -1,5 +1,5 @@
 import { HostCombatDriver, validateHostCombat, combatAttentionEvent, type HostCombatConfig } from 'agent-mc-world/decisions';
-import type { WorldDefinition } from '../../adapters/cortico/types.ts';
+import type { WorldDefinition } from '../cortico-world-types.ts';
 import type { ConfigGroup, WorldHost } from 'agent-mc-world/contracts';
 import { MinecraftClientWorld, WorldOperationLearning, withToolHelp, mapToolRecovery, mountServerProfile, assertMinecraftReady, MINECRAFT_CLIENT_DEFAULTS, type MinecraftWorldOptions } from 'agent-mc-world/extension';
 import type { MinecraftClientConfig } from 'agent-mc-world/client';

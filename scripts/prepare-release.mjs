@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url)), output = join(root,
 const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error('Run npm run release:pack so the current npm CLI is explicit.');
 // The offline tool catalog and bundled World must reflect the same pinned core.
-execFileSync(process.execPath, [npmCli, 'run', 'build'], { cwd: root, stdio: 'inherit' });
+execFileSync(process.execPath, [npmCli, 'run', 'build', '--', '--public-only'], { cwd: root, stdio: 'inherit' });
 execFileSync(process.execPath, [npmCli, 'run', 'test:body-contract'], { cwd: root, stdio: 'inherit' });
 const json = async file => JSON.parse(await readFile(file, 'utf8'));
 const digest = async file => createHash('sha256').update(await readFile(file)).digest('hex');
@@ -41,6 +41,9 @@ for (const dir of [serverDir, worldDir]) {
   if (dir === worldDir) execFileSync(process.execPath, [join(dir, 'dist/verify.mjs')], { cwd: dir, stdio: 'inherit' });
   const result = JSON.parse(execFileSync(process.execPath, [npmCli, 'pack', '--json', '--ignore-scripts', '--pack-destination', output], { cwd: dir, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 }))[0];
   if (!result.filename || dirname(result.filename) !== '.') throw new Error('Unexpected pack output path');
+  if (dir === worldDir && !result.files.some(entry => entry.path === world.cortico.describe)) {
+    throw new Error(`World tarball omits the generated self-description: ${world.cortico.describe}`);
+  }
   const disallowed = result.files.filter(entry => /(?:^|\/)(?:node_modules|\.env|config\.json|auth|deployments|memory|workspace)(?:\/|$)/.test(entry.path));
   if (disallowed.length) throw new Error('Private/deployment files in package: ' + disallowed.map(entry => entry.path).join(', '));
   const sha256 = await digest(join(output, result.filename));

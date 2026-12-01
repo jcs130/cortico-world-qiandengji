@@ -1,9 +1,1 @@
-当前任务：{{mymc.current_task}}
-
-目标摘要：{{mymc.goals}}
-
-{{mymc.explored}}
-
-{{mymc.policy}}
-
-{{mymc.camera}}
+此指南的现行内容请见[千灯纪资料包中的 state 指南](../../integrations/qiandengji/guides/state.md)。
