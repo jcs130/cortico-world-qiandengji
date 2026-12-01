@@ -13,6 +13,9 @@ test('stock World settings provide labeled server presets, blank advanced overri
   assert.deepEqual(setupServerGuidePanel('zh'), { id: 'servers', title: '服务器介绍' });
   assert.deepEqual(setupServerGuidePanel('en'), { id: 'servers', title: 'Server guide' });
   assert.match(fields[prefix + 'serverPreset'].description ?? '', /原版 Java 客户端/u);
+  assert.match(fields[prefix + 'version'].description ?? '', /千灯纪.*1\.21\.1/u);
+  assert.match(fields[prefix + 'loginConfigFile'].description ?? '', /千灯纪首次入服/u);
+  assert.match(fields[prefix + 'desktopInteraction'].description ?? '', /Minecraft 回执/u);
   assert.deepEqual(setupConfigOptions(fields[prefix + 'auth']['x-options']!, 'en').map(row => row.value),
     ['', 'microsoft', 'offline']);
   assert.equal(fields[prefix + 'loginConfigFile']['x-path']?.kind, 'file');
@@ -68,6 +71,34 @@ test('operator POST returns only a current Microsoft device challenge for the ac
   assert.deepEqual(await readSetupAuth(), { phase: 'inactive' });
 });
 
+test('Qiandengji account status distinguishes private binding, server confirmation and game readiness', async () => {
+  const server = { host: 'micro.kangqiang.site', port: 25702, actualVersion: '1.21.1', username: 'private-account' };
+  const login = { stage: 'disabled', reason: '', authSuccessReceived: false, detail: 'private diagnostic' };
+  const connection = { ready: false, serverLogin: login };
+  const state = { connection: { server, connection }, privateBindingPath: 'hidden-file' };
+  const read = () => readSetupAuth(async () => state);
+
+  assert.deepEqual(await read(), { phase: 'server-binding-needed' });
+  login.stage = 'blocked';
+  login.reason = 'account-not-matched';
+  assert.deepEqual(await read(), { phase: 'server-binding-invalid' });
+  login.reason = 'server-rejected';
+  assert.deepEqual(await read(), { phase: 'server-login-rejected' });
+  login.stage = 'submitted';
+  assert.deepEqual(await read(), { phase: 'server-login-pending' });
+  login.stage = 'confirmed';
+  login.authSuccessReceived = true;
+  assert.deepEqual(await read(), { phase: 'server-login-pending' });
+  connection.ready = true;
+  assert.deepEqual(await read(), { phase: 'game-ready', version: '1.21.1' });
+  server.actualVersion = 'private/invalid';
+  assert.deepEqual(await read(), { phase: 'game-ready' });
+  connection.ready = false;
+  login.stage = 'disabled';
+  server.host = 'unrelated.test';
+  assert.deepEqual(await read(), { phase: 'offline' });
+});
+
 test('account panel uses only its POST status method and clears a stale or removed device code', async () => {
   const module = await import(new URL('../src/setup-webui.mjs', import.meta.url).href);
   class Element {
@@ -97,12 +128,13 @@ test('account panel uses only its POST status method and clears a stale or remov
   assert.equal(code.textContent, 'AB12-34CD');
   assert.equal(link.href, 'https://www.microsoft.com/link');
   assert.equal(challenge.hidden, false);
-  reply = { phase: 'ready' };
+  reply = { phase: 'game-ready', version: '1.21.1' };
   poll?.();
   await Promise.resolve();
   assert.equal(challenge.hidden, true);
   assert.equal(code.textContent, '');
   assert.equal(link.href, '');
+  assert.match(root.children[1].textContent, /joined on Java 1\.21\.1/u);
   controller.abort();
   poll?.();
   assert.deepEqual(calls, [['status', []], ['status', []]]);

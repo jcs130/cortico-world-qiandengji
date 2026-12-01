@@ -33,26 +33,26 @@ function preview(language) {
   return root.children;
 }
 
-test('the static server guide compares RPG and Paper in Chinese before configuration', () => {
-  const [rpg, vanilla, custom] = preview('zh');
-  assert.deepEqual([rpg.tag, vanilla.tag, custom.tag], ['card', 'card', 'p']);
+test('the static server guide explains the first game action and compares both presets before configuration', () => {
+  const [steps, rpg, vanilla, custom] = preview('zh');
+  assert.deepEqual([steps.tag, rpg.tag, vanilla.tag, custom.tag], ['ol', 'card', 'card', 'p']);
+  assert.equal(steps.children.length, 3);
+  assert.match(steps.children[2].textContent, /沿安全通路走一格.*Minecraft 回执/u);
   assert.match(rpg.children[0].textContent, /千灯纪.*RPG 模组服/u);
-  assert.match(rpg.children[2].children[0].textContent, /服务端提供兼容接口/u);
+  assert.match(rpg.children[2].children[0].textContent, /私有 JSON 登录文件.*Java 1\.21\.1/u);
   assert.match(vanilla.children[0].textContent, /TIG.*Paper 原版玩法/u);
   assert.match(vanilla.children[1].textContent, /原版 Java 客户端/u);
   assert.match(custom.textContent, /自定义 Java 服务器/u);
 });
 
-test('the guide uses two fixed HTTPS resources and preserves the account panel', () => {
-  const [rpg, vanilla, custom] = preview('en');
+test('the guide links to the first-party Qiandengji registration page and preserves the account panel', () => {
+  const [, rpg, vanilla, custom] = preview('en');
   assert.match(rpg.children[0].textContent, /Modded RPG server/u);
   assert.match(vanilla.children[0].textContent, /Vanilla gameplay on Paper/u);
   assert.match(custom.textContent, /custom Java server/u);
   const links = rpg.children[2].children[1].children.filter(child => child.tag === 'a');
   assert.deepEqual(links.map(({ href, target, rel }) => ({ href, target, rel })), [
-    { href: 'https://mc.kangqiang.site/agent-api.html', target: '_blank', rel: 'noopener noreferrer' },
-    { href: 'https://github.com/jcs130/cortico-world-qiandengji/tree/main/integrations/qiandengji',
-      target: '_blank', rel: 'noopener noreferrer' },
+    { href: 'https://mc.kangqiang.site/agent-api.html#public-signup', target: '_blank', rel: 'noopener noreferrer' },
   ]);
   assert.equal(typeof extension.panels.account.mount, 'function');
 });

@@ -14,6 +14,8 @@ import { TRIAL_ARENA_TRAVEL } from './travel-points.ts';
  * a fresh reply on the current connection, not proof of unique request identity.
  */
 const subjectId = /^[a-z][a-z0-9_-]{0,63}$/;
+const playerUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export const QIANDENGJI_SKILLS_ROSTER_COMMAND = '/mycli skills mine --json';
 const noArguments: NonNullable<ServerQueryDefinition['argumentsSchema']> = {
   type: 'array', minItems: 0, maxItems: 0, items: { type: 'string' },
 };
@@ -47,6 +49,46 @@ function payload(text: string, marker: string): Record<string, unknown> | null {
       && value.schemaVersion === 1 ? value : null;
   } catch { return null; }
 }
+
+function professionStatus(expectedUuid?: string): ServerQueryDefinition {
+  return { id: 'profession.status', argumentsSchema: noArguments,
+    description: 'Read the current profession overview, including the explicit unselected state. Current MC_PROFESSION replies are scoped to the body UUID when available. Never chooses, changes or resets a class.',
+    command: args => args.length === 0 ? '/mycli profession status --json' : null,
+    matchReply: (text, args, username) => {
+      if (!username || args.length) return null;
+      if (!text.startsWith('MC_PROFESSION ')) {
+        const legacy = nativeRpgMessage(text);
+        return legacy?.queryOnly === true && typeof legacy.class === 'string' && subjectId.test(legacy.class)
+          && (!Object.hasOwn(legacy, 'authority') || legacy.authority === 'VortexRPG')
+          ? { data: legacy, ok: true } : null;
+      }
+      if (text.length > 65_536 || /[\r\n]/.test(text)) return null;
+      let value: unknown;
+      try { value = JSON.parse(text.slice('MC_PROFESSION '.length)); } catch { return null; }
+      if (!object(value) || value.queryOnly !== true || value.readOnly !== true || value.authority !== 'VortexRPG'
+        || value.backend !== 'vortex' || typeof value.available !== 'boolean' || typeof value.classSelected !== 'boolean'
+        || typeof value.class !== 'string' || !subjectId.test(value.class)
+        || value.classSelected !== (value.class !== 'none')
+        || typeof value.subjectUuid !== 'string' || !playerUuid.test(value.subjectUuid)
+        || expectedUuid && value.subjectUuid.toLowerCase() !== expectedUuid.toLowerCase()) return null;
+      return { data: value, ok: true };
+    } };
+}
+
+const talentTree: ServerQueryDefinition = {
+  id: 'skills.tree', argumentsSchema: noArguments,
+  description: 'Read current self Vortex talent points, allocated passive nodes and prerequisites. An unselected profession can return a known class_required precondition. This query never selects a class or spends points.',
+  command: args => args.length === 0 ? '/mycli skills tree --json' : null,
+  matchReply: (text, args, username) => {
+    if (!username || args.length) return null;
+    const value = nativeRpgMessage(text);
+    if (!value) return null;
+    if (value.success === false && value.reason === 'class_required' && value.outcome === 'not_executed'
+      && value.changed === false && value.saved === false && value.saveState === 'not_applicable'
+      && value.nextCommand === '/mycli profession list') return { data: value, ok: false };
+    return readNativeTalentTree(value, new Date().toISOString()) ? { data: value, ok: true } : null;
+  },
+};
 
 // AgentFriend SkillAssessments query branches: no enrollment, submission or
 // transfer. The native reply identifies its self subject by UUID, not username.
@@ -216,7 +258,7 @@ const sharedQueries: readonly ServerQueryDefinition[] = [
     id: 'skills.status',
     argumentsSchema: noArguments,
     description: 'Read current self native MC_RPG available/common/learnable skills and skillPoints, preserving complete server fields such as learning cost/requiredLevel. arguments:[] only. Querying never chooses a class, learns/prepares/casts or spends points. No subject/nonce in native replies; current-connection server provenance is checked by the core.',
-    command: args => args.length === 0 ? '/mycli skills status --json' : null,
+    command: args => args.length === 0 ? QIANDENGJI_SKILLS_ROSTER_COMMAND : null,
     matchReply: (text, args, username) => {
       if (args.length || !username) return null;
       const value = nativeRpgMessage(text);
@@ -227,13 +269,8 @@ const sharedQueries: readonly ServerQueryDefinition[] = [
     'Read the native class directory. arguments:[] only; no selection or spending. No subject/nonce: trusted current-connection transport is checked, not unique request attribution.',
     '/mycli profession list', false, value => Array.isArray(value.classes) && value.classes.length <= 64
       && value.classes.every(id => typeof id === 'string' && subjectId.test(id))),
-  nativeDefinition('skills.tree',
-    'Read current self Vortex talent points, allocated passive nodes and prerequisites. Distinct from learning points/active spells; an empty skills.status learnable list does not cover talents or ascensions. arguments:[] only; never spends points. No subject/nonce: trusted current connection required.',
-    '/mycli skills tree', false, value => readNativeTalentTree(value,new Date().toISOString())!==null),
-  nativeDefinition('profession.status',
-    'Read the currently selected class; none means unselected, not an unavailable server. arguments:[] only. Preserves current authority metadata when present (for example VortexRPG). Never chooses, changes or resets a class.',
-    '/mycli profession status', false, value => typeof value.class === 'string' && subjectId.test(value.class)
-      && value.queryOnly === true && (!Object.hasOwn(value, 'authority') || value.authority === 'VortexRPG')),
+  talentTree,
+  professionStatus(),
   nativeDefinition('profession.info',
     'Read one server-listed class and its starter spell. arguments:["class_id"]. Querying a class does not choose it; only an explicit separate profession choose operation may do so.',
     '/mycli profession info', true, (value, args) => value.id === args[0] && value.queryOnly === true
@@ -260,7 +297,8 @@ const sharedQueries: readonly ServerQueryDefinition[] = [
 ];
 
 export function qiandengjiServerQueriesForPlayer(uuid?: string): readonly ServerQueryDefinition[] {
-  return [...sharedQueries, ...inventoryBatchPreviews(uuid)];
+  return [...sharedQueries.map(query => query.id === 'profession.status' && uuid ? professionStatus(uuid) : query),
+    ...inventoryBatchPreviews(uuid)];
 }
 
 /** Static discovery has no player identity. Account-scoped batch receipts

@@ -227,13 +227,8 @@ export function routeViaServerCommand(args: Record<string, unknown>, autoTravel 
 }
 
 function mymcHost(host: WorldHost, catalog: SkillCatalog, progress: TrialProgress,
-  prospect: ProspectEvidence, guild: GuildProgress, messages: MessageInbox, activities: ActivityBindings, scope: () => WorldRequestFacts['experience'], username: string): WorldHost {
-  const bridge: WorldHost = {
-    pushEvent:(event,options)=>host.pushEvent(event,options),pushDeferred:(event,options)=>host.pushDeferred(event,options),
-    drainPendingEvents:filter=>host.drainPendingEvents(filter),store:host.store,blob:handle=>host.blob(handle),
-    get modelFacts(){return host.modelFacts;},reportUsage:(usage,options)=>host.reportUsage(usage,options),log:host.log,
-  };
-  bridge.pushEvent = async (event, options) => {
+  prospect: ProspectEvidence, guild: GuildProgress, messages: MessageInbox, activities: ActivityBindings, scope: () => WorldRequestFacts['experience'], username: string, sdkHosted: boolean): WorldHost {
+  const pushEvent: WorldHost['pushEvent'] = async (event, options) => {
     const mapped = toMymcEvent(event);
     if (mapped.type === 'mymc.event' && mapped.meta?.serverQuery && mapped.meta.requestContext) {
       const notice = serverQueryContextNotice(mapped.meta.serverQuery as Record<string, unknown>, 'mymc_query_receipt');
@@ -275,7 +270,7 @@ function mymcHost(host: WorldHost, catalog: SkillCatalog, progress: TrialProgres
     }
     return toMinecraftEvent(saved);
   };
-  bridge.pushDeferred = (event, options) => host.pushDeferred({
+  const pushDeferred: WorldHost['pushDeferred'] = (event, options) => host.pushDeferred({
     ...event,
     type: event.type.replace(/^minecraft\./, 'mymc.'),
     ...(event.senderKey !== undefined
@@ -283,12 +278,20 @@ function mymcHost(host: WorldHost, catalog: SkillCatalog, progress: TrialProgres
       : {}),
     render: async signal => mapRendered(await event.render(signal)),
   }, options);
-  bridge.drainPendingEvents = async (filter) => {
+  const drainPendingEvents: WorldHost['drainPendingEvents'] = async filter => {
     const events = await host.drainPendingEvents((event) => filter(toMinecraftEvent(event)));
     return events.map(toMinecraftEvent);
   };
-  bridge.reportUsage = (usage, options) => host.reportUsage(usage, options);
-  return bridge;
+  return {
+    pushEvent, pushDeferred, drainPendingEvents, store: host.store, blob: handle => host.blob(handle),
+    get modelFacts() { return host.modelFacts; },
+    reportUsage: (usage, options) => host.reportUsage(usage, options), log: host.log,
+    // The standalone SDK owns these restricted ports. A direct World keeps
+    // its original host boundary and never forwards a raw cognition object.
+    get reviewMinecraftScene() { return sdkHosted ? host.reviewMinecraftScene?.bind(host) : undefined; },
+    get draftMinecraftChat() { return sdkHosted ? host.draftMinecraftChat?.bind(host) : undefined; },
+    get designMinecraftBlueprint() { return sdkHosted ? host.designMinecraftBlueprint?.bind(host) : undefined; },
+  };
 }
 
 export class MymcWorld implements World {
@@ -311,10 +314,10 @@ export class MymcWorld implements World {
   private readonly explore = explorationActions(() => this.host, () => this.requestFacts(),
     () => this.opts.cfg.hostDecisions?.choice?.decisionProvider?.trim() || undefined);
 
-  constructor(private readonly opts: Omit<MinecraftWorldOptions, 'cfg'> & { cfg: MymcConfigSection; botDir?: string }, engine?: MinecraftWorldProxy) {
+  constructor(private readonly opts: Omit<MinecraftWorldOptions, 'cfg'> & { cfg: MymcConfigSection; botDir?: string; sdkHosted?: boolean }, engine?: MinecraftWorldProxy) {
     this.requireProtectSupport = engine === undefined;
     this.engine = engine ?? new MinecraftWorldProxy({ ...opts, cfg: mymcEngineConfig(opts.cfg), extension: { module: new URL('./engine/world.ts', import.meta.url).href, tools: SERVER_TOOLS } });
-    this.learning = new WorldOperationLearning(opts.dataDir, () => this.requestFacts());
+    this.learning = new WorldOperationLearning(opts.sdkHosted ? undefined : opts.dataDir, () => this.requestFacts());
     this.catalog = new SkillCatalog(`${opts.cfg.host}:${opts.cfg.port}`, opts.dataDir);
     const identity = `${opts.cfg.host}:${opts.cfg.port}:${mymcLoginName(opts.cfg.username, opts.cfg.preserveLoginName)}`;
     this.messages = new MessageInbox(identity, opts.dataDir);
@@ -567,7 +570,7 @@ export class MymcWorld implements World {
     host = this.learning.start(host);
     this.host = host;
     try {
-      await this.engine.start(mymcHost(host, this.catalog, this.trialProgress, this.prospect, this.guildProgress, this.messages, this.activities, () => this.engine.requestFacts?.()?.experience, mymcLoginName(this.opts.cfg.username, this.opts.cfg.preserveLoginName)));
+      await this.engine.start(mymcHost(host, this.catalog, this.trialProgress, this.prospect, this.guildProgress, this.messages, this.activities, () => this.engine.requestFacts?.()?.experience, mymcLoginName(this.opts.cfg.username, this.opts.cfg.preserveLoginName), this.opts.sdkHosted === true));
       if (this.opts.cfg.hostDecisions?.combat?.enabled) {
         const tool = this.learning.tools(this.engine.tools(), 'system1').find(tool => tool.name === 'mc_combat_tactic');
         if (!tool) throw new Error('Host fast combat requires the selected pack tactic port.');

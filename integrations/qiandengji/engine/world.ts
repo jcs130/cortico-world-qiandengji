@@ -7,7 +7,7 @@ import type { SkillCall } from 'agent-mc-world/extension';
 import {ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
 import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
-import { QIANDENGJI_SERVER_QUERIES, qiandengjiServerQueriesForPlayer } from './server-query.ts';
+import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
 import { QIANDENGJI_MAIDS_TOOL, MaidState, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
 import { type MinecraftWorldOptions, type IdentityObservation } from 'agent-mc-world/extension';
@@ -396,7 +396,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       // Bind the actual native profile before accepting its skill list as current.
       // Both are finite read-only observations; never choose/learn/prepare here.
       const currentClass=this.nativeRpg.identity()?.classId;
-      for(const command of ['/mycli status --json','/mycli skills status --json',
+      for(const command of ['/mycli status --json', QIANDENGJI_SKILLS_ROSTER_COMMAND,
         ...(currentClass&&currentClass!=='none'?['/mycli skills tree --json']:[])]){
         try{bot.chat(command);}catch(error){
           this.diag.write({lane:'link',event:'native-rpg-sync-send-failed',msg:String(error)});

@@ -1,8 +1,11 @@
 import { MINECRAFT_TOOL_DECLS, minecraftLifeTool } from 'agent-mc-world/extension';
 import { compactToolSchema } from 'agent-mc-world/client';
+import { MYMC_TOOL_DECLS } from '#qiandengji';
+import { SERVER_TOOLS } from '#qiandengji/engine';
+import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
-export const independentNames = new Set([...communicationNames, 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit']);
+export const independentNames = new Set([...communicationNames, 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
 
 // Preserve the direct game's names and SDK schemas. The remaining SDK tools
 // are available to SDK and MCP consumers without filling this World prefix.
@@ -30,5 +33,29 @@ export const worldTools = [
     collapseProperties: Infinity, nestedCollapseProperties: Infinity,
   });
   return { name, description: projected.description, parameters: projected.schema as typeof parameters,
+    tags, barrierAfter, interruptible, endsTurn };
+});
+// Extra tools come from the mounted server pack's declarations. They are
+// advertised by the extension, and selected at runtime only for this body.
+const qiandengjiNames = new Set([
+  'mymc_cast', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_maids', 'mymc_messages',
+  'mymc_options', 'mymc_photo', 'mymc_query', 'mymc_query_receipt', 'mymc_railway', 'mymc_skills', 'mymc_task_action',
+  'mymc_visual', 'mymc_window',
+]);
+const nativeDeclarations = [...MYMC_TOOL_DECLS];
+for (const tool of SERVER_TOOLS) {
+  const name = tool.name.replace(/^mc_/u, 'mymc_');
+  if (!nativeDeclarations.some(declaration => declaration.name === name)) nativeDeclarations.push({ ...tool, name });
+}
+export const qiandengjiTools = nativeDeclarations.filter(tool => qiandengjiNames.has(tool.name)).map(tool => {
+  const name = publicPackName(tool.name);
+  const describe = (text: string) => text.replace(/\bmymc_([a-z][a-z0-9_]*)\b/gu, 'mc_$1');
+  const projected = compactToolSchema({ name, description: describe(tool.description) }, tool.parameters, {
+    helpTool: 'mc_tool_help', descriptionChars: 1200, parameterChars: 5000,
+    collapseProperties: Infinity, nestedCollapseProperties: Infinity,
+  });
+  // Keep literal enum/pattern values and examples within the schema intact.
+  const { tags, barrierAfter, interruptible, endsTurn } = tool;
+  return { name, description: projected.description, parameters: projected.schema as typeof tool.parameters,
     tags, barrierAfter, interruptible, endsTurn };
 });

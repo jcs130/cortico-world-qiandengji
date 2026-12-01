@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-rc.5
+
+- Install Multiplayer Minecraft from one World archive.
+- Add an optional desktop pet integration to the same active game connection, with scoped action receipts.
+- Default the Qiandengji preset to Java 1.21.1 and show whether the game is ready or the private login binding needs attention.
+
 ## 0.1.0-rc.4
 
 - Add a setup guide that explains modded RPG and vanilla-style Paper servers before connecting.

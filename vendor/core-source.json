@@ -1,17 +1,18 @@
 {
-  "version": "0.5.7-rc.160-preview.175",
-  "file": "agent-mc-world-0.5.7-rc.160-preview.175-55b10661.tgz",
-  "sha256": "55b106615f8ac3f905d21f1de26a78c38e3cfba0825bada7c0592fc65a3cd243",
+  "version": "0.5.7-rc.160-preview.203",
+  "file": "agent-mc-world-0.5.7-rc.160-preview.203-003fddf3.tgz",
+  "sha256": "003fddf364129ce911bcf6b64addd1a57425f3a171b009ba9579c0dea0253642",
   "repository": "https://github.com/jcs130/minecraft-ai-friend",
   "sourceDirectory": "packages/agent-mc-world",
-  "sourceCommit": "31295c3842defaa09bc8c4746171dca16b96ed8c",
+  "sourceCommit": "fe2a50f4a1700b95974635764339f3b06f1ea129",
   "integrationBranch": "main",
   "sourcePushed": true,
-  "channel": "unpublished-candidate",
+  "channel": "published-github-prerelease",
   "viewerIncluded": false,
   "viewer": {
     "mode": "explicit-versioned-viewer-assets"
   },
   "registryPublished": false,
-  "rebuildNote": "Consume listener state, acknowledged UDP writes and monotonic Opus pacing from the shared core."
+  "assetUrl": "https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.203/agent-mc-world-0.5.7-rc.160-preview.203.tgz",
+  "rebuildNote": "Exact shared core from the public GitHub prerelease, also used by the multiplayer World."
 }

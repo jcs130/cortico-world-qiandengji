@@ -1,7 +1,7 @@
 packages:
   - '.'
 
-# Private candidate archives are verified locally and have no registry release timestamp.
+# The pinned GitHub prerelease has no npm registry release timestamp.
 minimumReleaseAgeExclude:
   - agent-mc-world
   - cortico@0.2.7
@@ -11,5 +11,5 @@ allowBuilds:
   esbuild: true
 
 overrides:
-  agent-mc-world: file:vendor/agent-mc-world-0.5.7-rc.160-preview.175-55b10661.tgz
+  agent-mc-world: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.203/agent-mc-world-0.5.7-rc.160-preview.203.tgz
   vec3: 0.2.0

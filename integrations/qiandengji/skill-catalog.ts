@@ -247,7 +247,7 @@ export class SkillCatalog {
 
   compactIndex(): string {
     if (this.nativeSkillsCurrent) return this.nativeIndex() + '\n' + SKILL_ENTRY;
-    if (this.nativeSkills || this.nativeIdentity !== undefined) return '[原生技能待核验] 旧可用记录待核验，本次职业/后端的可用技能待同步；mc_query {"query":"skills.status"} 或 /mycli skills status --json。旧目录仅按需查历史。';
+    if (this.nativeSkills || this.nativeIdentity !== undefined) return '[原生技能待核验] 旧可用记录待核验，本次职业/后端的可用技能待同步；mc_query {"query":"skills.status"} 或 /mycli skills mine --json。旧目录仅按需查历史。';
     const groups = new Map<string, string[]>();
     for (const { item } of this.spells.values()) {
       const names = groups.get(item.category) ?? [];

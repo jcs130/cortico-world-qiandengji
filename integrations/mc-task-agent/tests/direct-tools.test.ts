@@ -3,15 +3,20 @@ import test from 'node:test';
 import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
 import definition from '../src/index.ts';
 
-const required = [
-  'mc_analyze', 'mc_bag', 'mc_blocked', 'mc_blueprint', 'mc_blueprint_submit', 'mc_chat', 'mc_check', 'mc_command', 'mc_do', 'mc_escape',
+const baseRequired = [
+  'mc_analyze', 'mc_bag', 'mc_blocked', 'mc_blueprint', 'mc_blueprint_submit', 'mc_chat', 'mc_check', 'mc_command', 'mc_desktop_result', 'mc_do', 'mc_escape',
   'mc_goal', 'mc_help', 'mc_knowledge', 'mc_life', 'mc_map', 'mc_observe', 'mc_policy', 'mc_queue',
   'mc_review_view', 'mc_scout', 'mc_script', 'mc_stop', 'mc_svc', 'mc_tool_help', 'mc_view_map', 'mc_voice',
 ];
 
-test('the World declares the direct gameplay, communication and script tools in a stable SDK-derived order', () => {
+test('the World declares the union of direct gameplay and explicit Qiandengji pack tools', () => {
   const exposed = definition.describe?.tools ?? [];
-  assert.deepEqual(exposed.map(tool => tool.name).sort(), required);
+  const names = exposed.map(tool => tool.name);
+  for (const name of baseRequired) assert.ok(names.includes(name), name);
+  for (const name of ['mc_cast', 'mc_combat_tactic', 'mc_guide', 'mc_maids', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_window']) {
+    assert.ok(names.includes(name), name);
+  }
+  assert.ok(names.every(name => name.startsWith('mc_')));
   assert.equal(exposed[0]?.name, 'mc_do');
   assert.equal(new Set(exposed.map(tool => tool.name)).size, exposed.length);
 });
@@ -47,5 +52,6 @@ test('a fresh World starts disabled with an empty custom connection and a compat
   assert.equal(options.username, '');
   assert.equal(options.clientConfig, '');
   assert.equal(options.presentationActivity, false);
+  assert.equal(options.desktopInteraction, false);
   assert.equal(options.viewerPort, 0);
 });

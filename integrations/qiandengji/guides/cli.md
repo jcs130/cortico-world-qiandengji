@@ -51,7 +51,7 @@ ID 是服务端给出的 1–64 位小写字母开头、后续字母/数字/下�
 | `/mycli status --json` | 原生 `MC_RPG` 职业、RPG等级/经验、魔力和经济；兼容旧 `MC_STATUS` |
 | `/mycli status full` | 旧详细输出和状态实练入口 |
 | `/mycli progress all 1` | 分页查看主线、专项实练、公会委托 |
-| `/mycli skills status --json` | 原生 `MC_RPG` 当前可用/通用/可学习技能与学习点；消耗、目标和冷却按单项详情及私有状态读取 |
+| `/mycli skills mine --json` | 原生 `MC_RPG` 当前可用/通用/可学习技能与学习点；`skills status --json` 在当前服返回基础成长分页 |
 | `/mycli skills info <ID>` | 读取一项当前技能定义、学习资格和参数 |
 
 专项完成不等于主线毕业；以 `mainlineGraduated` 或主线 `graduated=true` 为准。冷却 null 保留未知，不能推断零冷却或可以施放。

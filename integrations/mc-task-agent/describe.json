@@ -3430,6 +3430,1490 @@
       "tags": [
         "read"
       ]
+    },
+    {
+      "name": "mc_photo",
+      "description": "Minecraft photography and historical scene evidence. capture saves an ordinary HUD-free web or native screenshot with fresh game readings. No image model is used. Optional scene:voxel exports bounded loaded block states and a paired proxy; action:scene retrieves those original inputs. read/list/status preserve original captures and legacy archives. Creative image/video/music generation has moved to cortico-world-aigc: pass the returned scene image handle plus explicit Persona appearance references to aigc_create. Legacy create/enhance return a structured capability_moved receipt and never call a provider. Read capabilities before use. cancel cannot cancel a migrated remote job. A photograph is historical evidence, not current facts or a completed goal.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "capabilities",
+              "capture",
+              "enhance",
+              "create",
+              "status",
+              "read",
+              "scene",
+              "list",
+              "cancel"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16000
+          },
+          "reference_handles": {
+            "type": "array",
+            "maxItems": 14,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          "size": {
+            "type": "string",
+            "maxLength": 16
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "first",
+              "third",
+              "3dview"
+            ]
+          },
+          "fov": {
+            "type": "number",
+            "minimum": 30,
+            "maximum": 140
+          },
+          "scene": {
+            "type": "string",
+            "enum": [
+              "voxel"
+            ],
+            "description": "Explicit optional bounded voxel evidence; requires a configured renderer."
+          },
+          "scene_input": {
+            "type": "string",
+            "enum": [
+              "screenshot",
+              "voxel"
+            ],
+            "description": "Enhancement only; default screenshot. Voxel requires a source captured with scene:voxel."
+          },
+          "camera_offset": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number",
+              "minimum": -24,
+              "maximum": 24
+            },
+            "description": "Optional virtual voxel camera offset from observed feet. Does not move the player or affect ordinary screenshots."
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "tags": [
+        "act"
+      ]
+    },
+    {
+      "name": "mc_options",
+      "description": "Discover a bounded shortlist by intended outcome: food, equipment, travel, water, inventory, explore or method. Empty arguments show an index and current clues. Returns purposes, observed evidence, missing prerequisites and focused read-tool arguments. Includes explicitly installed server observations where available. No model, scan, body task, cast or automatic choice; discovery does not certify readiness or success.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "intent": {
+            "type": "string",
+            "enum": [
+              "index",
+              "food",
+              "equipment",
+              "travel",
+              "water",
+              "inventory",
+              "explore",
+              "method"
+            ]
+          }
+        }
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
+      "name": "mc_query",
+      "description": "{} lists registered read-only queries and their argument contracts. {query,arguments?:string[]} sends one; omit requestId. Read an existing result through mc_query_receipt. Required subject IDs must come from observed server data. No body slot or chat wait is used. A fast matched reply returns directly; otherwise sent means awaiting a reply, not completed. Only listed queries are supported. At most one query is pending; identical requests reuse its receipt and terminal receipts for five seconds. Timeout means the result is unknown; there is no automatic retry. Replies have no request nonce and are only correlated server feedback, not proof of a uniquely identified request or completion of a gameplay goal. With the Qiandengji server pack, query:\"journal\" (alias tasks.overview) reads the current two-axis task center, at most seven rows per page. Copy a current itemId and follow its exact nextCommand separately. query:\"status\" reads yourself; query:\"dungeon.list\" discovers site IDs. query:\"dungeon.status\" or \"dungeon.info\" takes arguments:[\"observed_dungeon_id\"]. Use this while moving instead of appending read-only status chat behind travel.…（完整说明与参数：mc_tool_help {\"name\":\"mc_query\"}）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "enum": [
+              "journal",
+              "tasks.overview",
+              "guild.exam.promotion",
+              "guild.exam.status",
+              "guild.exam.info",
+              "trial.status",
+              "status",
+              "skills.status",
+              "profession.list",
+              "skills.tree",
+              "profession.status",
+              "profession.info",
+              "skills.info",
+              "dungeon.list",
+              "dungeon.status",
+              "dungeon.info",
+              "storage.inventory",
+              "storage.tidy.preview",
+              "storage.overview",
+              "storage.stash",
+              "trial.rewards",
+              "trade.shop.list",
+              "trade.recycle.list",
+              "trade.wallet",
+              "trade.recycle.status",
+              "trade.auction.list",
+              "trade.auction.mine",
+              "trade.auction.info",
+              "storage.clean.preview",
+              "storage.store.preview"
+            ]
+          },
+          "arguments": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        },
+        "anyOf": [
+          {
+            "maxProperties": 0
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requestId"
+            ],
+            "properties": {
+              "requestId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "enum": [
+                  "journal",
+                  "tasks.overview"
+                ]
+              },
+              "arguments": {
+                "type": "array",
+                "minItems": 0,
+                "maxItems": 2,
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?:guild|skills|[1-9][0-9]{0,2})$",
+                  "maxLength": 6
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "enum": [
+                  "guild.exam.promotion",
+                  "guild.exam.status",
+                  "trial.status",
+                  "status",
+                  "skills.status",
+                  "profession.list",
+                  "skills.tree",
+                  "profession.status",
+                  "storage.inventory",
+                  "storage.overview",
+                  "trial.rewards",
+                  "trade.shop.list",
+                  "trade.wallet",
+                  "trade.recycle.status",
+                  "storage.clean.preview",
+                  "storage.store.preview"
+                ]
+              },
+              "arguments": {
+                "type": "array",
+                "minItems": 0,
+                "maxItems": 0,
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query",
+              "arguments"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "enum": [
+                  "guild.exam.info",
+                  "profession.info",
+                  "skills.info",
+                  "dungeon.status",
+                  "dungeon.info"
+                ]
+              },
+              "arguments": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                  "maxLength": 64
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "enum": [
+                  "dungeon.list",
+                  "trade.auction.list",
+                  "trade.auction.mine"
+                ]
+              },
+              "arguments": {
+                "type": "array",
+                "minItems": 0,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,3}$",
+                  "maxLength": 4
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "enum": [
+                  "storage.tidy.preview"
+                ]
+              },
+              "arguments": {
+                "type": "array",
+                "minItems": 0,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^discard-common$",
+                  "maxLength": 14
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query",
+              "arguments"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "enum": [
+                  "storage.stash",
+                  "trade.recycle.list"
+                ]
+              },
+              "arguments": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,3}$",
+                  "maxLength": 4
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query",
+              "arguments"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "enum": [
+                  "trade.auction.info"
+                ]
+              },
+              "arguments": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "maxLength": 64
+                }
+              }
+            }
+          }
+        ]
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
+      "name": "mc_query_receipt",
+      "description": "Read a previously returned server query receipt by exact requestId. For oversized results follow next_safe_read with the returned offset. Reads never send a command. Unknown IDs have unknown results.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requestId"
+        ],
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional continuation offset from next_safe_read. Omit for the first page."
+          }
+        }
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
+      "name": "mc_railway",
+      "description": "Read rail shapes and height-compatible reciprocal connections in an absolute inclusive bounds box of the currently loaded world. No movement, queue changes, redstone activation or building. At most 4096 cells, 128 per axis and 256 rails. Optional start/end rail cells test connectivity within this sample and return the complete path. The default summary bounds examples and reports omitted counts; narrow bounds to inspect another section. Counts and adjacency alone never certify connection; unobserved continuations remain unknown. powered=false is a current reading, not proof of a failed circuit. detail adds rail/edge and nearby collision data; oversized detail fails with instructions to narrow bounds. This is static topology, not a passenger clearance, launch or round-trip test. Use mc_guide railway for interpretation and design.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "bounds": {
+            "type": "array",
+            "minItems": 6,
+            "maxItems": 6,
+            "items": {
+              "type": "integer"
+            },
+            "description": "Absolute [xmin,ymin,zmin,xmax,ymax,zmax], inclusive. Read only the corridor needed; unloaded cells are unknown."
+          },
+          "start": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "integer"
+            },
+            "description": "Optional start rail cell inside bounds; requires end."
+          },
+          "end": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "integer"
+            },
+            "description": "Optional destination rail cell inside bounds; requires start."
+          },
+          "detail": {
+            "type": "boolean",
+            "description": "Include compact rails/edges and bounded examples of support/overhead collision readings."
+          }
+        },
+        "required": [
+          "bounds"
+        ]
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
+      "name": "mc_flight_plan",
+      "description": "Preview a whole flight route before casting, without moving or consuming permission. Use subdivide:true to turn distant endpoints into short diagonal or vertical legs with executable dependent steps. Each point starts at the previous projected endpoint, including relative coordinates. Returns collisions, total time, budget fit and final support. Only loaded geometry is checked; execution revalidates. Unknown duration is not unlimited.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "points": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "land": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "budgetMs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Available milliseconds from current server instructions, supplied by caller; does not grant or renew flight"
+          },
+          "subdivide": {
+            "type": "boolean",
+            "description": "Split distant endpoints into client-sized legs; intermediate legs hover, each requested point keeps its land choice. Returns absolute mymc_do steps with needs dependencies."
+          }
+        },
+        "required": [
+          "points"
+        ]
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
+      "name": "mc_visual",
+      "description": "Observe the current Minecraft scene. If the current provider supports images, return the actual screenshot for that provider to inspect; no separate vision service is required. Otherwise, or when structured mode is configured, return bounded game observations with their original sampling time, without image analysis. The web viewer remains available in both modes. Screenshot failure also falls back to available game readings. A background screenshot is only accepted initially; its actual result arrives later as a mymc.visual event. Readings do not establish unseen geometry, appearance or player intent. Use mc_scout observe for local voxels and collision rays, and mc_bag for item data. This tool does not move the player or change the world.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "first",
+              "third",
+              "3dview",
+              "overview"
+            ],
+            "description": "Default first: your eye position and look direction, without your own avatar in view. third=explicit external view of surroundings/avatar, 3dview=angled spectator view, overview=north-up coordinate photograph of loaded terrain."
+          },
+          "overview": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "center": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number",
+                  "minimum": -30000000,
+                  "maximum": 30000000
+                }
+              },
+              "span": {
+                "type": "number",
+                "minimum": 8,
+                "maximum": 2048
+              },
+              "grid": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "auto"
+                    ]
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2048
+                  }
+                ]
+              },
+              "labels": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "full",
+                  "ids"
+                ]
+              },
+              "markers": {
+                "type": "array",
+                "maxItems": 128,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "at"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "items": {
+                        "type": "number",
+                        "minimum": -30000000,
+                        "maximum": 30000000
+                      }
+                    },
+                    "anchor": {
+                      "type": "string",
+                      "enum": [
+                        "block",
+                        "position"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 24
+                    }
+                  }
+                }
+              },
+              "attention": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "regions"
+                ],
+                "properties": {
+                  "regions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "bounds"
+                      ],
+                      "properties": {
+                        "bounds": {
+                          "type": "array",
+                          "minItems": 4,
+                          "maxItems": 4,
+                          "items": {
+                            "type": "number",
+                            "minimum": -30000000,
+                            "maximum": 30000000
+                          }
+                        },
+                        "label": {
+                          "type": "string",
+                          "maxLength": 24
+                        }
+                      }
+                    }
+                  },
+                  "detail": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 32
+                  }
+                }
+              }
+            },
+            "description": "overview only. North-up image of the top surfaces in client-loaded terrain, including areas outside your first-person view. Unloaded chunks are marked; roofs and other top surfaces occlude lower geometry. No movement or extra terrain loading. Defaults center=self, span=32, grid/labels=auto. Block pins use cell centers; position pins preserve exact XYZ. Heights are supplied, not measured."
+          },
+          "fov": {
+            "type": "number",
+            "minimum": 30,
+            "maximum": 140,
+            "description": "first/third vertical field of view in degrees; default 120. Does not change look direction or reveal occluded terrain."
+          },
+          "focus": {
+            "type": "string",
+            "maxLength": 160,
+            "description": "What you want to inspect: an entrance, nearby player, combat result, menu, item or building. This labels the observation; it does not move the camera."
+          },
+          "include_hud": {
+            "type": "boolean",
+            "description": "Include visible health, items, notices and open menus. Default false captures the 3D scene alone."
+          },
+          "raw": {
+            "type": "boolean",
+            "description": "Compatibility option. Image-capable providers receive the actual screenshot; other providers receive structured game readings."
+          },
+          "force_image": {
+            "type": "boolean",
+            "description": "Skip the nearby-wall voxel preflight. Useful for a sign, surface detail or targeted still image."
+          },
+          "background": {
+            "type": "boolean",
+            "description": "Accept a background screenshot job and deliver the actual result later. Structured fallback returns immediately. Omitted follows visual.background."
+          }
+        },
+        "required": []
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
+      "name": "mc_window",
+      "description": "Read the server window/menu that is open right now: its title and every container slot with item id, display name and lore lines. Read-only and instant — it clicks nothing. Also reports when the server still has a window open that the client could not model (commands are then refused). For an opened book set bookPage to its 1-based page number; for carried books use mc_bag detail:book. Use the slot numbers with mc_do {\"skill\":\"menu_click\",\"slot\":N}; close with {\"skill\":\"menu_close\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "bookPage": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": []
+      },
+      "tags": [
+        "read",
+        "snapshot"
+      ]
+    },
+    {
+      "name": "mc_skills",
+      "description": "Read this connection's observed native available profession spells, common spells, learnable nodes and prepared click skill; pass id for its membership and any historical detail. Current details and conditions use mc_query skills.info; mc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Optional stable spell ID, e.g. flight or frostnova."
+          }
+        },
+        "required": []
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
+      "name": "mc_guide",
+      "description": "Read one Qiandengji manual topic when needed. Omit topic for the index. Local guidance records observed mechanisms; current server replies decide rules, locations, costs and availability. Generic Minecraft action parameters are available through mc_help.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "type": "string",
+            "enum": [
+              "index",
+              "cli",
+              "world",
+              "stories",
+              "onboarding",
+              "skill-paths",
+              "features",
+              "protection",
+              "travel",
+              "guild",
+              "trial",
+              "storage",
+              "trade",
+              "tasks",
+              "skills",
+              "legacy-skills",
+              "flight",
+              "control",
+              "combat",
+              "tactics",
+              "mining",
+              "living",
+              "building",
+              "railway",
+              "social",
+              "maids",
+              "vision",
+              "broadcast",
+              "state"
+            ]
+          }
+        },
+        "required": []
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
+      "name": "mc_messages",
+      "description": "Query retained received Minecraft chat and server notices by channel/text, newest first. list/search gives short entries; read expands id or ids (1–16); review only marks explicit ids as considered. Successful reads include a scoped result revision so consumers can recognize unchanged observations. Preserves source and reception time. Historical messages never establish current world facts, player intent or authority; no body action, model call or event replay.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "search",
+              "read",
+              "review"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Read one message id from list/search. Use either id or ids; an omitted action selects read."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "description": "Read 1–16 message ids in one call, or mark them considered with action:review. Do not combine with id or list/search."
+          },
+          "query": {
+            "type": "string",
+            "description": "Case-insensitive text search."
+          },
+          "keyword": {
+            "type": "string",
+            "description": "Compatibility alias for query. Do not combine different values."
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "system",
+              "login",
+              "plugin",
+              "private",
+              "public",
+              "nearby-voice"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "all"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": []
+      },
+      "tags": [
+        "read",
+        "write"
+      ]
+    },
+    {
+      "name": "mc_task_action",
+      "description": "Execute one current server-owned task or skill write: journal_submit with an itemId from the current journal, learn with an ID from current skills.status/info, or migrate for the current character. Mineflayer/Java bodies use mc_query journal and queue one exact chat command; Numen bodies use numen_command \"/mycli journal --json\" and the same original command/receipt path. The terminal body/server receipt and a fresh journal or skills read decide actual success. Never invent IDs or amounts, never resend an unknown request, and never use this to repeat historical claims. A sent command is not a completed task, learned skill or credited migration.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "journal_submit",
+              "learn",
+              "migrate"
+            ],
+            "description": "journal_submit dispatches the original domain validation; learn spends only current eligible points; migrate credits verified unused legacy points once."
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_:.-]{1,100}$",
+            "description": "Required only for journal_submit or learn. Copy the exact itemId or skill/node ID from a current reply. Omit for migrate."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "migrate"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "id"
+                ]
+              }
+            },
+            "else": {
+              "required": [
+                "id"
+              ]
+            }
+          }
+        ]
+      },
+      "tags": [
+        "act"
+      ]
+    },
+    {
+      "name": "mc_cast",
+      "description": "Cast one server-listed /mycli spell immediately, even during combat or retreat. This does not enter the task queue or take movement control. The reply only confirms sending; the server message and observed effects determine whether the spell worked. For planned timed movement, prepare the route first and queue the cast chat command with dependent flight steps in one mc_do group; do not start the timer while earlier queued work is still running. Pass only the arguments declared by the current server skill contract as separate tokens. This always sends /mycli cast <spell>; other server command namespaces must use mc_do chat with the exact observed usage. Use /mycli skills for current unlocks and /mycli capabilities for command contracts; historical spell lists do not prove current availability.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "spell": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_:-]{0,63}$",
+            "description": "Skill ID from the current server listing, with its current unlock and target requirements."
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u00a7<>]+$"
+            },
+            "description": "Optional command arguments in server order, one token per item. No whitespace, control characters or <placeholder> text; read the spell description for required values."
+          }
+        },
+        "required": [
+          "spell"
+        ]
+      },
+      "tags": [
+        "act"
+      ]
+    },
+    {
+      "name": "mc_combat_tactic",
+      "description": "Read or update combat spell rules and an agent-authored fast tactic program. {} reads it; omitted fields keep their current values; {samples:true} indexes recorded pre-program battlefields and retains returned IDs until availableUntil even as live samples rotate. Respect retention.omittedRecent at capacity; unavailable IDs require a new index, not inventing IDs or replaying live actions. {probe:{program,samples?:[id]}} compares your candidate with the recorded program on exactly those historical inputs, without controlling the body or changing the active tactic. This branch is available to background learning. A successful probe proves only menu validity, not survival or improvement; inspect candidate differences, then install with expectedRevision. {history:true} indexes retained tactic versions; {version:n} reads an exact saved version for comparison/rollback. {enabled:false} clears it. A spell list of server-listed combat spell IDs sets priority order while fighting; healAtOrBelow is the optional ability provider healing threshold, not a body lock; a cooling-down heal does not stop fast decisions. Without a provider it never sends a command.…（完整说明与参数：mc_tool_help {\"name\":\"mc_combat_tactic\"}）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "For a write, require the current tactic revision; a mismatch does not replace the active tactic."
+          },
+          "history": {
+            "type": "boolean",
+            "description": "Index retained immutable tactic revisions; use alone."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Read one retained tactic revision including source, parameters and policy hash; use alone."
+          },
+          "samples": {
+            "type": "boolean",
+            "description": "Index recent historical battlefield inputs for an isolated probe; use alone."
+          },
+          "probe": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "code"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 12000
+                  },
+                  "params": {
+                    "type": "object"
+                  }
+                }
+              },
+              "samples": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^sample-[a-f0-9]{24}$"
+                }
+              }
+            }
+          },
+          "choice": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "candidate",
+              "tacticRevision",
+              "connectionGeneration"
+            ],
+            "properties": {
+              "candidate": {
+                "type": "object"
+              },
+              "tacticRevision": {
+                "type": "integer"
+              },
+              "connectionGeneration": {
+                "type": "integer"
+              },
+              "decisionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "spells": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_:-]{0,63}$"
+            }
+          },
+          "healAtOrBelow": {
+            "type": "number",
+            "minimum": 1,
+            "description": "Absolute health points from the current server, not a normalized 20-point scale."
+          },
+          "rules": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "spell",
+                "when"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_:-]{0,63}$"
+                },
+                "spell": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_:-]{0,63}$"
+                },
+                "intent": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "when": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "within": {
+                      "type": "number",
+                      "minimum": 1
+                    },
+                    "enemyTypes": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 16,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_:-]{0,63}$"
+                      }
+                    },
+                    "hostilesAtLeast": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "hostilesAtMost": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "healthAtOrBelow": {
+                      "type": "number",
+                      "minimum": 1
+                    },
+                    "healthAtOrAbove": {
+                      "type": "number",
+                      "minimum": 1
+                    },
+                    "manaAtLeast": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "reserveMana": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "dimension": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 100
+                    },
+                    "onGround": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Ordered conditional rules re-evaluated against current facts while fighting. With allowEngage enabled, a rule with intent may also be offered to the fast selector before melee begins, subject to the same engagement scope, free body, health, observed ability, mana and cooldown checks. First matching, ready rule wins during automatic combat; no match means no automatic offensive cast. [] restores spells/default priority. This is not a timed sequence; use mc_do for a bounded movement/action group."
+          },
+          "routines": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "intent",
+                "procedure"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_:-]{0,63}$"
+                },
+                "intent": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "procedure": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "handle",
+                    "revision"
+                  ],
+                  "properties": {
+                    "handle": {
+                      "type": "string",
+                      "pattern": "^mem:mc-method/[a-z][a-z0-9-]{0,63}/[a-f0-9]{64}$"
+                    },
+                    "revision": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  }
+                },
+                "params": {
+                  "type": "object"
+                },
+                "durationMs": {
+                  "type": "integer",
+                  "minimum": 1000,
+                  "maximum": 120000
+                }
+              }
+            }
+          },
+          "meleeWeapons": {
+            "type": "array",
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,63}$"
+            },
+            "description": "Ordered melee item IDs for native combat, e.g. trident, iron_axe, mace. Missing items fall back; [] restores defaults. Per-task exact choice uses attack.weapon."
+          },
+          "program": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 12000
+                  },
+                  "params": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "name",
+                  "code"
+                ]
+              }
+            ]
+          },
+          "decisions": {
+            "type": "boolean",
+            "description": "Read the last eight decision summaries; use alone."
+          },
+          "decision": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Expand one decision input, chosen action and subsequent physical observation; use alone."
+          },
+          "battlefield": {
+            "type": "boolean",
+            "description": "Read the current programmatic battlefield, abilities and eligible choices; use alone. Missing health or party identity stays unknown."
+          },
+          "report": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Read one observed combat receipt by its returned ID; do not combine with setting fields."
+          }
+        },
+        "required": []
+      },
+      "tags": [
+        "write"
+      ]
+    },
+    {
+      "name": "mc_maids",
+      "description": "Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed maidId and choose an available task, including farming at a permitted plot. Read results are native observations. Writes require a saved requestId and enter the existing body queue; queue acceptance is not application. Use receipt with the original operationId after the body command is sent. chat invokes the native maid model; pending/queued/unknown are not replies. workshop lists authorized workstations, recipes, output per craft and currentOrder. make needs confirmed workshop support and queues each requestId once per connection. After dispatch or reconnect, query receipt with the original operationId and operationAction:make. Check status, goalCompleted, and the verified delivered item, count and inventory. transfer uses playerWindowSlot (Mineflayer 9–44), not Bukkit slots; read mc_bag {detail:\"slots\"} for exact self slots. inventoryAccess distinguishes usable capacity from empty slots. equip swaps an observed maid slot with main/off/head/chest/legs/feet.…（完整说明与参数：mc_tool_help {\"name\":\"mc_maids\"}）",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "nearby",
+              "brain",
+              "chat",
+              "talk",
+              "list",
+              "context",
+              "follow",
+              "recall",
+              "stay",
+              "speak",
+              "receipt",
+              "inbox",
+              "ack",
+              "tasks",
+              "inventory",
+              "sit",
+              "task",
+              "workshop",
+              "make",
+              "schedule",
+              "pickup",
+              "transfer",
+              "equip",
+              "skins",
+              "skin",
+              "voices",
+              "voice",
+              "voice-test",
+              "mute",
+              "resources",
+              "resource-pack",
+              "rename"
+            ]
+          },
+          "choice": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "description": "For brain: omit to read current configured choices; otherwise use an exact returned choice and retain a unique requestId. Selection preserves the original maid and history."
+          },
+          "maidId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "requestId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,48}$"
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,48}$",
+            "description": "Original operation ID for receipt queries."
+          },
+          "operationAction": {
+            "type": "string",
+            "enum": [
+              "brain",
+              "chat",
+              "talk",
+              "follow",
+              "recall",
+              "stay",
+              "speak",
+              "ack",
+              "sit",
+              "task",
+              "make",
+              "schedule",
+              "pickup",
+              "transfer",
+              "equip",
+              "skin",
+              "voice",
+              "voice-test",
+              "mute",
+              "resource-pack",
+              "rename"
+            ],
+            "description": "Original write action for a receipt, if known. Use make when reconciling a craft after reconnect."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 140
+          },
+          "eventId": {
+            "type": "string",
+            "description": "Exact attributed event ID from inbox, for ack only."
+          },
+          "taskId": {
+            "type": "string",
+            "description": "Exact original ID from tasks, for task only."
+          },
+          "workshopId": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]{1,24}$",
+            "description": "Authorized workstation ID from workshop, for make."
+          },
+          "recipeId": {
+            "type": "string",
+            "pattern": "^[a-z0-9_.-]+:[a-z0-9_./-]+$",
+            "description": "Exact recipe ID from the chosen workstation, for make."
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Finished item count for make. Use a multiple of productsPerCraft within maxBatches. Omit for one batch."
+          },
+          "inventory": {
+            "type": "string",
+            "enum": [
+              "chest",
+              "backpack"
+            ],
+            "description": "Material and output inventory for make. Defaults to the authorized supply chest."
+          },
+          "schedule": {
+            "type": "string",
+            "enum": [
+              "DAY",
+              "NIGHT",
+              "ALL"
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "For pickup or mute."
+          },
+          "skinId": {
+            "type": "string",
+            "description": "Exact original model ID observed in skins."
+          },
+          "voiceId": {
+            "type": "string",
+            "description": "Installed local voice ID observed in voices; optional for preview."
+          },
+          "soundEvent": {
+            "type": "string",
+            "description": "Exact available event observed in voices, for voice-test."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "put",
+              "take"
+            ]
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255,
+            "description": "Zero-based native maid slot from inventory.usableSlotIndexes. freeSlotIndexes lists empty unlocked slots; availableSlots is usable capacity, not free space. Backing slotCount does not unlock slots."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "hand": {
+            "type": "string",
+            "enum": [
+              "main",
+              "off",
+              "head",
+              "chest",
+              "legs",
+              "feet"
+            ]
+          },
+          "playerWindowSlot": {
+            "type": "integer",
+            "minimum": 9,
+            "maximum": 44,
+            "description": "Actual self inventory window slot: 9–35 main inventory, 36–44 hotbar. Read mc_script api:inventory.items, then await bot.inventory.items() for exact slots; mc_bag totals do not identify a slot. Converted to Bukkit 0–35 by this adapter; do not pass a Bukkit slot here. Required for transfer put."
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "tags": [
+        "read",
+        "act"
+      ]
+    },
+    {
+      "name": "mc_desktop_result",
+      "description": "Read a native Minecraft terminal receipt by the exact execution ID returned by a game tool. An optional event cursor selects one exact receipt. Unknown means no matching terminal has been verified. This does not poll, move, or verify the whole goal.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "read"
+      ]
     }
   ],
   "events": [
@@ -3516,7 +5000,7 @@
       "key": "worlds.mc-task-agent.envPrompt",
       "title": "Minecraft World",
       "role": "envPrompt",
-      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).\r\n\r\nUse `mc_do` with a short list of ordered skills, for example `{\"steps\":[{\"skill\":\"goto\",\"at\":[2,64,0]}]}`. The admission receipt identifies the task; `mc-task-agent.evidence` gives its actual outcome. Use `mc_queue` for ongoing work, `mc_stop` when the plan changes, and `mc_bag` or `mc_view_map` for current facts. Read a skill signature with `mc_help`, full tool parameters with `mc_tool_help {\"name\":\"mc_do\",\"full\":true}`, or use `mc_script {\"api\":\"authoring\"}` for an adaptive method.\r\n\r\nNames, places, work, and outcomes belong to their recorded server and world. Address the actual sender of `mc-task-agent.chat`; server feedback arrives in `mc-task-agent.system`. Use `mc_chat` or the available voice tool to speak in game.\r\n"
+      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).\r\n\r\nUse `mc_do` with a short list of ordered skills, for example `{\"steps\":[{\"skill\":\"goto\",\"at\":[2,64,0]}]}`. The admission receipt identifies the task; `mc-task-agent.evidence` gives its actual outcome. Use `mc_queue` for ongoing work, `mc_stop` when the plan changes, and `mc_bag` or `mc_view_map` for current facts. Read a skill signature with `mc_help`, full tool parameters with `mc_tool_help {\"name\":\"mc_do\",\"full\":true}`, or use `mc_script {\"api\":\"authoring\"}` for an adaptive method.\r\n\r\nNames, places, work, and outcomes belong to their recorded server and world. Address the actual sender of `mc-task-agent.chat`; server feedback arrives in `mc-task-agent.system`. Use `mc_chat` or the available voice tool to speak in game.\r\n\r\n{{serverGuide}}\n\n{{desktopGuide}}\r\n"
     }
   ]
 }

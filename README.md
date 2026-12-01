@@ -57,13 +57,14 @@ Cortico 内置示例世界保持独立，不在这里修改。
 
 共享修复、复现记录和多后端验收见 [World 共建说明](docs/cortico-world-co-development.md)。
 
-候选版本以 `integrations/qiandengji/package.json` 为准，源码候选与 npm 发布分别记录。先在 MC AI Friend 的核心包目录完成构建并打包，将
-与根 `package.json` 和 `vendor/core-source.json` 版本、文件名、SHA 一致的核心归档放入本仓库忽略的 `vendor/` 目录；开发锁文件校验该安装包。
+候选版本以 `integrations/qiandengji/package.json` 为准，源码候选与 npm 发布分别记录。根工作区从锁文件指定的 GitHub Release 下载核心归档，并校验 SHA-512。
+两个本地打包入口使用 `vendor/core-source.json`，从同一发布地址下载归档并核对 SHA-256。已有归档经验证后可复用。首次安装或首次打包需要联网。
+`integrations/qiandengji-lite` 有独立工作区和锁文件，仍需为其单独准备锁定的核心与资料包归档。本节命令适用于根工作区。
 公开子包依赖仍使用版本号，发布后消费者正常安装 npm 包，无需克隆主项目或本仓库。
 根工作区只安装开发入口，`vec3` 覆盖与锁文件保持一致；公开子包在构建和打包阶段单独处理。
 
 ```sh
-pnpm install --offline --frozen-lockfile --ignore-scripts
+pnpm install --frozen-lockfile --ignore-scripts
 pnpm typecheck
 pnpm build
 pnpm test

@@ -95,6 +95,40 @@ it('delivers repeated undecided idle combat through the real World event stream 
 });
 
 describe('Mymc World contract', () => {
+  it('preserves host-owned scene, chat and blueprint ports through the neutral event namespace', async () => {
+    const fake = fakeEngine();
+    const modelFacts = { model: () => 'fixture-provider', accepts: () => true, contextWindow: () => 32_000 };
+    const review = vi.fn(async () => 'scene');
+    const draft = vi.fn(async () => 'reply');
+    const design = vi.fn(async () => ({ text: 'blueprint' }));
+    const outer = fakeHost();
+    Object.defineProperties(outer.host, {
+      modelFacts: { get: () => modelFacts },
+      reviewMinecraftScene: { value: review, configurable: true },
+      draftMinecraftChat: { value: draft, configurable: true },
+      designMinecraftBlueprint: { value: design, configurable: true },
+    });
+    const world = new MymcWorld({ cfg: structuredClone(MYMC_DEFAULTS), sdkHosted: true }, fake.engine);
+    try {
+      await world.start(outer.host);
+      const host = fake.bridge(), signal = new AbortController().signal;
+      const view = { kind: 'battle' as const, facts: 'fixture scene' };
+      const chat = { instruction: 'answer the player', payload: 'fixture hello' };
+      const blueprint = { brief: 'fixture house', tools: ['mc_blueprint'], hint: { rounds: 1 } };
+      expect(host.modelFacts).toBe(modelFacts);
+      expect((host as unknown as { cognition?: unknown }).cognition).toBeUndefined();
+      await expect(host.reviewMinecraftScene?.(view, signal)).resolves.toBe('scene');
+      await expect(host.draftMinecraftChat?.(chat, signal)).resolves.toBe('reply');
+      await expect(host.designMinecraftBlueprint?.(blueprint, signal)).resolves.toEqual({ text: 'blueprint' });
+      expect(review).toHaveBeenCalledWith(view, signal);
+      expect(draft).toHaveBeenCalledWith(chat, signal);
+      expect(design).toHaveBeenCalledWith(blueprint, signal);
+    } finally {
+      await world.stop();
+    }
+  });
+
+
   it('preserves typed route identity from its engine for the host-side mymc_choose tool',async()=>{
     const fake=fakeEngine(),cfg=structuredClone(MYMC_DEFAULTS);
     const route={generation:7,positionEpoch:3,speedBlocksPerSec:4,policy:{choiceMinBlocks:10,choiceMaxBlocks:20,dangerChoiceMaxBlocks:5},risks:[],
