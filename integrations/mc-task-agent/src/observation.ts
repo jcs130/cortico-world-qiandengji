@@ -13,10 +13,24 @@ const OBSERVATIONS = new Set([
   'minecraft.event', 'minecraft.world', 'minecraft.enter', 'minecraft.leave', 'minecraft.task', 'minecraft.method',
 ]);
 const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'explorationPulse']);
+const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
 
 function bound(text: string, max: number): string {
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+function terminalEffect(effect: unknown): { changed: Partial<Record<typeof EFFECT_CHANGE_KEYS[number], boolean>> } | undefined {
+  if (typeof effect !== 'object' || effect === null || !('schema' in effect)
+    || effect.schema !== 'agent-mc-observed-effect/v1' || !('changed' in effect)) return undefined;
+  const values = effect.changed;
+  if (typeof values !== 'object' || values === null || Array.isArray(values)) return undefined;
+  const changed: Partial<Record<typeof EFFECT_CHANGE_KEYS[number], boolean>> = {};
+  for (const key of EFFECT_CHANGE_KEYS) {
+    const value = (values as Record<string, unknown>)[key];
+    if (typeof value === 'boolean') changed[key] = value;
+  }
+  return Object.keys(changed).length ? { changed } : undefined;
 }
 
 interface Observation {
@@ -59,21 +73,26 @@ export function minecraftObservation(event: EventEnvelope): Observation | null {
   if (event.execution) {
     if (!event.execution.terminal) return null;
     const { id, kind, phase, evidence } = event.execution;
-    const steps = Array.isArray(evidence?.steps) ? evidence.steps.slice(0, 8).flatMap(step =>
-      typeof step?.skill === 'string' && /^[a-z_]+$/u.test(step.skill) && typeof step.outcome === 'string'
-        ? [{ skill: step.skill, outcome: bound(step.outcome, 32),
-          ...(typeof step.decision?.reason === 'string' && /^[\w-]{1,60}$/u.test(step.decision.reason)
-            ? { reason: step.decision.reason } : {}),
-          ...(typeof step.detail?.text === 'string' && !/chat|say|command|voice/u.test(step.skill)
-            && !authenticationCommand.test(step.detail.text)
-            ? { detail: bound(step.detail.text, 120) } : {}),
-        }] : []) : [];
+    const stepViews = Array.isArray(evidence?.steps) ? evidence.steps.slice(0, 8).flatMap(step => {
+      if (typeof step?.skill !== 'string' || !/^[a-z_]+$/u.test(step.skill) || typeof step.outcome !== 'string') return [];
+      const summary = { skill: step.skill, outcome: bound(step.outcome, 32),
+        ...(typeof step.decision?.reason === 'string' && /^[\w-]{1,60}$/u.test(step.decision.reason)
+          ? { reason: step.decision.reason } : {}),
+        ...(typeof step.detail?.text === 'string' && !/chat|say|command|voice/u.test(step.skill)
+          && !authenticationCommand.test(step.detail.text)
+          ? { detail: bound(step.detail.text, 120) } : {}),
+      };
+      const observedEffect = terminalEffect(step.observedEffect);
+      return [{ summary, metadata: observedEffect ? { ...summary, observedEffect } : summary }];
+    }) : [];
+    const steps = stepViews.map(step => step.summary);
     const outcome = typeof evidence?.outcome === 'string' && /^[\w-]{1,60}$/u.test(evidence.outcome)
       ? evidence.outcome : undefined;
     const localId = typeof evidence?.localId === 'number' && Number.isSafeInteger(evidence.localId)
       ? evidence.localId : undefined;
     const terminal = { id, kind, phase, terminal: true, goalCompleted: false,
-      evidence: { steps, ...(localId !== undefined ? { localId } : {}), ...(outcome ? { outcome } : {}) } };
+      evidence: { steps: stepViews.map(step => step.metadata),
+        ...(localId !== undefined ? { localId } : {}), ...(outcome ? { outcome } : {}) } };
     return { type: EVIDENCE, text: JSON.stringify({ id, kind, phase, steps, ...(outcome ? { outcome } : {}) }),
       meta: { execution: terminal },
       trigger: event.trigger ?? (phase === 'cancelled' || phase === 'superseded' ? 'piggyback' : 'flush') };
