@@ -2686,6 +2686,214 @@
       ]
     },
     {
+      "name": "mc_memory",
+      "description": "Persistent game-only notebook, isolated by server/account/agent. Search summaries, then get details. Historical observations and attributed notes never establish current facts, permissions or goal success.…（完整说明与参数：mc_tool_help {\"name\":\"mc_memory\"}）",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "help",
+              "search",
+              "get",
+              "remember",
+              "capture",
+              "revise",
+              "archive",
+              "sync",
+              "replication",
+              "service",
+              "experience",
+              "scene"
+            ]
+          },
+          "preference": {
+            "type": "string",
+            "enum": [
+              "local-first",
+              "balanced",
+              "remote-first"
+            ],
+            "description": "Only search: choose retrieval emphasis for this task.…"
+          },
+          "topic": {
+            "type": "string",
+            "enum": [
+              "search",
+              "remember",
+              "capture",
+              "revise"
+            ],
+            "description": "Only for action:help; returns one action schema and example."
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "help",
+              "capabilities",
+              "prepare",
+              "capture_source",
+              "record_outcome",
+              "propose_experience",
+              "generate_experience",
+              "generate_skill",
+              "revise_experience",
+              "dream",
+              "dream_get",
+              "dreams",
+              "candidates",
+              "candidate",
+              "artifact",
+              "source",
+              "operation",
+              "trajectory_help",
+              "trajectory_begin",
+              "trajectory_append",
+              "trajectory_close",
+              "trajectory_get",
+              "trajectory_list",
+              "trajectory_score",
+              "trajectory_review",
+              "trajectory_rank",
+              "trajectory_recall",
+              "trajectory_use",
+              "list",
+              "get",
+              "stats",
+              "reflect",
+              "policy_help",
+              "policy_status",
+              "rank",
+              "feedback",
+              "recall",
+              "upsert",
+              "archive"
+            ],
+            "description": "Only for action:service, experience or scene, not local capture or remember."
+          },
+          "input": {
+            "type": "object",
+            "maxProperties": 12,
+            "description": "Service/experience/scene-operation arguments. Local note fields stay at the top level."
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "place",
+              "resource",
+              "relationship",
+              "task",
+              "method",
+              "lesson",
+              "note"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 6000
+          },
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "agent_note",
+                  "user_report",
+                  "hypothesis"
+                ]
+              },
+              "reference": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              "speaker": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "observedAt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              }
+            }
+          },
+          "tags": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 48
+            }
+          },
+          "dimension": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "includeArchived": {
+            "type": "boolean"
+          }
+        }
+      },
+      "tags": [
+        "read",
+        "write"
+      ]
+    },
+    {
       "name": "mc_command",
       "description": "Use the authenticated Minecraft player command line. suggest reads current server completions, window reads the open menu, run sends one configured player command. Read mc_knowledge source:server for this profile’s commands.…（完整说明与参数：mc_tool_help {\"name\":\"mc_command\"}）",
       "parameters": {
@@ -5203,6 +5411,14 @@
       ]
     },
     {
+      "type": "mc-task-agent.memory",
+      "description": {
+        "zh": "命中本地游戏关系笔记时附带的历史摘要。",
+        "en": "Historical relationship summary piggybacked when local game memory matches."
+      },
+      "trigger": "piggyback"
+    },
+    {
       "type": "mc-task-agent.evidence",
       "description": {
         "zh": "带服务器范围和动作编号的原生终态。",
@@ -5215,7 +5431,7 @@
       "key": "worlds.mc-task-agent.envPrompt",
       "title": "Minecraft World",
       "role": "envPrompt",
-      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).\r\n\r\nUse `mc_do` with a short list of ordered skills, for example `{\"steps\":[{\"skill\":\"goto\",\"at\":[2,64,0]}]}`. The admission receipt identifies the task; `mc-task-agent.evidence` gives its actual outcome. Use `mc_queue` for ongoing work, `mc_stop` when the plan changes, and `mc_bag` or `mc_view_map` for current facts. Read a skill signature with `mc_help`, full tool parameters with `mc_tool_help {\"name\":\"mc_do\",\"full\":true}`, or use `mc_script {\"api\":\"authoring\"}` for an adaptive method.\r\n\r\nNames, places, work, and outcomes belong to their recorded server and world. Address the actual sender of `mc-task-agent.chat`; server feedback arrives in `mc-task-agent.system`. Use `mc_chat` or the available voice tool to speak in game.\r\n\r\n{{serverGuide}}\r\n\r\n{{desktopGuide}}\r\n"
+      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).\r\n\r\nUse `mc_do` with a short list of ordered skills, for example `{\"steps\":[{\"skill\":\"goto\",\"at\":[2,64,0]}]}`. The admission receipt identifies the task; `mc-task-agent.evidence` gives its actual outcome. Use `mc_queue` for ongoing work, `mc_stop` when the plan changes, and `mc_bag` or `mc_view_map` for current facts. Read a skill signature with `mc_help`, full tool parameters with `mc_tool_help {\"name\":\"mc_do\",\"full\":true}`, or use `mc_script {\"api\":\"authoring\"}` for an adaptive method.\r\n\r\nNames, places, work, and outcomes belong to their recorded server and world. Address the actual sender of `mc-task-agent.chat`; server feedback arrives in `mc-task-agent.system`. Use `mc_chat` or the available voice tool to speak in game. Use `mc_memory` (`search`/`get`/`remember`/`revise`) to save and recall server-scoped places, lessons, methods, and player relationship notes.\r\n\r\n{{serverGuide}}\r\n\r\n{{desktopGuide}}\r\n"
     }
   ]
 }

@@ -6,7 +6,7 @@ import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, minecraftObservation, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
 import { communicationNames, independentNames, qiandengjiTools, worldTools } from './tools.ts';
 import { minecraftHostServices } from './services.ts';
 import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
@@ -54,7 +54,8 @@ function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
 
 function settingsKey(cfg: Options): string {
   return JSON.stringify([cfg.clientConfig, cfg.scopeLabel, cfg.presentationActivity, cfg.desktopInteraction, cfg.serverPreset,
-    cfg.serverAddress, cfg.username, cfg.auth, cfg.version, cfg.loginConfigFile, cfg.viewerPort, cfg.viewerAssetsDir]);
+    cfg.serverAddress, cfg.username, cfg.auth, cfg.version, cfg.loginConfigFile, cfg.viewerPort, cfg.viewerAssetsDir,
+    cfg.memoryMode, cfg.memoryProvider, cfg.memoryEndpoint, cfg.memoryModel, cfg.memoryScopeId, cfg.memoryApiKeyEnv, cfg.memoryReadPreference]);
 }
 
 function toWorldOutcome(reply: GameReply, body: MinecraftAgentClient, scope?: MinecraftScope) {
@@ -102,6 +103,7 @@ const definition: WorldDefinition<Options> = {
       { type: SYSTEM, description: { zh: '当前服务器的系统提示和命令反馈。', en: 'Current server notices and command feedback.' }, trigger: 'piggyback' },
       { type: ANALYSIS, description: { zh: '当前作用域内后台分析的终态。', en: 'Background analysis terminal in the current scope.' }, trigger: 'debounce' },
       { type: SNAPSHOT, description: { zh: '随事件批次采样当前位置、环境、身体与队列。', en: 'Current place, environment, body and queue sampled at event delivery.' }, trigger: 'piggyback', tags: ['snapshot'] },
+      { type: MEMORY, description: { zh: '命中本地游戏关系笔记时附带的历史摘要。', en: 'Historical relationship summary piggybacked when local game memory matches.' }, trigger: 'piggyback' },
       { type: EVIDENCE, description: { zh: '带服务器范围和动作编号的原生终态。', en: 'Scoped native action terminal with the original execution ID.' } },
     ],
   },

@@ -5,14 +5,14 @@ import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
-export const independentNames = new Set([...communicationNames, 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
+export const independentNames = new Set([...communicationNames, 'mc_memory', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
 
 // Preserve the direct game's names and SDK schemas. The remaining SDK tools
 // are available to SDK and MCP consumers without filling this World prefix.
 const directNames = [
   'mc_do', 'mc_scout', 'mc_policy', 'mc_goal', 'mc_map', 'mc_blueprint', 'mc_check',
   'mc_view_map', 'mc_bag', 'mc_queue', 'mc_blocked', 'mc_stop', 'mc_escape',
-  'mc_svc', 'mc_voice', 'mc_chat', 'mc_knowledge', 'mc_command', 'mc_observe',
+  'mc_svc', 'mc_voice', 'mc_chat', 'mc_knowledge', 'mc_memory', 'mc_command', 'mc_observe',
   'mc_script', 'mc_help', 'mc_tool_help', 'mc_review_view', 'mc_analyze', 'mc_blueprint_submit',
 ] as const;
 

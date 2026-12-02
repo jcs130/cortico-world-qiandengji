@@ -31,6 +31,8 @@ test('connects the Qiandengji selection to its published endpoint and preserves 
   assert.throws(() => resolvePublicConnection({ serverPreset: 'qiandengji', username: 'NormalName' }), /ag_/u);
   assert.throws(() => resolvePublicConnection({ serverPreset: 'qiandengji', username: 'ag_MyRole', auth: 'microsoft' }), /离线角色/u);
   assert.equal(resolvePublicConnection({ serverPreset: 'qiandengji', username: 'ag_MyRole', version: '1.20.6' }).cfg.version, '1.20.6');
+  assert.equal(cfg.memory?.mode, 'local-vector');
+  assert.equal(cfg.memory?.endpoint, '');
 });
 
 test('keeps TIG and arbitrary servers on the vanilla client path without carrying Qiandengji authority or data', () => {
@@ -70,4 +72,29 @@ test('supports a Microsoft account and catches invalid input before a network co
   assert.throws(() => resolvePublicConnection({ serverPreset: 'tig', username: 'Player', viewerPort: -1 }), /观战端口/u);
   assert.throws(() => resolvePublicConnection({ serverPreset: 'tig', username: 'Player', auth: 'example' }), /认证/u);
   assert.throws(() => resolvePublicConnection({ serverPreset: 'tig', username: 'Player', version: 'not-java-version' }));
+  assert.equal(resolvePublicConnection({ serverPreset: 'tig', username: 'Player', memoryMode: 'local' }).cfg.memory?.mode, 'local');
+  const remotePower = resolvePublicConnection({
+    serverPreset: 'tig', username: 'Player', memoryMode: 'remote', memoryProvider: 'powercontext',
+    memoryEndpoint: 'http://192.168.3.163:8100', memoryScopeId: 'scp_test', memoryApiKeyEnv: 'POWER_KEY', memoryReadPreference: 'remote-first',
+  });
+  assert.deepEqual({
+    mode: remotePower.cfg.memory?.mode, provider: remotePower.cfg.memory?.provider, endpoint: remotePower.cfg.memory?.endpoint,
+    scopeId: remotePower.cfg.memory?.scopeId, apiKeyEnv: remotePower.cfg.memory?.apiKeyEnv, readPreference: remotePower.cfg.memory?.readPreference,
+  }, {
+    mode: 'remote', provider: 'powercontext', endpoint: 'http://192.168.3.163:8100',
+    scopeId: 'scp_test', apiKeyEnv: 'POWER_KEY', readPreference: 'remote-first',
+  });
+  const remoteMem0 = resolvePublicConnection({
+    serverPreset: 'tig', username: 'Player', memoryMode: 'remote', memoryProvider: 'mem0-oss',
+    memoryEndpoint: 'http://127.0.0.1:8080',
+  });
+  assert.equal(remoteMem0.cfg.memory?.provider, 'mem0-oss');
+  assert.throws(() => resolvePublicConnection({ serverPreset: 'tig', username: 'Player', memoryMode: 'remote' }), /记忆服务地址/u);
+  assert.throws(() => resolvePublicConnection({
+    serverPreset: 'tig', username: 'Player', memoryMode: 'remote', memoryProvider: 'powercontext', memoryEndpoint: 'http://127.0.0.1:8100',
+  }), /Scope ID/u);
+  assert.throws(() => resolvePublicConnection({ serverPreset: 'tig', username: 'Player', memoryMode: 'vector' }), /记忆服务地址/u);
+  assert.throws(() => resolvePublicConnection({ serverPreset: 'tig', username: 'Player', memoryMode: 'invalid' }), /游戏记忆模式/u);
+  assert.throws(() => resolvePublicConnection({ serverPreset: 'tig', username: 'Player', memoryProvider: 'graphiti' }), /远程记忆服务类型/u);
+  assert.throws(() => resolvePublicConnection({ serverPreset: 'tig', username: 'Player', memoryReadPreference: 'invalid' }), /检索侧重/u);
 });

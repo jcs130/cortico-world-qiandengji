@@ -11,6 +11,13 @@ export interface SetupOptions {
   loginConfigFile: string;
   viewerPort: number;
   viewerAssetsDir: string;
+  memoryMode: 'local-vector' | 'local' | 'vector' | 'remote';
+  memoryProvider: 'powercontext' | 'mem0-platform' | 'mem0-oss' | 'bailian' | 'http';
+  memoryEndpoint: string;
+  memoryModel: string;
+  memoryScopeId: string;
+  memoryApiKeyEnv: string;
+  memoryReadPreference: 'balanced' | 'local-first' | 'remote-first';
 }
 
 export const setupDefaults: Readonly<SetupOptions> = {
@@ -23,6 +30,13 @@ export const setupDefaults: Readonly<SetupOptions> = {
   loginConfigFile: '',
   viewerPort: 0,
   viewerAssetsDir: '',
+  memoryMode: 'local-vector',
+  memoryProvider: 'powercontext',
+  memoryEndpoint: '',
+  memoryModel: '',
+  memoryScopeId: '',
+  memoryApiKeyEnv: '',
+  memoryReadPreference: 'balanced',
 };
 
 type World = ReturnType<WorldDefinition<SetupOptions & { enabled: boolean }>['create']>;
@@ -34,6 +48,9 @@ const WORLD = 'mc-task-agent';
 const prefix = 'worlds.' + WORLD;
 const serversOption = WORLD + '.presets';
 const authOption = WORLD + '.auth';
+const memoryModeOption = WORLD + '.memoryMode';
+const memoryProviderOption = WORLD + '.memoryProvider';
+const memoryPreferenceOption = WORLD + '.memoryReadPreference';
 
 const serverLabels = {
   qiandengji: { zh: '千灯纪（RPG 模组服）', en: 'Qiandengji (Modded RPG)' },
@@ -54,6 +71,24 @@ export function setupConfigOptions(kind: string, language?: string): Array<{ val
     { value: '', label: zh ? '服务器预设' : 'Server preset default' },
     { value: 'microsoft', label: zh ? '微软正版 Java 账号' : 'Microsoft Java account' },
     { value: 'offline', label: zh ? '离线服允许的游戏名' : 'Offline server username' },
+  ];
+  if (kind === memoryModeOption) return [
+    { value: 'local-vector', label: zh ? '内置本地混合记忆（默认，零依赖）' : 'Built-in local hybrid memory (default, zero deps)' },
+    { value: 'local', label: zh ? '内置本地关键词记忆' : 'Built-in local keyword memory' },
+    { value: 'vector', label: zh ? '本地笔记本 + 外部 Embeddings 向量' : 'Local notebook + external embeddings' },
+    { value: 'remote', label: zh ? '本地笔记本 + 远程记忆服务' : 'Local notebook + remote memory service' },
+  ];
+  if (kind === memoryProviderOption) return [
+    { value: 'powercontext', label: 'PowerContext' },
+    { value: 'mem0-platform', label: 'Mem0 Cloud' },
+    { value: 'mem0-oss', label: 'Mem0 Open Source' },
+    { value: 'bailian', label: zh ? '阿里云百炼记忆' : 'Alibaba Bailian Memory' },
+    { value: 'http', label: zh ? '通用 HTTP 桥接' : 'Generic HTTP Bridge' },
+  ];
+  if (kind === memoryPreferenceOption) return [
+    { value: 'balanced', label: zh ? '本地与远程均衡' : 'Balanced (local + remote)' },
+    { value: 'local-first', label: zh ? '优先本地命中' : 'Local first' },
+    { value: 'remote-first', label: zh ? '优先远程命中' : 'Remote first' },
   ];
   return [];
 }
@@ -129,6 +164,51 @@ export function setupConfigGroup(language?: string): ConfigGroup {
         [`${prefix}.scopeLabel`]: {
           type: 'string', title: zh ? '连接显示名（可选）' : 'Connection label (optional)', 'x-hot': false,
           description: zh ? '留空采用服务器预设名称。' : 'Leave blank to use the preset name.',
+        },
+        [`${prefix}.memoryMode`]: {
+          type: 'string', title: zh ? '游戏记忆模式' : 'Game memory mode', 'x-hot': false,
+          enum: ['local-vector', 'local', 'vector', 'remote'], 'x-options': memoryModeOption,
+          description: zh
+            ? '默认 local-vector 使用内置轻量离线词元向量与本地笔记本，零外部依赖即可开箱即用；可选 vector / remote 扩展远程记忆服务。'
+            : 'Defaults to local-vector (built-in zero-dependency CPU token-vector hybrid notebook). Optionally switch to vector or remote.',
+        },
+        [`${prefix}.memoryProvider`]: {
+          type: 'string', title: zh ? '远程记忆服务类型（可选）' : 'Remote memory provider (optional)', 'x-hot': false,
+          enum: ['powercontext', 'mem0-platform', 'mem0-oss', 'bailian', 'http'], 'x-options': memoryProviderOption,
+          description: zh
+            ? '仅在记忆模式为 remote 时使用。所有笔记仍以本地持久化为权威基准。'
+            : 'Used only when memoryMode is remote. Local storage always remains the authoritative notebook.',
+        },
+        [`${prefix}.memoryEndpoint`]: {
+          type: 'string', title: zh ? '记忆服务地址（可选）' : 'Memory service endpoint (optional)', 'x-hot': false,
+          description: zh
+            ? '仅在记忆模式为 vector（完整 embeddings URL）或 remote（服务根地址）时填写。'
+            : 'Required when memoryMode is vector (embeddings URL) or remote (service base URL).',
+        },
+        [`${prefix}.memoryModel`]: {
+          type: 'string', title: zh ? '向量模型名称（可选）' : 'Embeddings model (optional)', 'x-hot': false,
+          description: zh
+            ? '仅在记忆模式为 vector 时使用，填写兼容 OpenAI embeddings 的模型名。'
+            : 'Used only when memoryMode is vector.',
+        },
+        [`${prefix}.memoryScopeId`]: {
+          type: 'string', title: zh ? 'PowerContext Scope ID（可选）' : 'PowerContext Scope ID (optional)', 'x-hot': false,
+          description: zh
+            ? '使用 PowerContext 远程记忆时填写已配置且有权访问的 Scope ID。'
+            : 'Existing accessible Scope ID required when memoryProvider is powercontext.',
+        },
+        [`${prefix}.memoryApiKeyEnv`]: {
+          type: 'string', title: zh ? '记忆服务密钥环境变量名（可选）' : 'Memory API key env var (optional)', 'x-hot': false,
+          description: zh
+            ? '仅填写存放远程记忆凭证的环境变量名称，不要直接填密钥值。'
+            : 'Name of the process environment variable holding the remote memory credential (never the raw value).',
+        },
+        [`${prefix}.memoryReadPreference`]: {
+          type: 'string', title: zh ? '本地与远程检索侧重（可选）' : 'Memory read preference (optional)', 'x-hot': false,
+          enum: ['balanced', 'local-first', 'remote-first'], 'x-options': memoryPreferenceOption,
+          description: zh
+            ? '仅在连接远程记忆服务时生效，控制本地与远程结果的融合权重。'
+            : 'Controls local vs remote fusion weight when a remote memory backend is enabled.',
         },
       },
     },

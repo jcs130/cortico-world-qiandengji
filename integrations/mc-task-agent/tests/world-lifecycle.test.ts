@@ -130,3 +130,24 @@ test('Stage receives only verified scoped samples, archived without waking the A
     await world.stop();
   }
 });
+
+test('mc_memory runs on the independent lane without blocking main body turns', async t => {
+  const { world, host } = fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const beginTurn = t.mock.method(MinecraftAgentClient.prototype, 'beginTurn', () => ({ id: 'turn-never' }));
+  const call = t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: '{"entries":[]}' }));
+  const signal = new AbortController().signal;
+  await world.start(host);
+  try {
+    const tool = world.tools().find(item => item.name === 'mc_memory')!;
+    const query = { action: 'search', query: 'camp chest', limit: 4 };
+    await tool.handler(query, { role: 'main', round: 1, log: host.log, callId: 'mem-1', signal });
+    assert.equal(beginTurn.mock.callCount(), 0);
+    assert.deepEqual(call.mock.calls.map(row => row.arguments), [
+      ['mc_memory', query, { requestId: 'mem-1', signal, turnId: undefined }],
+    ]);
+  } finally {
+    await world.stop();
+  }
+});
