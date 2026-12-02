@@ -16,7 +16,12 @@ const directNames = [
   'mc_script', 'mc_help', 'mc_tool_help', 'mc_review_view', 'mc_analyze', 'mc_blueprint_submit',
 ] as const;
 
-const coreToolNames = new Set(['mc_do', 'mc_observe', 'mc_script', 'mc_bag', 'mc_queue', 'mc_stop']);
+// Keep the rules for body control, goal evidence and voice routing readable on
+// the first call. The help tool also needs to describe how to expand a schema.
+const detailedToolNames = new Set([
+  'mc_do', 'mc_observe', 'mc_script', 'mc_bag', 'mc_queue', 'mc_stop', 'mc_escape',
+  'mc_goal', 'mc_svc', 'mc_voice', 'mc_tool_help',
+]);
 
 export const worldTools = [
   ...directNames.map(name => {
@@ -30,7 +35,7 @@ export const worldTools = [
     .replaceAll('minecraft.analysis', 'mc-task-agent.analysis');
   // Move repeated annotations behind shared SDK help. Inline structural
   // constraints and top-level parameter instructions remain in the prefix.
-  const limits = coreToolNames.has(name)
+  const limits = detailedToolNames.has(name)
     ? { descriptionChars: 600, parameterChars: 350 }
     : { descriptionChars: 240, parameterChars: 120 };
   const projected = compactToolSchema({ name, description: documented }, parameters, {

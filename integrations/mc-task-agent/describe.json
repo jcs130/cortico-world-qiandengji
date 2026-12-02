@@ -1352,7 +1352,7 @@
     },
     {
       "name": "mc_goal",
-      "description": "Optionally track projects in this world in five slots (#1..#5). Actions can run without a slot. Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, redstone work, survival time, or any other pro…（完整说明与参数：mc_tool_help {\"name\":\"mc_goal\"}）",
+      "description": "Optionally track projects in this world in five slots (#1..#5). Actions can run without a slot. Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, redstone work, survival time, or any other project. A verify condition must directly establish its milestone result. The evaluator only tests the supplied predicate; it does not check its semantic relevance. Use judgment with actual evidence for understood information, conversation and server command results. For observable position, inventory or entity conditions, use verify probes.…（完整说明与参数：mc_tool_help {\"name\":\"mc_goal\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1853,7 +1853,7 @@
                 }
               }
             },
-            "description": "Host-authored revision of an existing goal; preserves identity and returns both original and replacement plans and recor…"
+            "description": "Host-authored revision of an existing goal; preserves identity and returns both original and replacement plans and recorded counts. New milestones require fresh evidence. Numeric progress is a host report, not a live world reading or proof of completion."
           },
           "milestone": {
             "type": "object",
@@ -2501,7 +2501,7 @@
     },
     {
       "name": "mc_escape",
-      "description": "Cheat: teleport to the NEAREST safe anchor (your respawn bed/anchor, the world spawn, or a place you marked as 家/床 on mc_map) keeping all items, and clear the work queue.…（完整说明与参数：mc_tool_help {\"name\":\"mc_escape\"}）",
+      "description": "Cheat: teleport to the NEAREST safe anchor (your respawn bed/anchor, the world spawn, or a place you marked as 家/床 on mc_map) keeping all items, and clear the work queue. ONLY for getting genuinely unstuck — when movement or the task truly cannot make progress. It is NOT a way to travel: do not use it to get somewhere you could walk to. Say something to the audience first. The nearest anchor may still be far from here; the receipt lists every candidate with its distance and says which one it used.",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -2513,7 +2513,7 @@
     },
     {
       "name": "mc_svc",
-      "description": "Native Simple Voice Chat client on the current authenticated connection. This is not mc_voice / mcagent:voice. {} reports handshake state.…（完整说明与参数：mc_tool_help {\"name\":\"mc_svc\"}）",
+      "description": "Native Simple Voice Chat client on the current authenticated connection. This is not mc_voice / mcagent:voice. {} reports handshake state. {action:\"upload\",audio_handle,requestId?} sends a PCM16 WAV (0.1–30s) as official 48 kHz 20 ms Opus frames after request_secret and UDP auth. For nearby singing, songs lists available vocal track IDs; perform(trackId,requestId) returns immediately; status/cancel use that same requestId. Speech takes microphone priority and the song resumes. No body lease. sent means frames were written to UDP, not that anyone heard them.…（完整说明与参数：mc_tool_help {\"name\":\"mc_svc\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2557,7 +2557,7 @@
     },
     {
       "name": "mc_voice",
-      "description": "Optional speech to nearby Minecraft players, using the existing authenticated game connection. Uses standard SVC with a configured local artifact producer on SVC-only profiles, or the connected mcagent voice service.…（完整说明与参数：mc_tool_help {\"name\":\"mc_voice\"}）",
+      "description": "Optional speech to nearby Minecraft players, using the existing authenticated game connection. Uses standard SVC with a configured local artifact producer on SVC-only profiles, or the connected mcagent voice service. Not audience commentary, private chat or shout. {} shows availability and output mode. {action:\"speak\",text,requestId?} speaks one line. Server speech uses the server-selected voice, supports up to 200 UTF-16 units and is game-only. Artifact speech uses the configured audio producer (generated audio must also fit 30s).…（完整说明与参数：mc_tool_help {\"name\":\"mc_voice\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3262,7 +3262,7 @@
     },
     {
       "name": "mc_tool_help",
-      "description": "Read the actual Minecraft tool catalogue or one tool description/schema. Omit name for a short index. name returns the root constraints and child JSON pointers; path expands a documented subtree.…",
+      "description": "Read the actual Minecraft tool catalogue or one tool description/schema. Omit name for a short index. name returns the root constraints and child JSON pointers; path expands a documented subtree. full:true returns that exact original schema node. No tool is executed and no model is called. For supported bot.* or mineflayer_* calls, name returns native argument order and the canonical tool. mc_help reads action/skill manuals; this tool reads tool parameter contracts.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3273,7 +3273,7 @@
           },
           "path": {
             "type": "string",
-            "description": "JSON pointer into the advertised input schema, e.g. /properties/steps/items. Empty means root.…"
+            "description": "JSON pointer into the advertised input schema, e.g. /properties/steps/items. Empty means root. Use only returned child pointers."
           },
           "full": {
             "type": "boolean",

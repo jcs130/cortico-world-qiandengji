@@ -32,8 +32,8 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   const exposed = definition.describe?.tools ?? [];
   const exactHelp = exposed.find(tool => tool.name === 'mc_tool_help')!;
   assert.match(JSON.stringify(exactHelp.parameters), /"full"/);
-  for (const name of ['mc_do', 'mc_scout', 'mc_script', 'mc_blueprint', 'mc_blueprint_submit', 'mc_map', 'mc_view_map', 'mc_chat']) {
-    const sdk = MINECRAFT_TOOL_DECLS.find(tool => tool.name === name)!;
+  for (const sdk of MINECRAFT_TOOL_DECLS.filter(tool => baseRequired.includes(tool.name))) {
+    const name = sdk.name;
     const mounted = exposed.find(tool => tool.name === name)!;
     assert.deepEqual(structure(mounted.parameters), structure(sdk.parameters), name);
   }
@@ -45,6 +45,12 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   const activeDirect26 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
   const direct26Chars = exposed.filter(t => activeDirect26.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
   assert.ok(direct26Chars < 46000, `Expected active 26 tools < 46000 chars, got ${direct26Chars}`);
+  const description = (name: string) => exposed.find(tool => tool.name === name)?.description ?? '';
+  assert.match(description('mc_escape'), /ONLY for getting genuinely unstuck/);
+  assert.match(description('mc_goal'), /directly establish its milestone result/);
+  assert.match(description('mc_voice'), /Not audience commentary, private chat or shout/);
+  assert.match(description('mc_svc'), /No body lease/);
+  assert.match(description('mc_tool_help'), /full:true returns that exact original schema node/);
 });
 
 test('a fresh World starts disabled with an empty custom connection and a compatible advanced profile field', () => {
