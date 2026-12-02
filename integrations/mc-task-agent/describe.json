@@ -276,6 +276,29 @@
                 "land": {
                   "type": "boolean"
                 },
+                "tower": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "base",
+                    "height"
+                  ],
+                  "properties": {
+                    "base": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 2,
+                      "maximum": 20
+                    }
+                  }
+                },
                 "block": {
                   "type": [
                     "string"
@@ -960,6 +983,29 @@
                 },
                 "land": {
                   "type": "boolean"
+                },
+                "tower": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "base",
+                    "height"
+                  ],
+                  "properties": {
+                    "base": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 2,
+                      "maximum": 20
+                    }
+                  }
                 },
                 "spiral": {
                   "type": "boolean"
@@ -2896,6 +2942,32 @@
       ]
     },
     {
+      "name": "mc_options",
+      "description": "Read options for the current goal and scene. Use intent:explore for frontiers and travel for vertical access. No action is dispatched.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "intent": {
+            "type": "string",
+            "enum": [
+              "index",
+              "food",
+              "equipment",
+              "travel",
+              "water",
+              "inventory",
+              "explore",
+              "method"
+            ]
+          }
+        }
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
       "name": "mc_command",
       "description": "Use the authenticated Minecraft player command line. suggest reads current server completions, window reads the open menu, run sends one configured player command. Read mc_knowledge source:server for this profile’s commands.…（完整说明与参数：mc_tool_help {\"name\":\"mc_command\"}）",
       "parameters": {
@@ -4044,32 +4116,6 @@
       },
       "tags": [
         "act"
-      ]
-    },
-    {
-      "name": "mc_options",
-      "description": "Discover a bounded shortlist by intended outcome: food, equipment, travel, water, inventory, explore or method. Empty arguments show an index and current clues.…（完整说明与参数：mc_tool_help {\"name\":\"mc_options\"}）",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "intent": {
-            "type": "string",
-            "enum": [
-              "index",
-              "food",
-              "equipment",
-              "travel",
-              "water",
-              "inventory",
-              "explore",
-              "method"
-            ]
-          }
-        }
-      },
-      "tags": [
-        "read"
       ]
     },
     {
@@ -5523,7 +5569,7 @@
       "key": "worlds.mc-task-agent.envPrompt",
       "title": "Minecraft World",
       "role": "envPrompt",
-      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).\r\n\r\nUse `mc_do` with a short, focused list of ordered skills, for example `{\"steps\":[{\"skill\":\"goto\",\"at\":[2,64,0]}]}`. If a skill call fails schema or parameter validation once, inspect the exact contract with `mc_help {\"query\":\"...\"}` or `mc_knowledge {\"source\":\"all\",\"query\":\"...\"}` right away instead of repeating parameter guesses. The admission receipt identifies the task; `mc-task-agent.evidence` gives its actual outcome. Use `mc_queue` for ongoing work, `mc_stop` when the plan changes, and `mc_bag` or `mc_view_map` for current facts. Read full tool parameters with `mc_tool_help {\"name\":\"mc_do\",\"full\":true}`, or use `mc_script {\"api\":\"authoring\"}` for an adaptive method and promote proven runs via `mc_script {\"library\":{\"op\":\"promote\",...}}`.\r\n\r\nNames, places, work, and outcomes belong to their recorded server and world. Address the actual sender of `mc-task-agent.chat`; server feedback arrives in `mc-task-agent.system`. Use `mc_chat` or the available voice tool to speak in game. Use `mc_memory` (`search`/`get`/`remember`/`revise`/`experience`) to recall and save server-scoped places, lessons, methods, and player notes. During quiet night waits or camp downtime, check chests/gear, distill or review lessons (`mc_memory`), or refine reusable routines instead of chaining empty idle turns.\r\n\r\n{{serverGuide}}\r\n\r\n{{desktopGuide}}\r\n"
+      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).\r\n\r\nUse `mc_do` with a short list of ordered skills, for example `{\"steps\":[{\"skill\":\"goto\",\"at\":[2,64,0]}]}`. The admission receipt identifies the task. `mc-task-agent.evidence` gives its actual outcome. Use `mc_queue` for ongoing work, `mc_stop` when the plan changes, and `mc_bag` or `mc_view_map` for current facts. If parameters are rejected, check the exact skill with `mc_help` or the full schema with `mc_tool_help`. Use `mc_script {\"api\":\"authoring\"}` for an adaptive method.\r\n\r\nNames, places, work, and outcomes belong to their recorded server and world. Address the actual sender of `mc-task-agent.chat`; server feedback arrives in `mc-task-agent.system`. Use `mc_chat` or the available voice tool to speak in game. Use `mc_memory` (`search`/`get`/`remember`/`revise`) to save and recall server-scoped places, lessons, methods, and player relationship notes.\r\n\r\nProtect player buildings and prefer walking, stairs, `install_ladder_shaft`, or `bamboo_scaffold_tower` to temporary block pillars. Clear your own temporary scaffolding after use. When the current scene shows a frontier and you have time to explore, read `mc_options {\"intent\":\"explore\"}` and `mc_view_map`, then choose a safe route and record discoveries with `mc_map` or `mc_memory`.\r\n\r\nReview repeated failures with `mc_memory {\"action\":\"experience\",\"operation\":\"distill\"}`. Use `mc_script` library `save` to keep a validated method and `promote` after its original action receipt confirms an observed effect.\r\n\r\n{{serverGuide}}\r\n\r\n{{desktopGuide}}\r\n"
     }
   ]
 }

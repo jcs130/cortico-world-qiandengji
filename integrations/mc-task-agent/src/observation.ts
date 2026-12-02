@@ -12,7 +12,7 @@ export const MEMORY = 'mc-task-agent.memory';
 const OBSERVATIONS = new Set([
   'minecraft.event', 'minecraft.world', 'minecraft.enter', 'minecraft.leave', 'minecraft.task', 'minecraft.method',
 ]);
-const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue']);
+const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'explorationPulse']);
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
 
 function bound(text: string, max: number): string {

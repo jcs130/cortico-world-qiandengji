@@ -180,6 +180,28 @@ test('mc_memory runs on the independent lane without blocking main body turns', 
   }
 });
 
+test('mc_options is mounted on non-qiandengji servers and runs on the independent lane without beginTurn', async t => {
+  const { world, host } = fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const beginTurn = t.mock.method(MinecraftAgentClient.prototype, 'beginTurn', () => ({ id: 'turn-never' }));
+  const call = t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'exploration options' }));
+  const signal = new AbortController().signal;
+  await world.start(host);
+  try {
+    const tool = world.tools().find(item => item.name === 'mc_options')!;
+    assert.ok(tool);
+    const query = { intent: 'explore' };
+    await tool.handler(query, { role: 'main', round: 1, log: host.log, callId: 'opt-1', signal });
+    assert.equal(beginTurn.mock.callCount(), 0);
+    assert.deepEqual(call.mock.calls.map(row => row.arguments), [
+      ['mc_options', query, { requestId: 'opt-1', signal, turnId: undefined }],
+    ]);
+  } finally {
+    await world.stop();
+  }
+});
+
 test('System 1 combat driver stays disabled by default and polls hostTactics in shadow/act modes when System 1 is configured', async t => {
   const { host } = fixture(t);
   const calls: Array<Record<string, unknown>> = [];

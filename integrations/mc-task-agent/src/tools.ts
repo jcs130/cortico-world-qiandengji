@@ -5,7 +5,7 @@ import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
-export const independentNames = new Set([...communicationNames, 'mc_memory', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
+export const independentNames = new Set([...communicationNames, 'mc_memory', 'mc_options', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
 export const worldChoice = MINECRAFT_CHOICE_DECL;
 
 // Preserve the direct game's names and SDK schemas. The remaining SDK tools
@@ -13,7 +13,7 @@ export const worldChoice = MINECRAFT_CHOICE_DECL;
 const directNames = [
   'mc_do', 'mc_scout', 'mc_policy', 'mc_goal', 'mc_map', 'mc_blueprint', 'mc_check',
   'mc_view_map', 'mc_bag', 'mc_queue', 'mc_blocked', 'mc_stop', 'mc_escape',
-  'mc_svc', 'mc_voice', 'mc_chat', 'mc_knowledge', 'mc_memory', 'mc_command', 'mc_observe',
+  'mc_svc', 'mc_voice', 'mc_chat', 'mc_knowledge', 'mc_memory', 'mc_options', 'mc_command', 'mc_observe',
   'mc_script', 'mc_help', 'mc_tool_help', 'mc_review_view', 'mc_analyze', 'mc_blueprint_submit',
 ] as const;
 
@@ -27,6 +27,7 @@ const detailedToolNames = new Set([
 const discoveryDescriptions: Record<string, string> = {
   mc_knowledge: 'Search Minecraft references by query. source:all returns relevant skills, guides, scoped notes and saved methods. Read a result by ID for details.',
   mc_memory: 'Search or update scoped game notes and inspect original experience receipts. Historical notes guide the next check; verify current facts in game.',
+  mc_options: 'Read options for the current goal and scene. Use intent:explore for frontiers and travel for vertical access. No action is dispatched.',
   mc_help: 'Find Minecraft action skill manuals by skill, skills, or natural-language query. Empty arguments list the skill directory.',
 };
 
@@ -56,7 +57,7 @@ export const worldTools = [
 // advertised by the extension, and selected at runtime only for this body.
 const qiandengjiNames = new Set([
   'mymc_cast', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_maids', 'mymc_messages',
-  'mymc_options', 'mymc_photo', 'mymc_query', 'mymc_query_receipt', 'mymc_railway', 'mymc_skills', 'mymc_task_action',
+  'mymc_photo', 'mymc_query', 'mymc_query_receipt', 'mymc_railway', 'mymc_skills', 'mymc_task_action',
   'mymc_visual', 'mymc_window',
 ]);
 const nativeDeclarations = [...MYMC_TOOL_DECLS];
