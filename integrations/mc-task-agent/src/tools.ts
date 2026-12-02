@@ -27,7 +27,7 @@ const detailedToolNames = new Set([
 const discoveryDescriptions: Record<string, string> = {
   mc_knowledge: 'Search Minecraft references by query. source:all returns relevant skills, guides, scoped notes and saved methods. Read a result by ID for details.',
   mc_memory: 'Search or update scoped game notes and inspect original experience receipts. Historical notes guide the next check; verify current facts in game.',
-  mc_options: 'Discover a bounded shortlist of survival, vertical-access, exploration, or saved-method options by intent (food, equipment, travel, water, inventory, explore, method).',
+  mc_options: 'Read options for the current goal and scene. Use intent:explore for frontiers and travel for vertical access. No action is dispatched.',
   mc_help: 'Find Minecraft action skill manuals by skill, skills, or natural-language query. Empty arguments list the skill directory.',
 };
 

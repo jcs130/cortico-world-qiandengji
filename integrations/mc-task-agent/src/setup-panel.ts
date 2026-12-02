@@ -23,6 +23,7 @@ export interface SetupOptions {
   system1Model: string;
   system1ApiKeyEnv: string;
   system1TimeoutMs: number;
+  system1CombatMode: 'off' | 'shadow' | 'act';
   retrievalEmbeddingsEndpoint: string;
   retrievalEmbeddingsModel: string;
   retrievalEmbeddingsApiKeyEnv: string;
@@ -50,6 +51,7 @@ export const setupDefaults: Readonly<SetupOptions> = {
   system1Model: '',
   system1ApiKeyEnv: '',
   system1TimeoutMs: 1200,
+  system1CombatMode: 'off',
   retrievalEmbeddingsEndpoint: '',
   retrievalEmbeddingsModel: '',
   retrievalEmbeddingsApiKeyEnv: '',
@@ -67,6 +69,7 @@ const authOption = WORLD + '.auth';
 const memoryModeOption = WORLD + '.memoryMode';
 const memoryProviderOption = WORLD + '.memoryProvider';
 const memoryPreferenceOption = WORLD + '.memoryReadPreference';
+const system1CombatModeOption = WORLD + '.system1CombatMode';
 
 const serverLabels = {
   qiandengji: { zh: '千灯纪（RPG 模组服）', en: 'Qiandengji (Modded RPG)' },
@@ -105,6 +108,11 @@ export function setupConfigOptions(kind: string, language?: string): Array<{ val
     { value: 'balanced', label: zh ? '本地与远程均衡' : 'Balanced (local + remote)' },
     { value: 'local-first', label: zh ? '优先本地命中' : 'Local first' },
     { value: 'remote-first', label: zh ? '优先远程命中' : 'Remote first' },
+  ];
+  if (kind === system1CombatModeOption) return [
+    { value: 'off', label: zh ? '关闭（仅保留 mc_choose 手动调用）' : 'Off (manual mc_choose only)' },
+    { value: 'shadow', label: zh ? '影子模式（记录系统一战局建议，不接管身体）' : 'Shadow (log System 1 choices without acting)' },
+    { value: 'act', label: zh ? '实战模式（允许系统一快决策自动微调战术）' : 'Act (allow fast System 1 tactical control)' },
   ];
   return [];
 }
@@ -244,6 +252,12 @@ export function setupConfigGroup(language?: string): ConfigGroup {
         [`${prefix}.system1TimeoutMs`]: {
           type: 'integer', title: zh ? '系统一请求上限（毫秒）' : 'System 1 request deadline (ms)',
           minimum: 100, maximum: 2000, 'x-hot': false,
+        },
+        [`${prefix}.system1CombatMode`]: {
+          type: 'string', title: zh ? '系统一自动战斗战术模式' : 'System 1 combat autopilot', 'x-hot': false,
+          enum: ['off', 'shadow', 'act'], 'x-options': system1CombatModeOption,
+          description: zh ? '需先配置系统一端点才生效；shadow 仅在后台记录战局判断，act 允许快模型低延迟微调近战/拉扯选择。'
+            : 'Requires a System 1 endpoint. Shadow logs tactical picks only; act lets the fast model dispatch low-latency tactical adjustments.',
         },
         [`${prefix}.retrievalEmbeddingsEndpoint`]: {
           type: 'string', title: zh ? '资料检索 Embeddings 地址（可选）' : 'Reference embeddings endpoint (optional)', 'x-hot': false,
