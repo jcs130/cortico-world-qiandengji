@@ -1,11 +1,12 @@
 import { MINECRAFT_TOOL_DECLS, minecraftLifeTool } from 'agent-mc-world/extension';
-import { compactToolSchema } from 'agent-mc-world/client';
+import { compactToolSchema, MINECRAFT_CHOICE_DECL } from 'agent-mc-world/client';
 import { MYMC_TOOL_DECLS } from '#qiandengji';
 import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
 export const independentNames = new Set([...communicationNames, 'mc_memory', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
+export const worldChoice = MINECRAFT_CHOICE_DECL;
 
 // Preserve the direct game's names and SDK schemas. The remaining SDK tools
 // are available to SDK and MCP consumers without filling this World prefix.
@@ -23,6 +24,12 @@ const detailedToolNames = new Set([
   'mc_goal', 'mc_svc', 'mc_voice', 'mc_tool_help',
 ]);
 
+const discoveryDescriptions: Record<string, string> = {
+  mc_knowledge: 'Search Minecraft references by query. source:all returns relevant skills, guides, scoped notes and saved methods. Read a result by ID for details.',
+  mc_memory: 'Search or update scoped game notes and inspect original experience receipts. Historical notes guide the next check; verify current facts in game.',
+  mc_help: 'Find Minecraft action skill manuals by skill, skills, or natural-language query. Empty arguments list the skill directory.',
+};
+
 export const worldTools = [
   ...directNames.map(name => {
     const tool = MINECRAFT_TOOL_DECLS.find(declaration => declaration.name === name);
@@ -31,7 +38,7 @@ export const worldTools = [
   }),
   minecraftLifeTool(),
 ].map(({ name, description, parameters, tags, barrierAfter, interruptible, endsTurn }) => {
-  const documented = description.replaceAll('minecraft.task event', 'mc-task-agent.evidence event')
+  const documented = (discoveryDescriptions[name] ?? description).replaceAll('minecraft.task event', 'mc-task-agent.evidence event')
     .replaceAll('minecraft.analysis', 'mc-task-agent.analysis');
   // Move repeated annotations behind shared SDK help. Inline structural
   // constraints and top-level parameter instructions remain in the prefix.

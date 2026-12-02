@@ -18,6 +18,14 @@ export interface SetupOptions {
   memoryScopeId: string;
   memoryApiKeyEnv: string;
   memoryReadPreference: 'balanced' | 'local-first' | 'remote-first';
+  system1Protocol: 'native' | 'openai-chat' | 'openai-responses';
+  system1Endpoint: string;
+  system1Model: string;
+  system1ApiKeyEnv: string;
+  system1TimeoutMs: number;
+  retrievalEmbeddingsEndpoint: string;
+  retrievalEmbeddingsModel: string;
+  retrievalEmbeddingsApiKeyEnv: string;
 }
 
 export const setupDefaults: Readonly<SetupOptions> = {
@@ -37,6 +45,14 @@ export const setupDefaults: Readonly<SetupOptions> = {
   memoryScopeId: '',
   memoryApiKeyEnv: '',
   memoryReadPreference: 'balanced',
+  system1Protocol: 'native',
+  system1Endpoint: '',
+  system1Model: '',
+  system1ApiKeyEnv: '',
+  system1TimeoutMs: 1200,
+  retrievalEmbeddingsEndpoint: '',
+  retrievalEmbeddingsModel: '',
+  retrievalEmbeddingsApiKeyEnv: '',
 };
 
 type World = ReturnType<WorldDefinition<SetupOptions & { enabled: boolean }>['create']>;
@@ -209,6 +225,36 @@ export function setupConfigGroup(language?: string): ConfigGroup {
           description: zh
             ? '仅在连接远程记忆服务时生效，控制本地与远程结果的融合权重。'
             : 'Controls local vs remote fusion weight when a remote memory backend is enabled.',
+        },
+        [`${prefix}.system1Protocol`]: {
+          type: 'string', title: zh ? '系统一接口协议' : 'System 1 protocol', 'x-hot': false,
+          enum: ['native', 'openai-chat', 'openai-responses'],
+        },
+        [`${prefix}.system1Endpoint`]: {
+          type: 'string', title: zh ? '系统一接口地址（可选）' : 'System 1 endpoint (optional)', 'x-hot': false,
+          description: zh ? '填完整请求地址。留空时无需快模型，保留原有决策和反射。'
+            : 'Use the complete request URL. Leave blank to keep existing decisions and reflexes without a fast model.',
+        },
+        [`${prefix}.system1Model`]: {
+          type: 'string', title: zh ? '系统一模型' : 'System 1 model', 'x-hot': false,
+        },
+        [`${prefix}.system1ApiKeyEnv`]: {
+          type: 'string', title: zh ? '系统一密钥环境变量名' : 'System 1 API key env var', 'x-hot': false,
+        },
+        [`${prefix}.system1TimeoutMs`]: {
+          type: 'integer', title: zh ? '系统一请求上限（毫秒）' : 'System 1 request deadline (ms)',
+          minimum: 100, maximum: 2000, 'x-hot': false,
+        },
+        [`${prefix}.retrievalEmbeddingsEndpoint`]: {
+          type: 'string', title: zh ? '资料检索 Embeddings 地址（可选）' : 'Reference embeddings endpoint (optional)', 'x-hot': false,
+          description: zh ? '留空使用内置本地检索。连接公开预设时可填写完整 /embeddings 地址，高级模式在客户端档案中配置。'
+            : 'Blank uses on-device retrieval. Enter a complete /embeddings URL for public setup, or configure the advanced client profile.',
+        },
+        [`${prefix}.retrievalEmbeddingsModel`]: {
+          type: 'string', title: zh ? '资料检索 Embeddings 模型' : 'Reference embeddings model', 'x-hot': false,
+        },
+        [`${prefix}.retrievalEmbeddingsApiKeyEnv`]: {
+          type: 'string', title: zh ? '资料检索密钥环境变量名' : 'Reference embeddings API key env var', 'x-hot': false,
         },
       },
     },

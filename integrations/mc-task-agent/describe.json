@@ -2620,7 +2620,7 @@
     },
     {
       "name": "mc_knowledge",
-      "description": "Read versioned vanilla Minecraft knowledge on demand: food/cooking/health, bed/sleep, night shelter, equipment, base, storage, farming, map-based exploration, items, mining blocks and crafting.…（完整说明与参数：mc_tool_help {\"name\":\"mc_knowledge\"}）",
+      "description": "Search Minecraft references by query. source:all returns relevant skills, guides, scoped notes and saved methods. Read a result by ID for details.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2641,9 +2641,10 @@
               "vanilla",
               "minedojo",
               "server",
-              "recipe_book"
+              "recipe_book",
+              "all"
             ],
-            "description": "recipe_book: only the connected server’s declared/unlocked recipe data. server: active profile guide.…"
+            "description": "all: unified hybrid recall across vanilla, server guide, skills, memory lessons and methods.…"
           },
           "query": {
             "type": "string",
@@ -2687,7 +2688,7 @@
     },
     {
       "name": "mc_memory",
-      "description": "Persistent game-only notebook, isolated by server/account/agent. Search summaries, then get details. Historical observations and attributed notes never establish current facts, permissions or goal success.…（完整说明与参数：mc_tool_help {\"name\":\"mc_memory\"}）",
+      "description": "Search or update scoped game notes and inspect original experience receipts. Historical notes guide the next check; verify current facts in game.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2763,6 +2764,7 @@
               "get",
               "stats",
               "reflect",
+              "distill",
               "policy_help",
               "policy_status",
               "rank",
@@ -3126,7 +3128,9 @@
                   "save",
                   "evidence",
                   "review",
-                  "adopt"
+                  "adopt",
+                  "promote",
+                  "candidates"
                 ]
               },
               "id": {
@@ -3444,7 +3448,7 @@
     },
     {
       "name": "mc_help",
-      "description": "Read Minecraft action skill documentation. Empty arguments return the complete compact directory with parameter signatures. Choose skill, or a short list of skills, to read their full examples and execution conditions.…（完整说明与参数：mc_tool_help {\"name\":\"mc_help\"}）",
+      "description": "Find Minecraft action skill manuals by skill, skills, or natural-language query. Empty arguments list the skill directory.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3461,6 +3465,18 @@
               "type": "string"
             },
             "description": "Several action skill names; omit skill when using this."
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Natural-language intent query (zh/en) to recall full docs of the top matching skills."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "description": "Max skills returned for query (default 3)."
           }
         },
         "required": []
@@ -3471,7 +3487,7 @@
     },
     {
       "name": "mc_tool_help",
-      "description": "Read the actual Minecraft tool catalogue or one tool description/schema. Omit name for a short index. name returns the root constraints and child JSON pointers; path expands a documented subtree. full:true returns that exact original schema node. No tool is executed and no model is called. For supported bot.* or mineflayer_* calls, name returns native argument order and the canonical tool. mc_help reads action/skill manuals; this tool reads tool parameter contracts.",
+      "description": "Read the actual Minecraft tool catalogue, search by intent query, or inspect one tool description/schema. Omit name/query for a short index. name returns the root constraints and child JSON pointers; path expands a documented subtree. full:true returns that exact original schema node. No tool is executed and no model is called. For supported bot.* or mineflayer_* calls, name returns native argument order and the canonical tool. mc_help reads action/skill manuals; this tool reads tool parameter contracts.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3487,6 +3503,18 @@
           "full": {
             "type": "boolean",
             "description": "Return the complete selected schema node instead of its progressive summary."
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Natural-language intent query (zh/en) to find matching Minecraft tools."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "description": "Max tools returned for query (default 5)."
           }
         }
       },
@@ -3847,6 +3875,70 @@
               "home",
               "visit"
             ]
+          }
+        }
+      },
+      "tags": [
+        "read"
+      ]
+    },
+    {
+      "name": "mc_choose",
+      "description": "按需用宿主快模型在路线、生存、技能、方法或长期目标候选中选择。传2–12个简短候选及实测依据、ready；未知条件填false。返回建议与置信度，不行动、不改目标；执行前再验条件。无宿主服务则交还主Agent。",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "category",
+          "goal",
+          "candidates"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "route",
+              "survival",
+              "skill",
+              "method",
+              "goal"
+            ]
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "label",
+                "evidence",
+                "ready"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                "label": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "evidence": {
+                  "type": "string",
+                  "maxLength": 400
+                },
+                "ready": {
+                  "type": "boolean"
+                }
+              }
+            }
           }
         }
       },

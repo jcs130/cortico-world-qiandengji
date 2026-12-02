@@ -47,8 +47,9 @@ export function minecraftObservation(event: EventEnvelope): Observation | null {
       meta: { analysis: { jobId: receipt.jobId, kind: receipt.kind, status: receipt.status } } };
   }
   if (event.type === 'minecraft.memory') {
-    const mem = event.meta?.gamePlayerMemory as { entries?: unknown[] } | undefined;
-    if (Array.isArray(mem?.entries) && mem.entries.length > 0) {
+    const mem = event.meta?.gamePlayerMemory as Record<string, unknown> | undefined;
+    if (mem?.protocol === 'agent-mc/player-memory/v1' && mem.localOnly === true && mem.historical === true
+      && mem.currentWorldVerified === false && Array.isArray(mem.entries) && mem.entries.length > 0) {
       return { type: MEMORY, text: bound(event.text, 1000), trigger: 'piggyback',
         meta: { gamePlayerMemory: mem } };
     }

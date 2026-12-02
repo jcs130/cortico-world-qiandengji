@@ -19,6 +19,9 @@ export interface PublicConnectionInput {
   memoryScopeId?: string;
   memoryApiKeyEnv?: string;
   memoryReadPreference?: string;
+  retrievalEmbeddingsEndpoint?: string;
+  retrievalEmbeddingsModel?: string;
+  retrievalEmbeddingsApiKeyEnv?: string;
 }
 
 export interface PublicConnection {
@@ -54,6 +57,12 @@ export function resolvePublicConnection(input: PublicConnectionInput): PublicCon
   const memoryScopeId = setting(input.memoryScopeId, 'PowerContext Scope ID');
   const memoryApiKeyEnv = setting(input.memoryApiKeyEnv, '记忆服务密钥环境变量名');
   const memoryReadPreference = setting(input.memoryReadPreference, '本地与远程检索侧重') || 'balanced';
+  const retrievalEndpoint = setting(input.retrievalEmbeddingsEndpoint, '资料检索 Embeddings 地址');
+  const retrievalModel = setting(input.retrievalEmbeddingsModel, '资料检索 Embeddings 模型');
+  const retrievalKeyEnv = setting(input.retrievalEmbeddingsApiKeyEnv, '资料检索密钥环境变量名');
+  if (retrievalEndpoint && !retrievalModel) throw new Error('启用资料检索 Embeddings 时，请填写模型名。');
+  if (retrievalEndpoint && retrievalKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(retrievalKeyEnv))
+    throw new Error('请填写资料检索密钥的环境变量名。');
   if (!address) throw new Error('请填写 Java 服务器地址。');
   if (!username) throw new Error('请填写自己的游戏账号。');
   if (auth !== 'offline' && auth !== 'microsoft') throw new Error('请选择离线或微软账号认证。');
@@ -84,6 +93,10 @@ export function resolvePublicConnection(input: PublicConnectionInput): PublicCon
   const cfg: MinecraftClientConfig = {
     ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host, port, username, auth, version, viewerPort, loginConfigFile,
     ...(viewerAssetsDir ? { viewerAssetsDir } : {}),
+    ...(retrievalEndpoint ? { retrievalEmbeddings: {
+      endpoint: retrievalEndpoint, model: retrievalModel,
+      ...(retrievalKeyEnv ? { apiKeyEnv: retrievalKeyEnv } : {}),
+    } } : {}),
     memory: {
       ...MINECRAFT_CLIENT_DEFAULTS.memory,
       mode: memoryMode,

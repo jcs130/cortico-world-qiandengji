@@ -64,6 +64,19 @@ test('a fresh World starts disabled with an empty custom connection and a compat
   assert.equal(options.presentationActivity, false);
   assert.equal(options.desktopInteraction, false);
   assert.equal(options.viewerPort, 0);
+  assert.equal(options.system1Endpoint, '');
+  assert.equal(options.retrievalEmbeddingsEndpoint, '');
+});
+
+test('exposes mixed retrieval, structured memory, and exact method promotion in the compact catalog', () => {
+  const tools = definition.describe?.tools ?? [];
+  const params = (name: string) => JSON.stringify(tools.find(tool => tool.name === name)?.parameters);
+  assert.match(params('mc_knowledge'), /"all"/u);
+  for (const name of ['mc_help', 'mc_tool_help']) assert.match(params(name), /"query"/u);
+  assert.match(params('mc_memory'), /"distill"/u);
+  assert.match(params('mc_script'), /"promote"/u);
+  assert.match(params('mc_script'), /"candidates"/u);
+  assert.equal(tools.filter(tool => tool.name === 'mc_choose').length, 1);
 });
 
 test('the compact construction catalog exposes both blueprint inputs and the exact review choices', () => {

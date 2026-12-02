@@ -1,7 +1,54 @@
 import type { WorldDefinition } from 'cortico/world.ts';
 import { createMinecraftChatModel, createMinecraftSceneModel, type MinecraftClientOptions } from 'agent-mc-world/client';
+import { createDecisionPort, type UnifiedDecisionSettings } from 'agent-mc-world/decisions';
+import type { SetupOptions } from './setup-panel.ts';
 
 type WorldHost = Parameters<ReturnType<WorldDefinition['create']>['start']>[0];
+
+export function system1Settings(cfg: SetupOptions): UnifiedDecisionSettings | undefined {
+  const endpoint = cfg.system1Endpoint.trim();
+  if (!endpoint) return undefined;
+  const url = new URL(endpoint);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.search)
+    throw new Error('System 1 requires an explicit HTTP(S) endpoint without embedded credentials, query or fragment.');
+  const protocol = cfg.system1Protocol;
+  if (protocol !== 'native' && protocol !== 'openai-chat' && protocol !== 'openai-responses')
+    throw new Error('Unknown System 1 protocol.');
+  const suffix = protocol === 'openai-chat' ? '/chat/completions' : '/responses';
+  const model = cfg.system1Model.trim();
+  if (protocol !== 'native' && (!model || !url.pathname.replace(/\/$/u, '').endsWith(suffix)))
+    throw new Error(`Supply a model and the complete System 1 ${suffix} endpoint.`);
+  const apiKeyEnv = cfg.system1ApiKeyEnv.trim();
+  if (apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(apiKeyEnv)) throw new Error('Invalid System 1 credential reference.');
+  const timeoutMs = cfg.system1TimeoutMs;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 2000) throw new Error('System 1 timeout must be 100–2000 milliseconds.');
+  return { endpoint: url.href, protocol, model: model || undefined, apiKeyEnv: apiKeyEnv || undefined, timeoutMs };
+}
+
+export function minecraftSystem1(cfg: SetupOptions, host: WorldHost, secret: (name: string) => string): MinecraftClientOptions['decisions'] {
+  const settings = system1Settings(cfg);
+  if (!settings) return undefined;
+  return createDecisionPort(() => settings, {
+    secret,
+    observe: outcome => {
+      if (outcome.state !== 'completed') return;
+      const usage = outcome.usage;
+      const model = outcome.model ?? settings.model ?? 'system1';
+      if (usage && usage.input_tokens !== null && usage.output_tokens !== null && usage.cached_input_tokens !== null) {
+        host.reportUsage({
+          promptTokens: usage.input_tokens,
+          completionTokens: usage.output_tokens,
+          cacheHitTokens: usage.cached_input_tokens,
+          cacheMissTokens: Math.max(0, usage.input_tokens - usage.cached_input_tokens),
+        }, { model, label: 'Minecraft System 1' });
+      } else {
+        host.log.emit('info', 'System 1 usage has unknown counters', {
+          event: 'mc-task-agent.system1.usage', data: { requestId: outcome.id, model, ...usage },
+        });
+      }
+    },
+  });
+}
 
 /** Preserve deployment-selected specialist routes without bringing provider settings into the World prefix. */
 export function minecraftHostServices(host: WorldHost, secret: (name: string) => string):

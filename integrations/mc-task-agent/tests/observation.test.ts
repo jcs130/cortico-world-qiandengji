@@ -25,7 +25,8 @@ test('archived, private transport and high-frequency progress stay out of the ob
   assert.equal(minecraftObservation(event('minecraft.memory', {
     meta: { gamePlayerMemory: { playerName: 'Alex', entries: [] } },
   })), null);
-  const matched = { playerName: 'Alex', entries: [{ id: 'note-1', revision: 1, summary: 'Helped build base' }] };
+  const matched = { protocol: 'agent-mc/player-memory/v1', localOnly: true, historical: true, currentWorldVerified: false,
+    playerName: 'Alex', entries: [{ id: 'note-1', revision: 1, summary: 'Helped build base' }] };
   assert.deepEqual(minecraftObservation(event('minecraft.memory', {
     text: '[游戏玩家历史] 账号 Alex ...',
     meta: { gamePlayerMemory: matched },
@@ -35,6 +36,9 @@ test('archived, private transport and high-frequency progress stay out of the ob
     trigger: 'piggyback',
     meta: { gamePlayerMemory: matched },
   });
+  assert.equal(minecraftObservation(event('minecraft.memory', {
+    meta: { gamePlayerMemory: { ...matched, localOnly: false } },
+  })), null);
 });
 
 test('server command feedback stays available as a system event without waking a conversation', () => {

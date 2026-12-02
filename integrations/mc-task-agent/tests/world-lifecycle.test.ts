@@ -9,13 +9,13 @@ import definition from '../src/index.ts';
 
 type World = ReturnType<typeof definition.create>;
 
-function fixture(t: TestContext, presentationActivity = false) {
+function fixture(t: TestContext, presentationActivity = false, settings: Partial<ReturnType<typeof definition.defaults>> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'mc-task-world-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   writeFileSync(join(dataDir, 'client.json'), JSON.stringify({ dataDir: './body', world: {
     host: 'sandbox.invalid', username: 'TestPlayer', version: '1.21.1', viewerSpeechSourceId: 'fixture-viewer',
   } }));
-  const cfg = { ...definition.defaults(), enabled: true, clientConfig: 'client.json', scopeLabel: 'Sandbox', presentationActivity };
+  const cfg = { ...definition.defaults(), enabled: true, clientConfig: 'client.json', scopeLabel: 'Sandbox', presentationActivity, ...settings };
   const context: WorldContext<typeof cfg> = { cfg, id: definition.id, botName: 'Test Persona', timezone: 'UTC', botDir: dataDir,
     dataDir, packageDir: dataDir, repoRoot: dataDir, secret: () => '', storeSecret() {}, persist() {}, restart: async () => {} };
   const world = definition.create(context);
@@ -45,6 +45,7 @@ test('the adapter uses one SDK body and speech bypasses a pending main tool', as
   assert.deepEqual(await tool('mc_bag').handler({}, role), { text: 'Minecraft World is not connected.', failed: true });
   await world.start(host);
   await world.start(host);
+  assert.ok(!world.tools().some(tool => tool.name === 'mc_choose'));
   const signal = new AbortController().signal;
   const action = tool('mc_do').handler({ steps: [{ skill: 'goto', at: [2, 64, 0] }] },
     { ...role, callId: 'action-1', signal });
@@ -64,6 +65,32 @@ test('the adapter uses one SDK body and speech bypasses a pending main tool', as
   assert.equal(disconnect.mock.callCount(), 1);
   assert.deepEqual(endTurn.mock.calls[0]?.arguments, ['turn-a']);
   assert.equal(connect.mock.calls[0]?.this, disconnect.mock.calls[0]?.this);
+});
+
+test('an explicitly configured Responses port mounts the shared System 1 read tool in the planner turn', async t => {
+  const { world, host } = fixture(t, false, {
+    system1Protocol: 'openai-responses', system1Endpoint: 'http://127.0.0.1:7777/v1/responses', system1Model: 'fixture',
+  });
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const beginTurn = t.mock.method(MinecraftAgentClient.prototype, 'beginTurn', () => ({ id: 'turn-advice' }));
+  t.mock.method(MinecraftAgentClient.prototype, 'endTurn', async () => ({}));
+  const call = t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'fixture advice' }));
+  await world.start(host);
+  try {
+    const choice = world.tools().find(item => item.name === 'mc_choose')!;
+    const sdk = connect.mock.calls[0].this as MinecraftAgentClient;
+    assert.deepEqual(choice.parameters, sdk.tools().find(item => item.name === 'mc_choose')?.parameters);
+    const args = { category: 'route', goal: 'Choose a route', candidates: [
+      { id: 'east', label: 'East', evidence: 'Bridge is visible', ready: true },
+      { id: 'west', label: 'West', evidence: 'Approach flooded', ready: false },
+    ] };
+    await choice.handler(args, { role: 'main', round: 1, log: host.log, callId: 'advice-1' });
+    assert.equal(beginTurn.mock.callCount(), 1);
+    assert.deepEqual(call.mock.calls[0].arguments, ['mc_choose', args, { requestId: 'advice-1', signal: undefined, turnId: 'turn-advice' }]);
+  } finally {
+    await world.stop();
+  }
 });
 
 test('a failed SDK startup disconnects the same body before trying again', async t => {

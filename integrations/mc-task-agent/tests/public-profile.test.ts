@@ -33,6 +33,17 @@ test('connects the Qiandengji selection to its published endpoint and preserves 
   assert.equal(resolvePublicConnection({ serverPreset: 'qiandengji', username: 'ag_MyRole', version: '1.20.6' }).cfg.version, '1.20.6');
   assert.equal(cfg.memory?.mode, 'local-vector');
   assert.equal(cfg.memory?.endpoint, '');
+  assert.equal(cfg.retrievalEmbeddings, undefined);
+});
+
+test('passes explicit reference embeddings separately from the personal notebook configuration', () => {
+  const { cfg } = resolvePublicConnection({ serverPreset: 'tig', username: 'Player',
+    retrievalEmbeddingsEndpoint: 'http://127.0.0.1:1111/v1/embeddings',
+    retrievalEmbeddingsModel: 'fixture', retrievalEmbeddingsApiKeyEnv: 'EMBEDDINGS_KEY' });
+  assert.deepEqual(cfg.retrievalEmbeddings, { endpoint: 'http://127.0.0.1:1111/v1/embeddings', model: 'fixture', apiKeyEnv: 'EMBEDDINGS_KEY' });
+  assert.equal(cfg.memory?.mode, 'local-vector');
+  assert.throws(() => resolvePublicConnection({ serverPreset: 'tig', username: 'Player',
+    retrievalEmbeddingsEndpoint: 'https://example.invalid/v1/embeddings' }), /模型名/u);
 });
 
 test('keeps TIG and arbitrary servers on the vanilla client path without carrying Qiandengji authority or data', () => {
