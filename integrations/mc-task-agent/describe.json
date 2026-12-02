@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "mc_do",
-      "description": "Queue Minecraft actions, get a task ID on acceptance and check the terminal mc-task-agent.evidence event for completion or obstruction. Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. Default submission waits for combat and replaces pending tasks. Use queue:\"now\" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. Use queue:\"append\" to add work, or queue:\"afterCheckpoint\" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. A single plain chat or vanilla /msg, /tell, /w to a named player with default queue and no needs/expect sends immediately while movement continues. Send independent replies separately from a long goto. Other commands and chat inside multi-step groups retain queue order.",
+      "description": "Queue Minecraft actions, get a task ID on acceptance and check the terminal mc-task-agent.evidence event for completion or obstruction. Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. Default submission waits for combat and replaces pending tasks. Use queue:\"now\" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority.…（完整说明与参数：mc_tool_help {\"name\":\"mc_do\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -470,7 +470,10 @@
                   ]
                 },
                 "cursor": {
-                  "type": "string",
+                  "type": [
+                    "string",
+                    "boolean"
+                  ],
                   "maxLength": 1024,
                   "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{43}$"
                 },
@@ -781,7 +784,7 @@
                 "skill"
               ]
             },
-            "description": "steps 必须是实际 JSON 数组 [{\"skill\":...},...]，不要 stringify 成字符串。一步一个对象,skill 写技能名。* = 该字段适用的形态必填;? = 可选或条件参数。\n复杂形态、执行条件和完整示例用 mc_help {\"skill\":\"技能名\"} 查询。\ncross_fire(at?,mode?,maxDamage?,reserveHealth?,dryRun?)\nfollow_route(waypoints*,avoid?,avoidBlocks?,radius?,timeoutMs?,dimension?,dryRun?)\ncontrol(keys?,durationMs?,mode?,orientation?,yawDeg?,pitchDeg?)\nlook(at*)\ngoto(at*,dimension?,exact?,walkOnly?,dryRun?)\ntransit(at*)\nswim(at*,dimension?,reserveOxygen?,maxDurationMs?,dryRun?)\ngoto_player(name*)\nfollow(name*)\nfind(target*,direction?,distance?,until?)\nflee(distance?)\nsurface()\nflight(at*,land?,dryRun?)\nland()\ncleanup(dryRun?)\ncollect(block*,count?,buried?,mature?,tool?) — 世界方块用 collect，block 填方块注册名；count 统计采集的方块。地面掉落物用 pickup。\nharvest(block*,at*,replant?,tool?) — 指定一格用 harvest，必填 block（精确方块 ID）和 at（该格坐标）。就近采木用 collect 的 block:\"log\" 和 count。\nfish(at?)\ntunnel(at*,spiral?,dryRun?,tool?,until?)\nbuild(blueprint?,stopAfter?,rebindFrom?,confirm?,skipConflicts?,shape?,on?,anchors?,material*,temporary?,at?,fill?,dryRun?) — 材料放置：material+anchors（坐标数组）或 material+on（参照格/面）；单格可用 material+at，不能再给 anchors/on/shape。蓝图施工：blueprint+at，at 是蓝图原点。\nexcavate(shape*,anchors*,fill?,dryRun?,tool?,storage?)\nprobe(shape*,anchors*,fill?,slice?,where?) — 定位目标用 shape+anchors+where；空间切片用 shape:\"box\"+anchors+slice（x/y/z），不带 where，fill 省略或 solid。不要把两种观察混在同一步。\nobserve(mode*,sites?,bounds?,cursor?,format?,rays?)\nuse(item?,at?,target?,entityId?,index?,times?,sleep?,open?,text?,back?,face?)\nride(target?,entityId?,to?,off?,recover?)\nlead(target?,to?,tolerance?,tie?,keep?,off?)\ncraft(item?,grid?,count?)\nsmelt(input*,count?,fuel*,at?)\nbrew(input*,bottle*,count?,fuel*,at?)\nenchant(at*,item*,pick?,index?)\nbook(pages*,windowSlot?,title?) — 游戏里的书与笔；pages 为完整书页，填 title 才署名。\nanvil(op*,item*,with?,name?,pick?,withPick?,at?)\ngrindstone(item*,with?,pick?,withPick?,at?)\neat(item*)\nattack(target*,entityId?,times?,weapon?,mode?)\nequip(item?,pick?,hand?)\npickup(item?) — 地面掉落物用 pickup；item 可填物品注册名，省略则就近拾取。按入包增量验收。\ntoss(item*,count?,at?,pick?,target?)\nstow(item*,count?,pick?,at?,into?)\ncompact()\norganize(target?,includeHotbar?,sort?,dryRun?,rules?,at?,into?)\ntake(item?,count?,at?,from?,all?,pick?)\nserver_travel(command*,at*,within?,dimension?) — 用已知传送落点作 at，地标、按钮或入口设施可在旁边；已在范围内时命令未发送。查询、加入、启动等非传送命令用 chat.text。\nchat(text*)\ngesture(name*,motion*)\nmenu_click(slot?,name?,button?)\nmenu_close()\nswap_hands()\n坐标写成 [x,y,z];at 是一个坐标,anchors 是一串坐标。\n每个分量是绝对数字,或 \"~\"/\"~-3\" 相对写法——原点是**这一步开始执行那一刻**我脚下那一格,\n所以 goto 之后接 \"~\" 指的是那个 goto 的落点。没有前后左右的写法。\n回执一律报解析后的绝对坐标。\n方块/物品/实体一律用英文 id(oak_log、cobblestone、skeleton);target 也收玩家名。\n支持方块类别的字段可写 log、planks、ore、wool 来匹配同类；要求精确 ID 的字段按各技能说明填写。\nuntil 名单认带井号的 #ores/#logs/#leaves/#chests/#liquids/#beds。\n**写一个真实物品 id 就只认它自己**:obsidian 不会拿哭泣的黑曜石顶,torch 不是灵魂火把,\nchest 不是末影箱,dirt 不是土径 —— 要\"随便哪种木板\"就写裸类别名 planks。\ncount 一律 1-64;distance:flee 1-128,find 1-1024(不给 direction 时站着扫,最远 48)。\n\"needs\" 声明这一步依赖哪些更早的步(序号 1 起);\"needs\":[] = 独立步。缺省见字段说明。\n容器窗口在每单结束时关闭；from/into:\"open\" 的搬运和开窗步骤须在同一次 mc_do.steps 中，不能跨单沿用窗口。\n每一步都会核验:判据由执行器按 (skill, 参数) 推,达成与落空都写进回执\n(「该步按『背包内原木 ≥5』核验:达成(实测 7)」)。"
+            "description": "steps 必须是实际 JSON 数组 [{\"skill\":...},...]，不要 stringify 成字符串。一步一个对象,skill 写技能名。* = 该字段适用的形态必填;? = 可选或条件参数。\n复杂形态、执行条件和完整示例用 mc_help {\"skill\":\"技能名\"} 查询。\ncross_fire(at?,mode?,maxDamage?,reserveHealth?,dryRun?)\nfollow_route(waypoints*,avoid?,avoidBlocks?,radius?,timeoutMs?,dimension?,dryRun?)…"
           },
           "queue": {
             "type": "string",
@@ -804,7 +807,7 @@
     },
     {
       "name": "mc_scout",
-      "description": "Queue read-only observations in steps:[{skill,...}]. Use mc_observe for immediate data without queue admission. Queued observe preserves full step observation data. voxels: bounds=[xmin,ymin,zmin,xmax,ymax,zmax], inclusive integer block offsets ±16 from floor(feet) at the first read; default=[-1,-1,-1,1,2,1]. mc_observe defaults to dense, queued observe defaults to visible surfaces. Dense reads return at most 512 cells as a contiguous rectangular prefix in y,z,x order (x fastest); oversize returns real partial data. Visible mode returns at most 512 non-air surfaces, checking at most 2048 nearby original-anchor cells. Text budget 24000 UTF-16 characters; verbose geometry reduces coverage. cursor replaces bounds and pins coordinates, connection, dimension and respawn scope; invalid scope is rejected, never reanchored. Each page has its own observed_at; not a snapshot. returned_regions/count, requested_bounds/count, remaining_count (outside this response), remaining_after_page, query_anchor, coordinate_system=absolute_block, next_cursor/next_safe_read describe coverage. Continuation is caller-selected, never automatic. Hidden/unloaded/omitted cells stay unknown, never air or safe.…（完整说明与参数：mc_tool_help {\"name\":\"mc_scout\"}）",
+      "description": "Queue read-only observations in steps:[{skill,...}]. Use mc_observe for immediate data without queue admission. Queued observe preserves full step observation data.…（完整说明与参数：mc_tool_help {\"name\":\"mc_scout\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1242,7 +1245,7 @@
                 "skill"
               ]
             },
-            "description": "steps 使用实际 JSON 数组，不要写成转义字符串。一步一个对象,按顺序读取真实现场并试算,不动世界。每步从当时真实位置开始，不推进假定位置或材料；needs 只判断前步试算结果，不表示前步已执行。收 cross_fire / follow_route / goto / swim / flight / cleanup / tunnel / build / excavate / probe / observe / organize 这几个技能,写法与参数跟 mc_do 的 steps 完全一样完整示例和条件用 mc_help 按技能查询;一律按试算跑,不用自己写 dryRun。"
+            "description": "steps 使用实际 JSON 数组，不要写成转义字符串。一步一个对象,按顺序读取真实现场并试算,不动世界。每步从当时真实位置开始，不推进假定位置或材料；needs 只判断前步试算结果，不表示前步已执行。…"
           },
           "queue": {
             "type": "string",
@@ -1349,7 +1352,7 @@
     },
     {
       "name": "mc_goal",
-      "description": "Optionally track projects in this world in five slots (#1..#5). Actions can run without a slot. Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, redstone work, survival time, or any other project. A verify condition must directly establish its milestone result. The evaluator only tests the supplied predicate; it does not check its semantic relevance. Use judgment with actual evidence for understood information, conversation and server command results. For observable position, inventory or entity conditions, use verify probes. A failed observation or a scan without a hit does not establish absence or safety. Judgment registration records the host claim; it is not independent world verification. Call with no fields to read them all back. Scoped to world, account and Agent. When dataDir is configured, intentions and historical judgments survive restarts; mechanical conditions are rechecked and no actions are replayed. Without dataDir this table is temporary. Personal memories remain in your own notes. Rejected done requests are marked failed and include the missing evidence. Every request checks current conditions.…（完整说明与参数：mc_tool_help {\"name\":\"mc_goal\"}）",
+      "description": "Optionally track projects in this world in five slots (#1..#5). Actions can run without a slot. Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, redstone work, survival time, or any other project. A verify condition must directly establish its milestone result. The evaluator only tests the supplied predicate; it does not check its semantic relevance. Use judgment with actual evidence for understood information, conversation and server command results. For observable position, inventory or entity conditions, use verify probes.…（完整说明与参数：mc_tool_help {\"name\":\"mc_goal\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1917,7 +1920,7 @@
     },
     {
       "name": "mc_map",
-      "description": "Use camp:{name,pos,radius} to persist a named camp in the current server/world/account. Read its observed facilities and container contents via mc_bag detail:camp. Register dimension-tagged named places in this world: home, bed, chest, workstation, danger zone, resource spot, portal, farm, landmark — up to 24. Call with no fields to read them all back with the bearing and distance for places in your current dimension. Tied to the current world and empty after a restart or a world change, so the lasting copy belongs in your own notes. Rejected done requests are marked failed and include the missing evidence. Every request checks current conditions. Repeated rejection does not close the host decision turn or change the goal.",
+      "description": "Use camp:{name,pos,radius} to persist a named camp in the current server/world/account. Read its observed facilities and container contents via mc_bag detail:camp.…（完整说明与参数：mc_tool_help {\"name\":\"mc_map\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2025,7 +2028,7 @@
     },
     {
       "name": "mc_blueprint",
-      "description": "Design and hold Minecraft project blueprints: buildings, farms, mob systems, pits, redstone, and other functional structures. Submit a host-authored finished design, find or import a reference template, inspect or revise selected cells, or drop one. A loaded blueprint is what mc_do build works from. Designs survive a world change; how far one is built does not.",
+      "description": "Design and hold Minecraft project blueprints: buildings, farms, mob systems, pits, redstone, and other functional structures.…（完整说明与参数：mc_tool_help {\"name\":\"mc_blueprint\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2289,7 +2292,7 @@
     },
     {
       "name": "mc_check",
-      "description": "Check what you believe against the world: hand in a list of assertions, get back only the differences. Read-only and instant: it never moves you and never touches the world, it only reads chunks that are already loaded. Use it before writing a conclusion (where something is, whether it exists, whether it worked) into your notes.",
+      "description": "Check what you believe against the world: hand in a list of assertions, get back only the differences. Read-only and instant: it never moves you and never touches the world, it only reads chunks that are already loaded.…（完整说明与参数：mc_tool_help {\"name\":\"mc_check\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2311,7 +2314,7 @@
     },
     {
       "name": "mc_view_map",
-      "description": "Read a carried in-game filled map. List maps with list:true, or get its north-up picture, scale, coverage and landmarks. The main hand takes priority, followed by off hand and inventory; pass id to choose. Choose target:[x,z] from the 128×128 map to get a route clue. World coordinates require map metadata; a lone fresh player marker gives only a conditional relative estimate. image:false gives text alone. Never moves or changes equipment.",
+      "description": "Read a carried in-game filled map. List maps with list:true, or get its north-up picture, scale, coverage and landmarks. The main hand takes priority, followed by off hand and inventory; pass id to choose.…（完整说明与参数：mc_tool_help {\"name\":\"mc_view_map\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2350,7 +2353,7 @@
     },
     {
       "name": "mc_bag",
-      "description": "Read inventory now, or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, what is in your hand, and what armour you are wearing. Read-only and instant — it never moves you, never touches the world and never touches the work queue. Use detail:\"camp\" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock. Set item to a material ID, Chinese material name, or exact custom display name to count current carried stock. Use detail:\"storage\" with item to also locate equipment, open container and historical chest records. To recall a specific chest or look for items mentioned in a question, use detail:\"storage\" with at:[x,y,z] and/or query. Counts are the last window totals, not trade amounts. Closed virtual backpacks are not included. Chest locations and counts are historical until reopened; they remain available when carried inventory is still syncing.…（完整说明与参数：mc_tool_help {\"name\":\"mc_bag\"}）",
+      "description": "Read inventory now, or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, what is in your hand, and what armour you are wearing. Read-only and instant — it never moves you, never touches the world and never touches the work queue. Use detail:\"camp\" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock.…（完整说明与参数：mc_tool_help {\"name\":\"mc_bag\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2366,9 +2369,10 @@
               "changes",
               "storage",
               "book",
-              "camp"
+              "camp",
+              "equipment"
             ],
-            "description": "Default summary; slots reads the player window (9–44); changes returns latest net changes; storage locates an item; book lists or reads carried books."
+            "description": "Default summary; slots reads the player window (9–44); changes returns latest net changes; storage locates an item; book lists or reads carried books; equipment expands worn items and the offhand."
           },
           "at": {
             "type": "array",
@@ -2446,7 +2450,7 @@
     },
     {
       "name": "mc_queue",
-      "description": "Read the Minecraft work queue right now: the task being executed and which step it is on, the tasks waiting behind it, and how the most recent finished task ended. Read-only and instant — it changes nothing. Ask this instead of re-submitting a task to check progress. Default output includes a compact historical terminal summary; taskId reads that task’s full original receipt (latest 64 tasks in this World), or detail:\"full\" expands the latest receipt. Task terminal events arrive automatically; queued work continues without polling or another model turn. Once per turn: asking again in the same turn returns a one-line pointer to the answer above.",
+      "description": "Read the Minecraft work queue right now: the task being executed and which step it is on, the tasks waiting behind it, and how the most recent finished task ended. Read-only and instant — it changes nothing. Ask this instead of re-submitting a task to check progress. Default output includes a compact historical terminal summary; taskId reads that task’s full original receipt (latest 64 tasks in this World), or detail:\"full\" expands the latest receipt. Task terminal events arrive automatically; queued work continues without polling or another model turn.…（完整说明与参数：mc_tool_help {\"name\":\"mc_queue\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2473,7 +2477,7 @@
     },
     {
       "name": "mc_blocked",
-      "description": "Read the last few steps that did not work out: when, which task, which step, and the verbatim reason each one reported. Read-only and instant. Ask this instead of re-submitting a task to find out why it failed. Once per turn: asking again in the same turn returns a one-line pointer to the answer above.",
+      "description": "Read the last few steps that did not work out: when, which task, which step, and the verbatim reason each one reported. Read-only and instant. Ask this instead of re-submitting a task to find out why it failed.…（完整说明与参数：mc_tool_help {\"name\":\"mc_blocked\"}）",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -2510,7 +2514,7 @@
     },
     {
       "name": "mc_svc",
-      "description": "Native Simple Voice Chat client on the current authenticated connection. This is not mc_voice / mcagent:voice. {} reports handshake state. {action:\"upload\",audio_handle,requestId?} sends a PCM16 WAV (0.1–30s) as official 48 kHz 20 ms Opus frames after request_secret and UDP auth. For nearby singing, songs lists available vocal track IDs; perform(trackId,requestId) returns immediately; status/cancel use that same requestId. Speech takes microphone priority and the song resumes. No body lease. sent means frames were written to UDP, not that anyone heard them. Cancel with AbortSignal via the host; close() leaves no UDP socket. Disabled by default. Requires an Opus codec (official SVC jar Concentus, or a provided codec).",
+      "description": "Native Simple Voice Chat client on the current authenticated connection. This is not mc_voice / mcagent:voice. {} reports handshake state. {action:\"upload\",audio_handle,requestId?} sends a PCM16 WAV (0.1–30s) as official 48 kHz 20 ms Opus frames after request_secret and UDP auth. For nearby singing, songs lists available vocal track IDs; perform(trackId,requestId) returns immediately; status/cancel use that same requestId. Speech takes microphone priority and the song resumes. No body lease. sent means frames were written to UDP, not that anyone heard them.…（完整说明与参数：mc_tool_help {\"name\":\"mc_svc\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2554,7 +2558,7 @@
     },
     {
       "name": "mc_voice",
-      "description": "Optional speech to nearby Minecraft players, using the existing authenticated game connection. Uses standard SVC with a configured local artifact producer on SVC-only profiles, or the connected mcagent voice service. Not audience commentary, private chat or shout. {} shows availability and output mode. {action:\"speak\",text,requestId?} speaks one line. Server speech uses the server-selected voice, supports up to 200 UTF-16 units and is game-only. Artifact speech uses the configured audio producer (generated audio must also fit 30s). {action:\"upload\",audio_handle,text?,requestId?} uploads a PCM16 WAV blob (0.1–30s, max4MiB); text is an optional authored caption, not verified transcription. Authored text is also sent to the confirmed nearby text channel while synthesis proceeds; no global/private fallback. Game-only mode sends game audio and nearby text; live-and-game mirrors the SAME audio to the livestream, whose own queue still applies. Ordinary audience commentary stays in the presentation World, never forwarded here. No automatic dubbing of game text.…（完整说明与参数：mc_tool_help {\"name\":\"mc_voice\"}）",
+      "description": "Optional speech to nearby Minecraft players, using the existing authenticated game connection. Uses standard SVC with a configured local artifact producer on SVC-only profiles, or the connected mcagent voice service. Not audience commentary, private chat or shout. {} shows availability and output mode. {action:\"speak\",text,requestId?} speaks one line. Server speech uses the server-selected voice, supports up to 200 UTF-16 units and is game-only. Artifact speech uses the configured audio producer (generated audio must also fit 30s).…（完整说明与参数：mc_tool_help {\"name\":\"mc_voice\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2589,7 +2593,7 @@
     },
     {
       "name": "mc_chat",
-      "description": "Send one game message while movement continues. Use {text} for the server default channel or {text,to} for a private reply to that player. Use SVC or nearby voice separately when needed. A text send does not prove the player read or heard it.",
+      "description": "Send one game message while movement continues. Use {text} for the server default channel or {text,to} for a private reply to that player. Use SVC or nearby voice separately when needed.…（完整说明与参数：mc_tool_help {\"name\":\"mc_chat\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2616,7 +2620,7 @@
     },
     {
       "name": "mc_knowledge",
-      "description": "Read versioned vanilla Minecraft knowledge on demand: food/cooking/health, bed/sleep, night shelter, equipment, base, storage, farming, map-based exploration, items, mining blocks and crafting. For current recipes search by item ID/name or a partial Chinese name, e.g. {source:\"recipe_book\",query:\"铁胸\"}. A connected kind:recipe search prefers observed server results and labels vanilla fallback. No game writes. Other searches return summaries; get(id) reads one reference. Baseline reference only; mc_memory holds historical experience. Main semantic target Java 1.21.1. For a server menu, shops, ranks, travel or skills, use source:server for the active profile guide. action:sources lists references. References never grant action authority.",
+      "description": "Read versioned vanilla Minecraft knowledge on demand: food/cooking/health, bed/sleep, night shelter, equipment, base, storage, farming, map-based exploration, items, mining blocks and crafting.…（完整说明与参数：mc_tool_help {\"name\":\"mc_knowledge\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2639,7 +2643,7 @@
               "server",
               "recipe_book"
             ],
-            "description": "recipe_book: only the connected server’s declared/unlocked recipe data. server: active profile guide. Explicit vanilla reads only reference data."
+            "description": "recipe_book: only the connected server’s declared/unlocked recipe data. server: active profile guide.…"
           },
           "query": {
             "type": "string",
@@ -2683,7 +2687,7 @@
     },
     {
       "name": "mc_command",
-      "description": "Use the authenticated Minecraft player command line. suggest reads current server completions, window reads the open menu, run sends one configured player command. Read mc_knowledge source:server for this profile’s commands. Transmission does not prove the effect.",
+      "description": "Use the authenticated Minecraft player command line. suggest reads current server completions, window reads the open menu, run sends one configured player command. Read mc_knowledge source:server for this profile’s commands.…（完整说明与参数：mc_tool_help {\"name\":\"mc_command\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2712,7 +2716,7 @@
     },
     {
       "name": "mc_observe",
-      "description": "Immediate read only: dense voxels max 512 cells, oversize returns partial; optional visible format max 512 surfaces/2048 checks; cursor pins absolute coordinates. Never replaces the action queue. mode is required: voxels/sites/rays. voxels: bounds=[xmin,ymin,zmin,xmax,ymax,zmax], inclusive integer block offsets ±16 from floor(feet) at the first read; default=[-1,-1,-1,1,2,1]. mc_observe defaults to dense, queued observe defaults to visible surfaces. Dense reads return at most 512 cells as a contiguous rectangular prefix in y,z,x order (x fastest); oversize returns real partial data. Visible mode returns at most 512 non-air surfaces, checking at most 2048 nearby original-anchor cells. Text budget 24000 UTF-16 characters; verbose geometry reduces coverage. cursor replaces bounds and pins coordinates, connection, dimension and respawn scope; invalid scope is rejected, never reanchored. Each page has its own observed_at; not a snapshot. returned_regions/count, requested_bounds/count, remaining_count (outside this response), remaining_after_page, query_anchor, coordinate_system=absolute_block, next_cursor/next_safe_read describe coverage.…（完整说明与参数：mc_tool_help {\"name\":\"mc_observe\"}）",
+      "description": "Immediate read only: dense voxels max 512 cells, oversize returns partial; optional visible format max 512 surfaces/2048 checks; cursor pins absolute coordinates. Output is capped at 7,500 characters; follow a returned continuation for omitted geometry. Never replaces the action queue. mode is required: voxels/sites/rays/camp. voxels: bounds=[xmin,ymin,zmin,xmax,ymax,zmax], inclusive integer block offsets ±16 from floor(feet) at the first read; default=[-1,-1,-1,1,2,1]. mc_observe defaults to dense, queued observe defaults to visible surfaces.…（完整说明与参数：mc_tool_help {\"name\":\"mc_observe\"}）",
       "parameters": {
         "type": "object",
         "required": [
@@ -2822,7 +2826,7 @@
               2,
               1
             ],
-            "description": "voxels: bounds=[xmin,ymin,zmin,xmax,ymax,zmax], inclusive integer block offsets ±16 from floor(feet) at the first read; default=[-1,-1,-1,1,2,1]. mc_observe defaults to dense, queued observe defaults to visible surfaces. Dense reads return at most 512 cells as a contiguous rectangular prefix in y,z,x order (x fastest); oversize returns real partial data. Visible mode returns at most 512 non-air surfaces, checking at most 2048 nearby original-anchor cells. Text budget 24000 UTF-16 characters; verbose geometry reduces coverage. cursor replaces bounds and pins coordinates, connection, dimension and respawn scope; invalid scope is rejected, never reanchored. Each page has its own observed_at; not a snapshot. returned_regions/count, requested_bounds/count, remaining_count (outside this response), remaining_after_page, query_anchor, coordinate_system=absolute_block, next_cursor/next_safe_read describe coverage. Continuation is caller-selected, never automatic. Hidden/unloaded/omitted cells stay unknown, never air or safe. Vision through glass is separate from collision; sites body.clear tests clearance, not permission."
+            "description": "voxels: bounds=[xmin,ymin,zmin,xmax,ymax,zmax], inclusive integer block offsets ±16 from floor(feet) at the first read; default=[-1,-1,-1,1,2,1]. mc_observe defaults to dense, queued observe defaults to visible surfaces.…"
           },
           "format": {
             "type": "string",
@@ -2893,7 +2897,7 @@
     },
     {
       "name": "mc_script",
-      "description": "Run async JavaScript ({api:\"authoring\"}) or reviewed work routines. For multi-stage crafting read {routine:{op:\"read\",id:\"craft_to_stock\"}}. The guide covers writing, validation, saving, execution, review and reuse. Use feedback, calculations or conditional steps to adapt your actions. {library:{op:\"list\",query:\"purpose\"}} searches this scoped game-method library. A host procedure_find may use a different library. scene:{op:\"capture\",id,target:[x,y,z],radius?:8} records current local collision geometry and initial pose for isolated replay without moving. scene list/read discovers immutable cases; unloaded cells remain unknown. This is not a combat/plugin simulator. Nearby blocks: {find:{names:[\"water\"],maxDistance:8,count:4},waitMs:1000} runs a bounded read recipe without scan loops. name is optional for code; omitted names use its stable source hash. Explicit names are1–80 characters. mc.state() returns {sampledAt,connectionGeneration,snapshot,flight,queue,combatActive,combat,method}. Read position, dimension, health, food, inventory and equipment under snapshot, which can be null.…（完整说明与参数：mc_tool_help {\"name\":\"mc_script\"}）",
+      "description": "Run async JavaScript with {code} (help: {api:\"authoring\"}). Omit api when running. Use await mc.state() and await bot.waitForTicks(n); no setTimeout. Read state.snapshot only after awaiting the state. For spatial grids use mc_observe, so a block scan does not spend the 32 script calls on individual blocks. For multi-stage crafting read {routine:{op:\"read\",id:\"craft_to_stock\"}}. The guide covers writing, validation, saving, execution, review and reuse. Use feedback, calculations or conditional steps to adapt your actions.…（完整说明与参数：mc_tool_help {\"name\":\"mc_script\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3232,7 +3236,7 @@
     },
     {
       "name": "mc_help",
-      "description": "Read Minecraft action skill documentation. Empty arguments return the complete compact directory with parameter signatures. Choose skill, or a short list of skills, to read their full examples and execution conditions. This reads the action registry without executing actions or contacting the server.",
+      "description": "Read Minecraft action skill documentation. Empty arguments return the complete compact directory with parameter signatures. Choose skill, or a short list of skills, to read their full examples and execution conditions.…（完整说明与参数：mc_tool_help {\"name\":\"mc_help\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3433,7 +3437,7 @@
     },
     {
       "name": "mc_photo",
-      "description": "Minecraft photography and historical scene evidence. capture saves an ordinary HUD-free web or native screenshot with fresh game readings. No image model is used. Optional scene:voxel exports bounded loaded block states and a paired proxy; action:scene retrieves those original inputs. read/list/status preserve original captures and legacy archives. Creative image/video/music generation has moved to cortico-world-aigc: pass the returned scene image handle plus explicit Persona appearance references to aigc_create. Legacy create/enhance return a structured capability_moved receipt and never call a provider. Read capabilities before use. cancel cannot cancel a migrated remote job. A photograph is historical evidence, not current facts or a completed goal.",
+      "description": "Minecraft photography and historical scene evidence. capture saves an ordinary HUD-free web or native screenshot with fresh game readings. No image model is used.…（完整说明与参数：mc_tool_help {\"name\":\"mc_photo\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3533,7 +3537,7 @@
     },
     {
       "name": "mc_options",
-      "description": "Discover a bounded shortlist by intended outcome: food, equipment, travel, water, inventory, explore or method. Empty arguments show an index and current clues. Returns purposes, observed evidence, missing prerequisites and focused read-tool arguments. Includes explicitly installed server observations where available. No model, scan, body task, cast or automatic choice; discovery does not certify readiness or success.",
+      "description": "Discover a bounded shortlist by intended outcome: food, equipment, travel, water, inventory, explore or method. Empty arguments show an index and current clues.…（完整说明与参数：mc_tool_help {\"name\":\"mc_options\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3559,7 +3563,7 @@
     },
     {
       "name": "mc_query",
-      "description": "{} lists registered read-only queries and their argument contracts. {query,arguments?:string[]} sends one; omit requestId. Read an existing result through mc_query_receipt. Required subject IDs must come from observed server data. No body slot or chat wait is used. A fast matched reply returns directly; otherwise sent means awaiting a reply, not completed. Only listed queries are supported. At most one query is pending; identical requests reuse its receipt and terminal receipts for five seconds. Timeout means the result is unknown; there is no automatic retry. Replies have no request nonce and are only correlated server feedback, not proof of a uniquely identified request or completion of a gameplay goal. With the Qiandengji server pack, query:\"journal\" (alias tasks.overview) reads the current two-axis task center, at most seven rows per page. Copy a current itemId and follow its exact nextCommand separately. query:\"status\" reads yourself; query:\"dungeon.list\" discovers site IDs. query:\"dungeon.status\" or \"dungeon.info\" takes arguments:[\"observed_dungeon_id\"]. Use this while moving instead of appending read-only status chat behind travel.…（完整说明与参数：mc_tool_help {\"name\":\"mc_query\"}）",
+      "description": "{} lists registered read-only queries and their argument contracts. {query,arguments?:string[]} sends one; omit requestId. Read an existing result through mc_query_receipt. Required subject IDs must come from observed server data.…（完整说明与参数：mc_tool_help {\"name\":\"mc_query\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3864,7 +3868,7 @@
     },
     {
       "name": "mc_railway",
-      "description": "Read rail shapes and height-compatible reciprocal connections in an absolute inclusive bounds box of the currently loaded world. No movement, queue changes, redstone activation or building. At most 4096 cells, 128 per axis and 256 rails. Optional start/end rail cells test connectivity within this sample and return the complete path. The default summary bounds examples and reports omitted counts; narrow bounds to inspect another section. Counts and adjacency alone never certify connection; unobserved continuations remain unknown. powered=false is a current reading, not proof of a failed circuit. detail adds rail/edge and nearby collision data; oversized detail fails with instructions to narrow bounds. This is static topology, not a passenger clearance, launch or round-trip test. Use mc_guide railway for interpretation and design.",
+      "description": "Read rail shapes and height-compatible reciprocal connections in an absolute inclusive bounds box of the currently loaded world. No movement, queue changes, redstone activation or building. At most 4096 cells, 128 per axis and 256 rails.…（完整说明与参数：mc_tool_help {\"name\":\"mc_railway\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3911,7 +3915,7 @@
     },
     {
       "name": "mc_flight_plan",
-      "description": "Preview a whole flight route before casting, without moving or consuming permission. Use subdivide:true to turn distant endpoints into short diagonal or vertical legs with executable dependent steps. Each point starts at the previous projected endpoint, including relative coordinates. Returns collisions, total time, budget fit and final support. Only loaded geometry is checked; execution revalidates. Unknown duration is not unlimited.",
+      "description": "Preview a whole flight route before casting, without moving or consuming permission. Use subdivide:true to turn distant endpoints into short diagonal or vertical legs with executable dependent steps.…（完整说明与参数：mc_tool_help {\"name\":\"mc_flight_plan\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3961,7 +3965,7 @@
           },
           "subdivide": {
             "type": "boolean",
-            "description": "Split distant endpoints into client-sized legs; intermediate legs hover, each requested point keeps its land choice. Returns absolute mymc_do steps with needs dependencies."
+            "description": "Split distant endpoints into client-sized legs; intermediate legs hover, each requested point keeps its land choice.…"
           }
         },
         "required": [
@@ -3974,7 +3978,7 @@
     },
     {
       "name": "mc_visual",
-      "description": "Observe the current Minecraft scene. If the current provider supports images, return the actual screenshot for that provider to inspect; no separate vision service is required. Otherwise, or when structured mode is configured, return bounded game observations with their original sampling time, without image analysis. The web viewer remains available in both modes. Screenshot failure also falls back to available game readings. A background screenshot is only accepted initially; its actual result arrives later as a mymc.visual event. Readings do not establish unseen geometry, appearance or player intent. Use mc_scout observe for local voxels and collision rays, and mc_bag for item data. This tool does not move the player or change the world.",
+      "description": "Observe the current Minecraft scene. If the current provider supports images, return the actual screenshot for that provider to inspect; no separate vision service is required.…（完整说明与参数：mc_tool_help {\"name\":\"mc_visual\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3986,7 +3990,7 @@
               "3dview",
               "overview"
             ],
-            "description": "Default first: your eye position and look direction, without your own avatar in view. third=explicit external view of surroundings/avatar, 3dview=angled spectator view, overview=north-up coordinate photograph of loaded terrain."
+            "description": "Default first: your eye position and look direction, without your own avatar in view.…"
           },
           "overview": {
             "type": "object",
@@ -4107,7 +4111,7 @@
                 }
               }
             },
-            "description": "overview only. North-up image of the top surfaces in client-loaded terrain, including areas outside your first-person view. Unloaded chunks are marked; roofs and other top surfaces occlude lower geometry. No movement or extra terrain loading. Defaults center=self, span=32, grid/labels=auto. Block pins use cell centers; position pins preserve exact XYZ. Heights are supplied, not measured."
+            "description": "overview only. North-up image of the top surfaces in client-loaded terrain, including areas outside your first-person vi…"
           },
           "fov": {
             "type": "number",
@@ -4118,7 +4122,7 @@
           "focus": {
             "type": "string",
             "maxLength": 160,
-            "description": "What you want to inspect: an entrance, nearby player, combat result, menu, item or building. This labels the observation; it does not move the camera."
+            "description": "What you want to inspect: an entrance, nearby player, combat result, menu, item or building.…"
           },
           "include_hud": {
             "type": "boolean",
@@ -4126,7 +4130,7 @@
           },
           "raw": {
             "type": "boolean",
-            "description": "Compatibility option. Image-capable providers receive the actual screenshot; other providers receive structured game readings."
+            "description": "Compatibility option. Image-capable providers receive the actual screenshot; other providers receive structured game rea…"
           },
           "force_image": {
             "type": "boolean",
@@ -4134,7 +4138,7 @@
           },
           "background": {
             "type": "boolean",
-            "description": "Accept a background screenshot job and deliver the actual result later. Structured fallback returns immediately. Omitted follows visual.background."
+            "description": "Accept a background screenshot job and deliver the actual result later. Structured fallback returns immediately.…"
           }
         },
         "required": []
@@ -4145,7 +4149,7 @@
     },
     {
       "name": "mc_window",
-      "description": "Read the server window/menu that is open right now: its title and every container slot with item id, display name and lore lines. Read-only and instant — it clicks nothing. Also reports when the server still has a window open that the client could not model (commands are then refused). For an opened book set bookPage to its 1-based page number; for carried books use mc_bag detail:book. Use the slot numbers with mc_do {\"skill\":\"menu_click\",\"slot\":N}; close with {\"skill\":\"menu_close\"}.",
+      "description": "Read the server window/menu that is open right now: its title and every container slot with item id, display name and lore lines. Read-only and instant — it clicks nothing.…（完整说明与参数：mc_tool_help {\"name\":\"mc_window\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4163,7 +4167,7 @@
     },
     {
       "name": "mc_skills",
-      "description": "Read this connection's observed native available profession spells, common spells, learnable nodes and prepared click skill; pass id for its membership and any historical detail. Current details and conditions use mc_query skills.info; mc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.",
+      "description": "Read this connection's observed native available profession spells, common spells, learnable nodes and prepared click skill; pass id for its membership and any historical detail.…（完整说明与参数：mc_tool_help {\"name\":\"mc_skills\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4180,7 +4184,7 @@
     },
     {
       "name": "mc_guide",
-      "description": "Read one Qiandengji manual topic when needed. Omit topic for the index. Local guidance records observed mechanisms; current server replies decide rules, locations, costs and availability. Generic Minecraft action parameters are available through mc_help.",
+      "description": "Read one Qiandengji manual topic when needed. Omit topic for the index. Local guidance records observed mechanisms; current server replies decide rules, locations, costs and availability.…（完整说明与参数：mc_tool_help {\"name\":\"mc_guide\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4228,7 +4232,7 @@
     },
     {
       "name": "mc_messages",
-      "description": "Query retained received Minecraft chat and server notices by channel/text, newest first. list/search gives short entries; read expands id or ids (1–16); review only marks explicit ids as considered. Successful reads include a scoped result revision so consumers can recognize unchanged observations. Preserves source and reception time. Historical messages never establish current world facts, player intent or authority; no body action, model call or event replay.",
+      "description": "Query retained received Minecraft chat and server notices by channel/text, newest first. list/search gives short entries; read expands id or ids (1–16); review only marks explicit ids as considered.…（完整说明与参数：mc_tool_help {\"name\":\"mc_messages\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4302,7 +4306,7 @@
     },
     {
       "name": "mc_task_action",
-      "description": "Execute one current server-owned task or skill write: journal_submit with an itemId from the current journal, learn with an ID from current skills.status/info, or migrate for the current character. Mineflayer/Java bodies use mc_query journal and queue one exact chat command; Numen bodies use numen_command \"/mycli journal --json\" and the same original command/receipt path. The terminal body/server receipt and a fresh journal or skills read decide actual success. Never invent IDs or amounts, never resend an unknown request, and never use this to repeat historical claims. A sent command is not a completed task, learned skill or credited migration.",
+      "description": "Execute one current server-owned task or skill write: journal_submit with an itemId from the current journal, learn with an ID from current skills.status/info, or migrate for the current character.…（完整说明与参数：mc_tool_help {\"name\":\"mc_task_action\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4314,12 +4318,12 @@
               "learn",
               "migrate"
             ],
-            "description": "journal_submit dispatches the original domain validation; learn spends only current eligible points; migrate credits verified unused legacy points once."
+            "description": "journal_submit dispatches the original domain validation; learn spends only current eligible points; migrate credits ver…"
           },
           "id": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_:.-]{1,100}$",
-            "description": "Required only for journal_submit or learn. Copy the exact itemId or skill/node ID from a current reply. Omit for migrate."
+            "description": "Required only for journal_submit or learn. Copy the exact itemId or skill/node ID from a current reply.…"
           }
         },
         "required": [
@@ -4358,7 +4362,7 @@
     },
     {
       "name": "mc_cast",
-      "description": "Cast one server-listed /mycli spell immediately, even during combat or retreat. This does not enter the task queue or take movement control. The reply only confirms sending; the server message and observed effects determine whether the spell worked. For planned timed movement, prepare the route first and queue the cast chat command with dependent flight steps in one mc_do group; do not start the timer while earlier queued work is still running. Pass only the arguments declared by the current server skill contract as separate tokens. This always sends /mycli cast <spell>; other server command namespaces must use mc_do chat with the exact observed usage. Use /mycli skills for current unlocks and /mycli capabilities for command contracts; historical spell lists do not prove current availability.",
+      "description": "Cast one server-listed /mycli spell immediately, even during combat or retreat. This does not enter the task queue or take movement control.…（完整说明与参数：mc_tool_help {\"name\":\"mc_cast\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4374,7 +4378,7 @@
               "minLength": 1,
               "pattern": "^[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u00a7<>]+$"
             },
-            "description": "Optional command arguments in server order, one token per item. No whitespace, control characters or <placeholder> text; read the spell description for required values."
+            "description": "Optional command arguments in server order, one token per item.…"
           }
         },
         "required": [
@@ -4387,7 +4391,7 @@
     },
     {
       "name": "mc_combat_tactic",
-      "description": "Read or update combat spell rules and an agent-authored fast tactic program. {} reads it; omitted fields keep their current values; {samples:true} indexes recorded pre-program battlefields and retains returned IDs until availableUntil even as live samples rotate. Respect retention.omittedRecent at capacity; unavailable IDs require a new index, not inventing IDs or replaying live actions. {probe:{program,samples?:[id]}} compares your candidate with the recorded program on exactly those historical inputs, without controlling the body or changing the active tactic. This branch is available to background learning. A successful probe proves only menu validity, not survival or improvement; inspect candidate differences, then install with expectedRevision. {history:true} indexes retained tactic versions; {version:n} reads an exact saved version for comparison/rollback. {enabled:false} clears it. A spell list of server-listed combat spell IDs sets priority order while fighting; healAtOrBelow is the optional ability provider healing threshold, not a body lock; a cooling-down heal does not stop fast decisions. Without a provider it never sends a command.…（完整说明与参数：mc_tool_help {\"name\":\"mc_combat_tactic\"}）",
+      "description": "Read or update combat spell rules and an agent-authored fast tactic program. {} reads it; omitted fields keep their current values; {samples:true} indexes recorded pre-program battlefields and retains returned IDs until availableUntil even…（完整说明与参数：mc_tool_help {\"name\":\"mc_combat_tactic\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4573,7 +4577,7 @@
                 }
               }
             },
-            "description": "Ordered conditional rules re-evaluated against current facts while fighting. With allowEngage enabled, a rule with intent may also be offered to the fast selector before melee begins, subject to the same engagement scope, free body, health, observed ability, mana and cooldown checks. First matching, ready rule wins during automatic combat; no match means no automatic offensive cast. [] restores spells/default priority. This is not a timed sequence; use mc_do for a bounded movement/action group."
+            "description": "Ordered conditional rules re-evaluated against current facts while fighting.…"
           },
           "routines": {
             "type": "array",
@@ -4633,7 +4637,7 @@
               "type": "string",
               "pattern": "^[a-z][a-z0-9_]{0,63}$"
             },
-            "description": "Ordered melee item IDs for native combat, e.g. trident, iron_axe, mace. Missing items fall back; [] restores defaults. Per-task exact choice uses attack.weapon."
+            "description": "Ordered melee item IDs for native combat, e.g. trident, iron_axe, mace. Missing items fall back; [] restores defaults.…"
           },
           "program": {
             "anyOf": [
@@ -4676,7 +4680,7 @@
           },
           "battlefield": {
             "type": "boolean",
-            "description": "Read the current programmatic battlefield, abilities and eligible choices; use alone. Missing health or party identity stays unknown."
+            "description": "Read the current programmatic battlefield, abilities and eligible choices; use alone.…"
           },
           "report": {
             "type": "integer",
@@ -4692,7 +4696,7 @@
     },
     {
       "name": "mc_maids",
-      "description": "Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed maidId and choose an available task, including farming at a permitted plot. Read results are native observations. Writes require a saved requestId and enter the existing body queue; queue acceptance is not application. Use receipt with the original operationId after the body command is sent. chat invokes the native maid model; pending/queued/unknown are not replies. workshop lists authorized workstations, recipes, output per craft and currentOrder. make needs confirmed workshop support and queues each requestId once per connection. After dispatch or reconnect, query receipt with the original operationId and operationAction:make. Check status, goalCompleted, and the verified delivered item, count and inventory. transfer uses playerWindowSlot (Mineflayer 9–44), not Bukkit slots; read mc_bag {detail:\"slots\"} for exact self slots. inventoryAccess distinguishes usable capacity from empty slots. equip swaps an observed maid slot with main/off/head/chest/legs/feet.…（完整说明与参数：mc_tool_help {\"name\":\"mc_maids\"}）",
+      "description": "Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets.…（完整说明与参数：mc_tool_help {\"name\":\"mc_maids\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4737,7 +4741,7 @@
           "choice": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
-            "description": "For brain: omit to read current configured choices; otherwise use an exact returned choice and retain a unique requestId. Selection preserves the original maid and history."
+            "description": "For brain: omit to read current configured choices; otherwise use an exact returned choice and retain a unique requestId…"
           },
           "maidId": {
             "type": "string",
@@ -4856,7 +4860,7 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 255,
-            "description": "Zero-based native maid slot from inventory.usableSlotIndexes. freeSlotIndexes lists empty unlocked slots; availableSlots is usable capacity, not free space. Backing slotCount does not unlock slots."
+            "description": "Zero-based native maid slot from inventory.usableSlotIndexes.…"
           },
           "count": {
             "type": "integer",
@@ -4878,7 +4882,7 @@
             "type": "integer",
             "minimum": 9,
             "maximum": 44,
-            "description": "Actual self inventory window slot: 9–35 main inventory, 36–44 hotbar. Read mc_script api:inventory.items, then await bot.inventory.items() for exact slots; mc_bag totals do not identify a slot. Converted to Bukkit 0–35 by this adapter; do not pass a Bukkit slot here. Required for transfer put."
+            "description": "Actual self inventory window slot: 9–35 main inventory, 36–44 hotbar.…"
           }
         },
         "required": [
@@ -5000,7 +5004,7 @@
       "key": "worlds.mc-task-agent.envPrompt",
       "title": "Minecraft World",
       "role": "envPrompt",
-      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).\r\n\r\nUse `mc_do` with a short list of ordered skills, for example `{\"steps\":[{\"skill\":\"goto\",\"at\":[2,64,0]}]}`. The admission receipt identifies the task; `mc-task-agent.evidence` gives its actual outcome. Use `mc_queue` for ongoing work, `mc_stop` when the plan changes, and `mc_bag` or `mc_view_map` for current facts. Read a skill signature with `mc_help`, full tool parameters with `mc_tool_help {\"name\":\"mc_do\",\"full\":true}`, or use `mc_script {\"api\":\"authoring\"}` for an adaptive method.\r\n\r\nNames, places, work, and outcomes belong to their recorded server and world. Address the actual sender of `mc-task-agent.chat`; server feedback arrives in `mc-task-agent.system`. Use `mc_chat` or the available voice tool to speak in game.\r\n\r\n{{serverGuide}}\n\n{{desktopGuide}}\r\n"
+      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).\r\n\r\nUse `mc_do` with a short list of ordered skills, for example `{\"steps\":[{\"skill\":\"goto\",\"at\":[2,64,0]}]}`. The admission receipt identifies the task; `mc-task-agent.evidence` gives its actual outcome. Use `mc_queue` for ongoing work, `mc_stop` when the plan changes, and `mc_bag` or `mc_view_map` for current facts. Read a skill signature with `mc_help`, full tool parameters with `mc_tool_help {\"name\":\"mc_do\",\"full\":true}`, or use `mc_script {\"api\":\"authoring\"}` for an adaptive method.\r\n\r\nNames, places, work, and outcomes belong to their recorded server and world. Address the actual sender of `mc-task-agent.chat`; server feedback arrives in `mc-task-agent.system`. Use `mc_chat` or the available voice tool to speak in game.\r\n\r\n{{serverGuide}}\r\n\r\n{{desktopGuide}}\r\n"
     }
   ]
 }
