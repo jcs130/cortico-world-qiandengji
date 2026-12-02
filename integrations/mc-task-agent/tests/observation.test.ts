@@ -109,7 +109,8 @@ test('the current scene uses bounded present-tense facts and leaves historical n
   const scene = { text: 'everything', snapshotTypes: [], decision: { sampledAtMs: nowMs, state: {} }, parts: [
     { key: 'lastTask', text: 'old receipt' }, { key: 'place', text: 'fresh position' },
     { key: 'carriedInventory', text: 'complete backpack' }, { key: 'body', text: 'fresh vitals' },
+    { key: 'explorationPulse', text: '探索脉冲: 当前坐标距上次营地探索 260m' },
   ] };
-  assert.equal(currentScene(scene, nowMs), 'fresh position\nfresh vitals');
+  assert.equal(currentScene(scene, nowMs), 'fresh position\nfresh vitals\n探索脉冲: 当前坐标距上次营地探索 260m');
   assert.equal(currentScene(scene, nowMs + 1), null, 'Earlier daylight readings cannot follow a new night cue');
 });

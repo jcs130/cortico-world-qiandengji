@@ -5,7 +5,7 @@ import definition from '../src/index.ts';
 
 const baseRequired = [
   'mc_analyze', 'mc_bag', 'mc_blocked', 'mc_blueprint', 'mc_blueprint_submit', 'mc_chat', 'mc_check', 'mc_command', 'mc_desktop_result', 'mc_do', 'mc_escape',
-  'mc_goal', 'mc_help', 'mc_knowledge', 'mc_life', 'mc_map', 'mc_memory', 'mc_observe', 'mc_policy', 'mc_queue',
+  'mc_goal', 'mc_help', 'mc_knowledge', 'mc_life', 'mc_map', 'mc_memory', 'mc_observe', 'mc_options', 'mc_policy', 'mc_queue',
   'mc_review_view', 'mc_scout', 'mc_script', 'mc_stop', 'mc_svc', 'mc_tool_help', 'mc_view_map', 'mc_voice',
 ];
 
@@ -42,10 +42,10 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
     const compact = JSON.stringify(exposed.find(tool => tool.name === name)!.parameters).length;
     assert.ok(compact < full / 2, `${name}: ${compact} vs. ${full}`);
   }
-  const activeDirect27 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
-  const direct27Chars = exposed.filter(t => activeDirect27.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
-  // Compact mc_memory is included alongside the construction DSL.
-  assert.ok(direct27Chars < 51500, `Expected active 27 tools < 51500 chars, got ${direct27Chars}`);
+  const activeDirect28 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
+  const direct28Chars = exposed.filter(t => activeDirect28.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
+  // Compact mc_memory and mc_options are included alongside the construction DSL.
+  assert.ok(direct28Chars < 52500, `Expected active 28 tools < 52500 chars, got ${direct28Chars}`);
   const description = (name: string) => exposed.find(tool => tool.name === name)?.description ?? '';
   assert.match(description('mc_escape'), /ONLY for getting genuinely unstuck/);
   assert.match(description('mc_goal'), /directly establish its milestone result/);
