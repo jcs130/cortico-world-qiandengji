@@ -44,7 +44,8 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   }
   const activeDirect26 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
   const direct26Chars = exposed.filter(t => activeDirect26.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
-  assert.ok(direct26Chars < 46000, `Expected active 26 tools < 46000 chars, got ${direct26Chars}`);
+  // The construction DSL adds a typed operation record to the existing catalog.
+  assert.ok(direct26Chars < 48500, `Expected active 26 tools < 48500 chars, got ${direct26Chars}`);
   const description = (name: string) => exposed.find(tool => tool.name === name)?.description ?? '';
   assert.match(description('mc_escape'), /ONLY for getting genuinely unstuck/);
   assert.match(description('mc_goal'), /directly establish its milestone result/);
@@ -63,4 +64,27 @@ test('a fresh World starts disabled with an empty custom connection and a compat
   assert.equal(options.presentationActivity, false);
   assert.equal(options.desktopInteraction, false);
   assert.equal(options.viewerPort, 0);
+});
+
+test('the compact construction catalog exposes both blueprint inputs and the exact review choices', () => {
+  const exposed = definition.describe?.tools ?? [];
+  const properties = (name: string) => (exposed.find(tool => tool.name === name)!.parameters as {
+    properties: Record<string, { type: string; enum?: string[]; maxItems?: number; maxLength?: number }>;
+  }).properties;
+  const submitTool = exposed.find(tool => tool.name === 'mc_blueprint_submit')!;
+  const viewTool = exposed.find(tool => tool.name === 'mc_review_view')!;
+  assert.ok(JSON.stringify(submitTool.parameters).length < 2700);
+  assert.ok(JSON.stringify(viewTool.parameters).length < 275);
+  assert.match(viewTool.description, /Overview needs a viewer restricted to seen terrain/);
+  const submit = properties('mc_blueprint_submit');
+  assert.equal(submit.ops.type, 'array');
+  assert.equal(submit.ops.maxItems, 256);
+  assert.equal(submit.palette.type, 'array');
+  assert.equal(submit.layers.type, 'array');
+  assert.deepEqual(submit.fill_default.enum, ['air', 'structure_void']);
+  const camera = properties('mc_review_view');
+  assert.deepEqual(camera.mode.enum, ['first', 'third', 'overview']);
+  assert.deepEqual(camera.purpose.enum, ['general', 'build_critique']);
+  assert.equal(camera.focus.maxLength, 200);
+  assert.equal(camera.force_image.type, 'boolean');
 });
