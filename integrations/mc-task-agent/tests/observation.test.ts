@@ -74,6 +74,34 @@ test('direct native action terminals retain the original wake and omit raw comma
   assert.equal(JSON.parse(blocked?.text ?? '{}').steps[0].detail.length, 120);
 });
 
+test('only a native observed-effect boolean projection reaches terminal evidence metadata', () => {
+  const summary = { skill: 'goto', outcome: 'fail', reason: 'pathfinder-no-path', detail: 'No confirmed route' };
+  const privateMarker = 'PRIVATE-RAW-COMMAND-OR-SERVER-TEXT';
+  const input: NonNullable<EventEnvelope['execution']> = {
+    kind: 'task', id: 'run:42', phase: 'blocked', terminal: true, goalCompleted: false,
+    evidence: { receipt: privateMarker, steps: [{
+      skill: 'goto', outcome: 'fail', decision: { reason: summary.reason }, detail: { text: summary.detail },
+      code: privateMarker, observedEffect: {
+        schema: 'agent-mc-observed-effect/v1',
+        changed: { target: null, inventory: true, position: false, window: privateMarker, health: true },
+        at: [231, 50, -592], before: { inventory: { [privateMarker]: 1 } }, after: { target: privateMarker },
+      },
+    }, {
+      skill: 'command', outcome: 'ok', detail: { text: '/login ' + privateMarker },
+      observedEffect: { schema: 'arbitrary', changed: { position: true } },
+    }] },
+  };
+  const result = minecraftObservation(event('minecraft.task', { execution: input, text: privateMarker }));
+  const command = { skill: 'command', outcome: 'ok' };
+  assert.equal(result?.text, JSON.stringify({ id: input.id, kind: input.kind, phase: input.phase, steps: [summary, command] }));
+  assert.deepEqual(result?.meta?.execution, { id: input.id, kind: input.kind, phase: input.phase, terminal: true,
+    goalCompleted: false, evidence: {
+      steps: [{ ...summary, observedEffect: { changed: { inventory: true, position: false } } }, command],
+    },
+  });
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE-RAW-COMMAND-OR-SERVER-TEXT|231|-592|health/u);
+});
+
 test('death and method terminals stay connected to original execution IDs', () => {
   const execution = { kind: 'observation', id: 'death:2', phase: 'completed', terminal: true, goalCompleted: false,
     evidence: { outcome: 'death', localId: 9 } } as const;
