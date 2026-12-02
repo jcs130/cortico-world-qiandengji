@@ -2369,9 +2369,10 @@
               "changes",
               "storage",
               "book",
-              "camp"
+              "camp",
+              "equipment"
             ],
-            "description": "Default summary; slots reads the player window (9–44); changes returns latest net changes; storage locates an item; book lists or reads carried books."
+            "description": "Default summary; slots reads the player window (9–44); changes returns latest net changes; storage locates an item; book lists or reads carried books; equipment expands worn items and the offhand."
           },
           "at": {
             "type": "array",
