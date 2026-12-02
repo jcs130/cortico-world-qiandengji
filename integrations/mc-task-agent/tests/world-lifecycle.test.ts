@@ -180,7 +180,7 @@ test('mc_memory runs on the independent lane without blocking main body turns', 
   }
 });
 
-test('mc_options is mounted on non-qiandengji servers and runs on the independent lane without beginTurn', async t => {
+test('mc_options and environmental mc_policy reach the SDK independently on non-qiandengji servers', async t => {
   const { world, host } = fixture(t);
   t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
   t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
@@ -193,9 +193,13 @@ test('mc_options is mounted on non-qiandengji servers and runs on the independen
     assert.ok(tool);
     const query = { intent: 'explore' };
     await tool.handler(query, { role: 'main', round: 1, log: host.log, callId: 'opt-1', signal });
+    const policy = { emergencyDrown: 'off' };
+    const policyTool = world.tools().find(item => item.name === 'mc_policy')!;
+    await policyTool.handler(policy, { role: 'main', round: 1, log: host.log, callId: 'policy-1', signal });
     assert.equal(beginTurn.mock.callCount(), 0);
     assert.deepEqual(call.mock.calls.map(row => row.arguments), [
       ['mc_options', query, { requestId: 'opt-1', signal, turnId: undefined }],
+      ['mc_policy', policy, { requestId: 'policy-1', signal, turnId: undefined }],
     ]);
   } finally {
     await world.stop();

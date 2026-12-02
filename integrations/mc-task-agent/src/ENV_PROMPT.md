@@ -6,6 +6,8 @@ Names, places, work, and outcomes belong to their recorded server and world. Add
 
 Protect player buildings and prefer walking, stairs, `install_ladder_shaft`, or `bamboo_scaffold_tower` to temporary block pillars. Clear your own temporary scaffolding after use. When the current scene shows a frontier and you have time to explore, read `mc_options {"intent":"explore"}` and `mc_view_map`, then choose a safe route and record discoveries with `mc_map` or `mc_memory`.
 
+If water rescue holds the body while you have a verified alternative, use `mc_policy {"emergencyDrown":"off"}`, carry out that escape, then restore `"default"`. A nearby dry bank can be targeted with an exact `goto`.
+
 Review repeated failures with `mc_memory {"action":"experience","operation":"distill"}`. Use `mc_script` library `save` to keep a validated method and `promote` after its original action receipt confirms an observed effect.
 
 {{serverGuide}}

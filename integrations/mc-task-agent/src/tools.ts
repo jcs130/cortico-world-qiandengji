@@ -5,7 +5,7 @@ import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
-export const independentNames = new Set([...communicationNames, 'mc_memory', 'mc_options', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
+export const independentNames = new Set([...communicationNames, 'mc_memory', 'mc_options', 'mc_policy', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
 export const worldChoice = MINECRAFT_CHOICE_DECL;
 
 // Preserve the direct game's names and SDK schemas. The remaining SDK tools
@@ -25,10 +25,10 @@ const detailedToolNames = new Set([
 ]);
 
 const discoveryDescriptions: Record<string, string> = {
-  mc_knowledge: 'Search Minecraft references by query. source:all returns relevant skills, guides, scoped notes and saved methods. Read a result by ID for details.',
-  mc_memory: 'Search or update scoped game notes and inspect original experience receipts. Historical notes guide the next check; verify current facts in game.',
-  mc_options: 'Read options for the current goal and scene. Use intent:explore for frontiers and travel for vertical access. No action is dispatched.',
-  mc_help: 'Find Minecraft action skill manuals by skill, skills, or natural-language query. Empty arguments list the skill directory.',
+  mc_knowledge: 'Search skills, guides, memories and saved methods. source:all searches every source. Read details by ID.',
+  mc_memory: 'Search or edit scoped notes and read experience receipts. Verify past observations in game.',
+  mc_options: 'Read current options without acting. intent:explore finds frontiers. travel shows vertical access.',
+  mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
 };
 
 export const worldTools = [
