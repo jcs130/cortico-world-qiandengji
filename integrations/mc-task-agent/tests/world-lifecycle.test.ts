@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { WorldContext } from 'cortico/world.ts';
-import { MinecraftAgentClient, nullLogger } from 'agent-mc-world/client';
+import { MinecraftAgentClient, nullLogger, type EventEnvelope, type MinecraftClientOptions, type WorldRequestFacts } from 'agent-mc-world/client';
 import definition from '../src/index.ts';
 import { createSystem1CombatDriver } from '../src/services.ts';
 
@@ -175,6 +175,61 @@ test('mc_memory runs on the independent lane without blocking main body turns', 
     assert.deepEqual(call.mock.calls.map(row => row.arguments), [
       ['mc_memory', query, { requestId: 'mem-1', signal, turnId: undefined }],
     ]);
+  } finally {
+    await world.stop();
+  }
+});
+
+test('a native transition delivers the destination key and retries its fresh scene once', async t => {
+  const { world, host } = fixture(t);
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const from = 'minecraft:overworld';
+  const to = 'minecraft:world_new';
+  const scene = `世界 ${to}（主世界类型，与 minecraft:overworld 坐标不通用）`;
+  const facts = (key: string, text: string, sampledAtMs = Date.now()): WorldRequestFacts => ({
+    world: { schema: 'agent-mc-world-identity/v1', key, uuid: null, instanceId: null, dimensionType: 'overworld',
+      source: 'vanilla-respawn', revision: 1, observedAt: null },
+    decision: { sampledAtMs, state: {} }, text, snapshotTypes: [], parts: [{ key: 'place', text }],
+  });
+  let latest = facts(from, 'old world coordinates');
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready: true }, facts: latest }));
+  const push = t.mock.method(host, 'pushEvent');
+  const deferred = t.mock.method(host, 'pushDeferred');
+  await world.start(host);
+  try {
+    const body = connect.mock.calls[0].this as unknown as { journal: { run: string }; options: MinecraftClientOptions };
+    const observe = body.options.eventObservers![0];
+    const at = new Date().toISOString();
+    const event = { source: 'minecraft', protocol: 'agent-mc/v1', ts: at, run: body.journal.run, cursor: 42,
+      type: 'minecraft.event', text: 'native transition', origin: 'external', contextDelivery: 'deliver',
+      meta: { worldTransition: { from, to, dimensionType: 'minecraft:overworld' } } } as EventEnvelope;
+    observe(event, () => latest);
+    const [notice] = push.mock.calls.at(-1)!.arguments;
+    assert.equal(notice.ts, at);
+    assert.equal(notice.meta?.world, to);
+    assert.match(notice.text, /^\[Minecraft · Sandbox · minecraft:world_new\]/u);
+    assert.deepEqual(notice.meta?.worldTransition, event.meta?.worldTransition);
+    assert.equal(await deferred.mock.calls.at(-1)!.arguments[0].render(), null);
+
+    const beforeRetry = deferred.mock.callCount();
+    const fresh = { ...event, type: 'minecraft.snapshot', cursor: 43, meta: undefined };
+    latest = facts(to, 'coordinates from a previous visit to the destination', Date.parse(at) - 1);
+    observe(fresh, () => latest);
+    assert.equal(deferred.mock.callCount(), beforeRetry);
+
+    latest = facts(to, scene);
+    observe(fresh, () => latest);
+    assert.match(await deferred.mock.calls.at(-1)!.arguments[0].render() as string, /坐标不通用/u);
+    const count = deferred.mock.callCount();
+    observe({ ...fresh, cursor: 44 }, () => latest);
+    assert.equal(deferred.mock.callCount(), count);
+
+    observe({ ...event, cursor: 45, meta: { worldTransition: { from: to, to: null, dimensionType: null } } }, () => latest);
+    const [unknownDestination] = push.mock.calls.at(-1)!.arguments;
+    assert.equal(unknownDestination.meta?.world, undefined);
+    assert.match(unknownDestination.text, /^\[Minecraft · Sandbox\] native transition$/u);
+    assert.equal(deferred.mock.callCount(), count);
   } finally {
     await world.stop();
   }

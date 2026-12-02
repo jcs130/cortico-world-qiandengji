@@ -7,7 +7,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
 import { communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
 import { createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
 import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
@@ -248,19 +248,21 @@ const definition: WorldDefinition<Options> = {
         const log = worldHost.log;
         const lease = Symbol(context.id);
         const current = () => active?.lease === lease;
-        let pendingScene: { key: string; at: number; after: number } | undefined;
+        let pendingScene: { key: string; at: number; after: number; transition: boolean } | undefined;
         let lastScene: { key: string; at: number } | undefined;
-        const armScene = (key: string | undefined, eventTime?: string) => {
+        let transitionResample: { key: string; after: number } | undefined;
+        const armScene = (key: string | undefined, eventTime?: string, transition = false) => {
           const now = Date.now();
           if (!key) return;
           const observedAt = eventTime ? Date.parse(eventTime) : NaN;
           const after = Number.isFinite(observedAt) ? observedAt : now - 1500;
           if (pendingScene?.key === key && now - pendingScene.at < 300_000) {
             pendingScene.after = Math.max(pendingScene.after, after);
+            pendingScene.transition ||= transition;
             return;
           }
           if (lastScene?.key === key && now - lastScene.at < 10_000) return;
-          const ticket = { key, at: now, after };
+          const ticket = { key, at: now, after, transition };
           pendingScene = ticket;
           const meta: Record<string, unknown> = { ...instanceScope, world: key };
           worldHost.pushDeferred({
@@ -271,17 +273,31 @@ const definition: WorldDefinition<Options> = {
               if (!current()) return null;
               const status = body.status();
               const scope = observedScope(instanceScope, status.facts);
-              if (status.connection?.ready !== true || scope.world !== key) return null;
               // The native engine refreshes its own facts cache. An immediate
-              // cue can arrive first; skip the older scene instead of delaying
-              // the cue or calling a model-visible read tool to refresh it.
-              const scene = currentScene(status.facts, Math.max(ticket.after, Date.now() - 1500));
-              if (!scene) return null;
+              // cue can arrive first. Retry a world transition once on an
+              // attested fact sample, without refreshing through a tool call.
+              const scene = status.connection?.ready === true && scope.world === key
+                ? currentScene(status.facts, Math.max(ticket.after, Date.now() - 1500)) : null;
+              if (!scene) {
+                if (ticket.transition) transitionResample = { key, after: ticket.after };
+                return null;
+              }
               lastScene = { key, at: Date.now() };
               Object.assign(meta, scope);
               return `${scopePrefix(scope)} [当前现场]\n${scene}`;
             },
           }, { trigger: 'piggyback' });
+        };
+        const rearmTransitionScene = (status: ReturnType<MinecraftAgentClient['status']>) => {
+          if (!transitionResample || status.connection?.ready !== true) return;
+          const sample = status.facts;
+          const sampledAt = sample?.decisionStability?.sampledAtMs ?? sample?.decision?.sampledAtMs;
+          if (typeof sampledAt !== 'number' || !Number.isFinite(sampledAt)
+            || sampledAt < Math.max(transitionResample.after, Date.now() - 1500)
+            || observedScope(instanceScope, sample).world !== transitionResample.key) return;
+          const { key, after } = transitionResample;
+          transitionResample = undefined;
+          armScene(key, new Date(after).toISOString());
         };
         const decisions = minecraftSystem1(cfg, worldHost, context.secret);
         const body = createPackClient({
@@ -293,16 +309,24 @@ const definition: WorldDefinition<Options> = {
           eventObservers: [(event, facts) => {
             if (!current() || event.run !== body.journal.run) return;
             const normalized = packHostEvent(event, serverPack);
+            const transition = nativeWorldTransition(normalized);
+            if (transition) {
+              transitionResample = undefined;
+              pendingScene = undefined;
+              lastScene = undefined;
+            } else if (transitionResample) rearmTransitionScene(body.status());
             const message = minecraftCommunicationEvent(normalized);
             if (!message) {
               const observation = minecraftObservation(normalized);
               if (!observation) return;
-              const scope = observedScope(instanceScope, facts());
-              if (observation.deliver !== false) armScene(scope.world, event.ts);
+              const scope = observedScope(instanceScope, facts(),
+                transition ? { key: transition.to, source: 'vanilla-respawn' } : undefined);
+              if (observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
               void worldHost.pushEvent({
                 type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
                 senderKey: observation.senderKey ?? context.id, text: `${scopePrefix(scope)} ${observation.text}`,
-                meta: { ...scope, ...observation.meta, nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
+                meta: { ...scope, ...observation.meta, ...(transition ? { worldTransition: transition } : {}),
+                  nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
               }, { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
               return;
             }
@@ -331,6 +355,7 @@ const definition: WorldDefinition<Options> = {
           const ts = new Date(native.observedAt).toISOString();
           const scopeId = createHash('sha256').update(JSON.stringify([body.journal.run, instanceScope.scope, native.scopeId])).digest('hex');
           const scope = observedScope(instanceScope, status.facts);
+          rearmTransitionScene(status);
           const dimension = scope.world ? status.facts?.world?.dimensionType : undefined;
           void worldHost.pushEvent({ type: GAME_ACTIVITY, ts, source: context.id, origin: 'internal',
             text: '', meta: { ...scope, ...(dimension ? { dimension } : {}),
