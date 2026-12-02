@@ -7,6 +7,7 @@ export const SYSTEM = 'mc-task-agent.system';
 export const ANALYSIS = 'mc-task-agent.analysis';
 export const CHAT_INTENT = 'mc-task-agent.chat.intent';
 export const CHAT_REPLY = 'mc-task-agent.chat.reply';
+export const MEMORY = 'mc-task-agent.memory';
 
 const OBSERVATIONS = new Set([
   'minecraft.event', 'minecraft.world', 'minecraft.enter', 'minecraft.leave', 'minecraft.task', 'minecraft.method',
@@ -44,6 +45,15 @@ export function minecraftObservation(event: EventEnvelope): Observation | null {
     const receipt = event.meta.analysis as Record<string, unknown>;
     return { type: ANALYSIS, text: bound(event.text, 1360), trigger: event.trigger ?? 'debounce' as const,
       meta: { analysis: { jobId: receipt.jobId, kind: receipt.kind, status: receipt.status } } };
+  }
+  if (event.type === 'minecraft.memory') {
+    const mem = event.meta?.gamePlayerMemory as Record<string, unknown> | undefined;
+    if (mem?.protocol === 'agent-mc/player-memory/v1' && mem.localOnly === true && mem.historical === true
+      && mem.currentWorldVerified === false && Array.isArray(mem.entries) && mem.entries.length > 0) {
+      return { type: MEMORY, text: bound(event.text, 1000), trigger: 'piggyback',
+        meta: { gamePlayerMemory: mem } };
+    }
+    return null;
   }
   if (!OBSERVATIONS.has(event.type)) return null;
   if (event.execution) {

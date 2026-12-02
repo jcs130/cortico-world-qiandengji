@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EventEnvelope } from 'agent-mc-world/client';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, minecraftObservation, OBSERVATION, SYSTEM } from '../src/observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, SYSTEM } from '../src/observation.ts';
 
 const now = '2026-11-30T06:00:00.000Z';
 function event(type: string, extra: Partial<EventEnvelope> = {}): EventEnvelope {
@@ -22,6 +22,23 @@ test('archived, private transport and high-frequency progress stay out of the ob
   for (const type of ['minecraft.chat', 'minecraft.voice', 'minecraft.task.progress', 'minecraft.memory']) {
     assert.equal(minecraftObservation(event(type)), null);
   }
+  assert.equal(minecraftObservation(event('minecraft.memory', {
+    meta: { gamePlayerMemory: { playerName: 'Alex', entries: [] } },
+  })), null);
+  const matched = { protocol: 'agent-mc/player-memory/v1', localOnly: true, historical: true, currentWorldVerified: false,
+    playerName: 'Alex', entries: [{ id: 'note-1', revision: 1, summary: 'Helped build base' }] };
+  assert.deepEqual(minecraftObservation(event('minecraft.memory', {
+    text: '[游戏玩家历史] 账号 Alex ...',
+    meta: { gamePlayerMemory: matched },
+  })), {
+    type: MEMORY,
+    text: '[游戏玩家历史] 账号 Alex ...',
+    trigger: 'piggyback',
+    meta: { gamePlayerMemory: matched },
+  });
+  assert.equal(minecraftObservation(event('minecraft.memory', {
+    meta: { gamePlayerMemory: { ...matched, localOnly: false } },
+  })), null);
 });
 
 test('server command feedback stays available as a system event without waking a conversation', () => {

@@ -5,7 +5,7 @@ import definition from '../src/index.ts';
 
 const baseRequired = [
   'mc_analyze', 'mc_bag', 'mc_blocked', 'mc_blueprint', 'mc_blueprint_submit', 'mc_chat', 'mc_check', 'mc_command', 'mc_desktop_result', 'mc_do', 'mc_escape',
-  'mc_goal', 'mc_help', 'mc_knowledge', 'mc_life', 'mc_map', 'mc_observe', 'mc_policy', 'mc_queue',
+  'mc_goal', 'mc_help', 'mc_knowledge', 'mc_life', 'mc_map', 'mc_memory', 'mc_observe', 'mc_policy', 'mc_queue',
   'mc_review_view', 'mc_scout', 'mc_script', 'mc_stop', 'mc_svc', 'mc_tool_help', 'mc_view_map', 'mc_voice',
 ];
 
@@ -42,10 +42,10 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
     const compact = JSON.stringify(exposed.find(tool => tool.name === name)!.parameters).length;
     assert.ok(compact < full / 2, `${name}: ${compact} vs. ${full}`);
   }
-  const activeDirect26 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
-  const direct26Chars = exposed.filter(t => activeDirect26.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
-  // The construction DSL adds a typed operation record to the existing catalog.
-  assert.ok(direct26Chars < 48500, `Expected active 26 tools < 48500 chars, got ${direct26Chars}`);
+  const activeDirect27 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
+  const direct27Chars = exposed.filter(t => activeDirect27.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
+  // Compact mc_memory is included alongside the construction DSL.
+  assert.ok(direct27Chars < 51500, `Expected active 27 tools < 51500 chars, got ${direct27Chars}`);
   const description = (name: string) => exposed.find(tool => tool.name === name)?.description ?? '';
   assert.match(description('mc_escape'), /ONLY for getting genuinely unstuck/);
   assert.match(description('mc_goal'), /directly establish its milestone result/);
@@ -64,6 +64,19 @@ test('a fresh World starts disabled with an empty custom connection and a compat
   assert.equal(options.presentationActivity, false);
   assert.equal(options.desktopInteraction, false);
   assert.equal(options.viewerPort, 0);
+  assert.equal(options.system1Endpoint, '');
+  assert.equal(options.retrievalEmbeddingsEndpoint, '');
+});
+
+test('exposes mixed retrieval, structured memory, and exact method promotion in the compact catalog', () => {
+  const tools = definition.describe?.tools ?? [];
+  const params = (name: string) => JSON.stringify(tools.find(tool => tool.name === name)?.parameters);
+  assert.match(params('mc_knowledge'), /"all"/u);
+  for (const name of ['mc_help', 'mc_tool_help']) assert.match(params(name), /"query"/u);
+  assert.match(params('mc_memory'), /"distill"/u);
+  assert.match(params('mc_script'), /"promote"/u);
+  assert.match(params('mc_script'), /"candidates"/u);
+  assert.equal(tools.filter(tool => tool.name === 'mc_choose').length, 1);
 });
 
 test('the compact construction catalog exposes both blueprint inputs and the exact review choices', () => {

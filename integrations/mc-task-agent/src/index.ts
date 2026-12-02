@@ -6,9 +6,9 @@ import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, minecraftObservation, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
-import { communicationNames, independentNames, qiandengjiTools, worldTools } from './tools.ts';
-import { minecraftHostServices } from './services.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
+import { communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
+import { minecraftHostServices, minecraftSystem1, system1Settings } from './services.ts';
 import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
 import { PUBLIC_SERVER_PRESETS, resolvePublicConnection } from './public-profile.ts';
 import { readSetupAuth, setupAuthPanel, setupServerGuidePanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLabel, setupLamps,
@@ -54,7 +54,10 @@ function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
 
 function settingsKey(cfg: Options): string {
   return JSON.stringify([cfg.clientConfig, cfg.scopeLabel, cfg.presentationActivity, cfg.desktopInteraction, cfg.serverPreset,
-    cfg.serverAddress, cfg.username, cfg.auth, cfg.version, cfg.loginConfigFile, cfg.viewerPort, cfg.viewerAssetsDir]);
+    cfg.serverAddress, cfg.username, cfg.auth, cfg.version, cfg.loginConfigFile, cfg.viewerPort, cfg.viewerAssetsDir,
+    cfg.memoryMode, cfg.memoryProvider, cfg.memoryEndpoint, cfg.memoryModel, cfg.memoryScopeId, cfg.memoryApiKeyEnv, cfg.memoryReadPreference,
+    cfg.system1Protocol, cfg.system1Endpoint, cfg.system1Model, cfg.system1ApiKeyEnv, cfg.system1TimeoutMs,
+    cfg.retrievalEmbeddingsEndpoint, cfg.retrievalEmbeddingsModel, cfg.retrievalEmbeddingsApiKeyEnv]);
 }
 
 function toWorldOutcome(reply: GameReply, body: MinecraftAgentClient, scope?: MinecraftScope) {
@@ -88,10 +91,11 @@ const definition: WorldDefinition<Options> = {
     if (typeof cfg.presentationActivity !== 'boolean') throw new Error('presentationActivity must be boolean.');
     if (typeof cfg.desktopInteraction !== 'boolean') throw new Error('desktopInteraction must be boolean.');
     if (!configured(cfg)) throw new Error('请先在设置的「联机版我的世界」选择服务器并填写游戏账号。');
+    system1Settings(cfg);
     selectedConnection(context);
   },
   describe: {
-    tools: [...worldTools, ...qiandengjiTools, desktopResultTool].map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
+    tools: [...worldTools, worldChoice, ...qiandengjiTools, desktopResultTool].map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
     events: [
       { type: GAME_CHAT, description: { zh: '同一游戏连接收到的玩家消息。', en: 'Player message from the same game connection.' } },
       { type: CHAT_INTENT, description: { zh: '对当前角色提出、需要进入主循环的游戏行动请求。', en: 'Directed player request for an action in this game connection.' } },
@@ -102,6 +106,7 @@ const definition: WorldDefinition<Options> = {
       { type: SYSTEM, description: { zh: '当前服务器的系统提示和命令反馈。', en: 'Current server notices and command feedback.' }, trigger: 'piggyback' },
       { type: ANALYSIS, description: { zh: '当前作用域内后台分析的终态。', en: 'Background analysis terminal in the current scope.' }, trigger: 'debounce' },
       { type: SNAPSHOT, description: { zh: '随事件批次采样当前位置、环境、身体与队列。', en: 'Current place, environment, body and queue sampled at event delivery.' }, trigger: 'piggyback', tags: ['snapshot'] },
+      { type: MEMORY, description: { zh: '命中本地游戏关系笔记时附带的历史摘要。', en: 'Historical relationship summary piggybacked when local game memory matches.' }, trigger: 'piggyback' },
       { type: EVIDENCE, description: { zh: '带服务器范围和动作编号的原生终态。', en: 'Scoped native action terminal with the original execution ID.' } },
     ],
   },
@@ -114,6 +119,7 @@ const definition: WorldDefinition<Options> = {
       log: Logger;
       settings: string;
       serverPack: ServerPack;
+      system1: boolean;
       desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
       turnId?: string;
@@ -180,7 +186,7 @@ const definition: WorldDefinition<Options> = {
         const qdj = mountedPack === 'qiandengji';
         const playReady = qdj && instance?.body.status().connection?.ready === true;
         const catalog = qdj ? worldTools.filter(tool => tool.name !== 'mc_escape') : worldTools;
-        const tools = [...catalog, ...(playReady ? qiandengjiTools : [])].map((tool): ReturnType<World['tools']>[number] => ({
+        const tools = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(playReady ? qiandengjiTools : [])].map((tool): ReturnType<World['tools']>[number] => ({
           ...tool,
           async handler(args, ctx) {
             if (!instance || !active) return { text: 'Minecraft World is not connected.', failed: true };
@@ -274,10 +280,12 @@ const definition: WorldDefinition<Options> = {
             },
           }, { trigger: 'piggyback' });
         };
+        const decisions = minecraftSystem1(cfg, worldHost, context.secret);
         const body = createPackClient({
           ...options, log, agentName: context.botName, timezone: context.timezone,
           autoAcknowledgeBarriers: true, modelFacts: worldHost.modelFacts,
           ...minecraftHostServices(worldHost, context.secret),
+          ...(decisions ? { decisions, decisionHistoricalContext: false } : {}),
           resolveBlob: handle => current() ? worldHost.blob(handle) : null,
           eventObservers: [(event, facts) => {
             if (!current() || event.run !== body.journal.run) return;
@@ -307,7 +315,7 @@ const definition: WorldDefinition<Options> = {
               .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
           }],
         }, serverPack);
-        const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg), serverPack,
+        const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
           ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
         active = instance;
         const sampleActivity = () => {

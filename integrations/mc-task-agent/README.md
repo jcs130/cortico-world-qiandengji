@@ -86,6 +86,24 @@ corepack pnpm --dir $extensions add $world
 - `mc_goal`、`mc_map` 和 `mc_blueprint` 记录当前世界里的目标、路标和蓝图。`mc_bag`、`mc_check`、`mc_view_map` 和 `mc_observe` 提供当前事实，`mc_stop` 中止动作。`mc_script {"api":"authoring"}` 展开共享核心的方法接口。服务器命令与逃脱行为由当前档案配置。
 - 昼夜和身体反射按原生优先级投递。现场摘要随该批次送达，读取早于事件的缓存时等待下次有效读数。任务动作为完成或受阻的原生结果，长程目标由主人格按事实判断。
 
+### 游戏记忆、资料检索和可选快决策
+
+新安装使用本地游戏记忆。`mc_knowledge {"source":"all","query":"坐船过海"}` 联合检索公开资料、当前服务器资料、本地记录与已保存的方法。`mc_help` 和 `mc_tool_help` 都支持 `query`，`mc_memory` 可单独查询或管理当前服务器范围的游戏记忆。已有私有档案继续使用原先配置的记忆后端。
+
+如需额外配置，以下字段放在 `worlds.mc-task-agent` 中。填写快决策地址后会挂载 `mc_choose`，按需把当前问题、候选和现场证据发送给所选服务。它返回建议，游戏动作由独立工具执行。
+
+```json
+{
+  "system1Protocol": "openai-responses",
+  "system1Endpoint": "https://gateway.example/v1/responses",
+  "system1Model": "fast-model",
+  "system1ApiKeyEnv": "MC_SYSTEM1_KEY",
+  "system1TimeoutMs": 1200
+}
+```
+
+也可填 `openai-chat` 和完整的 `/chat/completions` 地址，或填 `native` 和类型化决策服务的完整地址。可选 Embeddings 用于公开技能资料的重排，只发送短查询和公开候选描述，当前服务器笔记、历史方法和经验在本地排序。表单档案可填写 `retrievalEmbeddingsEndpoint`、`retrievalEmbeddingsModel` 和 `retrievalEmbeddingsApiKeyEnv`。已有 `clientConfig` 的部署在私有档案 `world.retrievalEmbeddings` 下填写 `endpoint`、`model` 和可选的 `apiKeyEnv`。地址须为 HTTPS 或本机 HTTP 完整 `/embeddings` 路径。填写凭据变量时，启动环境必须把该变量传给进程。两类服务地址留空即可使用本地检索和原有游戏决策。
+
 游戏内沟通使用 `mc_chat {"text":"我在工作台旁。"}` 发公屏，用 `mc_chat {"text":"我在工作台旁。","to":"PlayerName"}` 发给对应账号。`mc_voice` 负责附近语音，`mc_svc` 负责当前连接上的 Simple Voice Chat。`audio_handle` 可引用同一 Cortico 实例内已有的 PCM16 WAV。玩家聊天和转写进入 `mc-task-agent.chat`，系统消息和命令反馈随批次进入 `mc-task-agent.system`，发送回执仅归档在 `mc-task-agent.communication`。订阅端按 `source: mc-task-agent` 接收，动作终态见 `meta.execution`，原始日志可通过 `meta.bodyRun` 和 `meta.bodyCursor` 找回。
 
 原生 SVC 由客户端档案的 `world.simpleVoiceChat` 配置。要给公屏文字配音，可把 `publicChatArtifactUrl` 指向演出扩展的素材服务。发送回执记录的是本地传输，游戏接收端听感仍需实测。
