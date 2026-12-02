@@ -16,6 +16,21 @@ const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'explora
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
 
+interface WorldTransition { from: string | null; to: string | null; dimensionType: string | null }
+
+function worldKey(value: unknown): value is string | null {
+  return value === null || typeof value === 'string' && /^[a-z0-9_./:-]{1,160}$/u.test(value);
+}
+
+/** The native transition names the destination before the cached scene catches up. */
+export function nativeWorldTransition(event: Pick<EventEnvelope, 'type' | 'meta'>): WorldTransition | null {
+  const transition = event.meta?.worldTransition;
+  if (event.type !== 'minecraft.event' || !transition || typeof transition !== 'object'
+    || !('from' in transition) || !('to' in transition) || !('dimensionType' in transition)
+    || !worldKey(transition.from) || !worldKey(transition.to) || !worldKey(transition.dimensionType)) return null;
+  return { from: transition.from, to: transition.to, dimensionType: transition.dimensionType };
+}
+
 function bound(text: string, max: number): string {
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
 }
