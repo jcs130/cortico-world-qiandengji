@@ -75,6 +75,32 @@ test('a failed SDK startup disconnects the same body before trying again', async
   assert.equal(disconnect.mock.callCount(), 1);
 });
 
+test('construction submissions and exterior reviews pass through on the independent read/write lane', async t => {
+  const { world, host } = fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const call = t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'fixture result' }));
+  const signal = new AbortController().signal;
+  const submission = {
+    key: 'fixture', job_id: 'fixture-job', site_mode: 'new', size_xyz: [2, 1, 2],
+    ops: [{ op: 'set', at: [0, 0, 0], block: 'minecraft:oak_planks' }],
+  };
+  const review = { mode: 'third', focus: 'front entrance', purpose: 'build_critique' };
+  await world.start(host);
+  try {
+    for (const [name, args] of [['mc_blueprint_submit', submission], ['mc_review_view', review]] as const) {
+      const tool = world.tools().find(item => item.name === name)!;
+      await tool.handler(args, { role: 'main', round: 1, log: host.log, callId: name, signal });
+    }
+    assert.deepEqual(call.mock.calls.map(row => row.arguments), [
+      ['mc_blueprint_submit', submission, { requestId: 'mc_blueprint_submit', signal, turnId: undefined }],
+      ['mc_review_view', review, { requestId: 'mc_review_view', signal, turnId: undefined }],
+    ]);
+  } finally {
+    await world.stop();
+  }
+});
+
 test('Stage receives only verified scoped samples, archived without waking the Agent', async t => {
   const { world, host } = fixture(t, true);
   t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});

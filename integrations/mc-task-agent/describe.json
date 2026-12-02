@@ -3288,13 +3288,32 @@
     },
     {
       "name": "mc_review_view",
-      "description": "Read the current first-person view for visual review. Close opaque walls return a voxel observation; use force_image only for details. No body control.",
+      "description": "Review current scene visuals. Use first (default) or third for exterior. Overview needs a viewer restricted to seen terrain. Use purpose:build_critique for architectural feedback. No body control.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "force_image": {
             "type": "boolean"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "first",
+              "third",
+              "overview"
+            ]
+          },
+          "focus": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "general",
+              "build_critique"
+            ]
           }
         }
       },
@@ -3338,6 +3357,23 @@
             "type": "string",
             "maxLength": 200
           },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "first",
+              "third",
+              "overview"
+            ],
+            "description": "view only. Overview requires a viewer restricted to seen terrain."
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "general",
+              "build_critique"
+            ],
+            "description": "view only."
+          },
           "job_id": {
             "type": "string",
             "maxLength": 40
@@ -3353,7 +3389,7 @@
     },
     {
       "name": "mc_blueprint_submit",
-      "description": "Submit the current design job as one compact blueprint. A valid submission saves the design only; it does not build.",
+      "description": "Submit the current design job as one compact blueprint, either via declarative ops (preferred for buildings) or raw palette+layers. Saves the design only; does not build.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3380,6 +3416,183 @@
             "minItems": 3,
             "maxItems": 3
           },
+          "fill_default": {
+            "type": "string",
+            "enum": [
+              "air",
+              "structure_void"
+            ],
+            "description": "Ops background: new defaults to air, retrofit to structure_void."
+          },
+          "ops": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "type": "object",
+              "required": [
+                "op"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "op": {
+                  "type": "string",
+                  "enum": [
+                    "set",
+                    "fill",
+                    "walls",
+                    "frame",
+                    "gable_roof",
+                    "hip_roof",
+                    "window",
+                    "door",
+                    "staircase"
+                  ]
+                },
+                "from": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "block": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "corners": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "pillar": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "beam_x": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "beam_z": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "axis": {
+                  "type": "string",
+                  "enum": [
+                    "x",
+                    "z"
+                  ]
+                },
+                "stair": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "trim_stair": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "slab": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "gable_fill": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "facing": {
+                  "type": "string",
+                  "enum": [
+                    "north",
+                    "south",
+                    "west",
+                    "east"
+                  ]
+                },
+                "width": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                },
+                "height": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 64
+                },
+                "pane": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "sill": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "shutter": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "hinge": {
+                  "type": "string",
+                  "enum": [
+                    "left",
+                    "right"
+                  ]
+                },
+                "clear_front_back": {
+                  "type": "boolean"
+                },
+                "clear_headroom": {
+                  "type": "boolean"
+                },
+                "support": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "blend": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "block"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "block": {
+                        "type": "string",
+                        "maxLength": 512
+                      },
+                      "weight": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Local [x,y,z], inclusive from/to. Example: {op:\"fill\",from:[0,0,0],to:[4,0,4],block:\"stone\"}.…"
+          },
           "palette": {
             "type": "array",
             "items": {
@@ -3387,7 +3600,7 @@
             },
             "minItems": 1,
             "maxItems": 36,
-            "description": "Java block states in glyph order 0..9, then a..z. Use minecraft:structure_void for untouched cells."
+            "description": "Java block states in glyph order 0..9, then a..z (required only when using layers).…"
           },
           "layers": {
             "type": "array",
@@ -3402,9 +3615,7 @@
           "key",
           "job_id",
           "site_mode",
-          "size_xyz",
-          "palette",
-          "layers"
+          "size_xyz"
         ],
         "additionalProperties": false
       },
@@ -4997,14 +5208,6 @@
         "zh": "带服务器范围和动作编号的原生终态。",
         "en": "Scoped native action terminal with the original execution ID."
       }
-    }
-  ],
-  "prompts": [
-    {
-      "key": "worlds.mc-task-agent.envPrompt",
-      "title": "Minecraft World",
-      "role": "envPrompt",
-      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).\r\n\r\nUse `mc_do` with a short list of ordered skills, for example `{\"steps\":[{\"skill\":\"goto\",\"at\":[2,64,0]}]}`. The admission receipt identifies the task; `mc-task-agent.evidence` gives its actual outcome. Use `mc_queue` for ongoing work, `mc_stop` when the plan changes, and `mc_bag` or `mc_view_map` for current facts. Read a skill signature with `mc_help`, full tool parameters with `mc_tool_help {\"name\":\"mc_do\",\"full\":true}`, or use `mc_script {\"api\":\"authoring\"}` for an adaptive method.\r\n\r\nNames, places, work, and outcomes belong to their recorded server and world. Address the actual sender of `mc-task-agent.chat`; server feedback arrives in `mc-task-agent.system`. Use `mc_chat` or the available voice tool to speak in game.\r\n\r\n{{serverGuide}}\r\n\r\n{{desktopGuide}}\r\n"
     }
   ]
 }
