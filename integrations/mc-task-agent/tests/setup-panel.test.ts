@@ -27,12 +27,15 @@ test('stock World settings provide labeled server presets, blank advanced overri
   assert.equal(setupDefaults.memoryMode, 'local-vector');
   assert.equal(setupDefaults.memoryProvider, 'powercontext');
   assert.equal(setupDefaults.memoryReadPreference, 'balanced');
+  assert.equal(setupDefaults.system1CombatMode, 'off');
   assert.deepEqual(setupConfigOptions(fields[prefix + 'memoryMode']['x-options']!, 'en').map(row => row.value),
     ['local-vector', 'local', 'vector', 'remote']);
   assert.deepEqual(setupConfigOptions(fields[prefix + 'memoryProvider']['x-options']!, 'en').map(row => row.value),
     ['powercontext', 'mem0-platform', 'mem0-oss', 'bailian', 'http']);
   assert.deepEqual(setupConfigOptions(fields[prefix + 'memoryReadPreference']['x-options']!, 'en').map(row => row.value),
     ['balanced', 'local-first', 'remote-first']);
+  assert.deepEqual(setupConfigOptions(fields[prefix + 'system1CombatMode']['x-options']!, 'en').map(row => row.value),
+    ['off', 'shadow', 'act']);
   assert.deepEqual(setupConfigOptions('unknown', 'en'), []);
 });
 

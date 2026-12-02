@@ -5,10 +5,11 @@ import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
 import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
+import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
 import { communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
-import { minecraftHostServices, minecraftSystem1, system1Settings } from './services.ts';
+import { createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
 import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
 import { PUBLIC_SERVER_PRESETS, resolvePublicConnection } from './public-profile.ts';
 import { readSetupAuth, setupAuthPanel, setupServerGuidePanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLabel, setupLamps,
@@ -56,7 +57,7 @@ function settingsKey(cfg: Options): string {
   return JSON.stringify([cfg.clientConfig, cfg.scopeLabel, cfg.presentationActivity, cfg.desktopInteraction, cfg.serverPreset,
     cfg.serverAddress, cfg.username, cfg.auth, cfg.version, cfg.loginConfigFile, cfg.viewerPort, cfg.viewerAssetsDir,
     cfg.memoryMode, cfg.memoryProvider, cfg.memoryEndpoint, cfg.memoryModel, cfg.memoryScopeId, cfg.memoryApiKeyEnv, cfg.memoryReadPreference,
-    cfg.system1Protocol, cfg.system1Endpoint, cfg.system1Model, cfg.system1ApiKeyEnv, cfg.system1TimeoutMs,
+    cfg.system1Protocol, cfg.system1Endpoint, cfg.system1Model, cfg.system1ApiKeyEnv, cfg.system1TimeoutMs, cfg.system1CombatMode,
     cfg.retrievalEmbeddingsEndpoint, cfg.retrievalEmbeddingsModel, cfg.retrievalEmbeddingsApiKeyEnv]);
 }
 
@@ -92,6 +93,7 @@ const definition: WorldDefinition<Options> = {
     if (typeof cfg.desktopInteraction !== 'boolean') throw new Error('desktopInteraction must be boolean.');
     if (!configured(cfg)) throw new Error('请先在设置的「联机版我的世界」选择服务器并填写游戏账号。');
     system1Settings(cfg);
+    validateSystem1CombatMode(cfg);
     selectedConnection(context);
   },
   describe: {
@@ -120,6 +122,7 @@ const definition: WorldDefinition<Options> = {
       settings: string;
       serverPack: ServerPack;
       system1: boolean;
+      combatDriver?: HostCombatDriver | null;
       desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
       turnId?: string;
@@ -315,7 +318,9 @@ const definition: WorldDefinition<Options> = {
               .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
           }],
         }, serverPack);
+        const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
         const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
+          combatDriver,
           ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
         active = instance;
         const sampleActivity = () => {
@@ -335,6 +340,7 @@ const definition: WorldDefinition<Options> = {
         try {
           await body.connect();
           if (current()) {
+            combatDriver?.start();
             armScene(observedScope(instanceScope, body.status().facts).world);
             if (cfg.presentationActivity) {
               sampleActivity();
@@ -344,6 +350,7 @@ const definition: WorldDefinition<Options> = {
           }
         }
         catch (error) {
+          combatDriver?.stop();
           if (current()) {
             active = undefined;
             await body.disconnect().catch(cleanup => log.warn('Minecraft startup cleanup failed', { error: String(cleanup) }));
@@ -355,6 +362,7 @@ const definition: WorldDefinition<Options> = {
         const previous = active;
         active = undefined;
         clearInterval(previous?.activityTimer);
+        previous?.combatDriver?.stop();
         await previous?.body.disconnect();
       },
     };

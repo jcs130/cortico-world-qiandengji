@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import type { WorldContext } from 'cortico/world.ts';
 import { MinecraftAgentClient, nullLogger } from 'agent-mc-world/client';
 import definition from '../src/index.ts';
+import { createSystem1CombatDriver } from '../src/services.ts';
 
 type World = ReturnType<typeof definition.create>;
 
@@ -177,4 +178,46 @@ test('mc_memory runs on the independent lane without blocking main body turns', 
   } finally {
     await world.stop();
   }
+});
+
+test('System 1 combat driver stays disabled by default and polls hostTactics in shadow/act modes when System 1 is configured', async t => {
+  const { host } = fixture(t);
+  const calls: Array<Record<string, unknown>> = [];
+  const fakeBody = {
+    async hostTactics(args: { battlefield: true } | { choice: Record<string, unknown> }) {
+      calls.push(args);
+      return { text: '{}' };
+    },
+  };
+  const fakeDecisions = {
+    async request() {
+      return { answers: {}, model: 'fixture', latency_ms: 5 };
+    },
+  };
+
+  assert.equal(createSystem1CombatDriver({ system1CombatMode: 'off', system1TimeoutMs: 1200 }, fakeBody, fakeDecisions, undefined, host.log), null);
+  assert.equal(createSystem1CombatDriver({ system1CombatMode: 'act', system1TimeoutMs: 1200 }, fakeBody, undefined, undefined, host.log), null);
+
+  const driver = createSystem1CombatDriver({ system1CombatMode: 'shadow', system1TimeoutMs: 1200 }, fakeBody, fakeDecisions, undefined, host.log);
+  assert.ok(driver);
+  driver.start();
+  await new Promise(r => setTimeout(r, 25));
+  driver.stop();
+  assert.deepEqual(calls[0], { battlefield: true });
+
+  // World lifecycle also starts and stops the wired HostCombatDriver when system1CombatMode is shadow/act
+  const { world, host: liveHost } = fixture(t, false, {
+    system1Protocol: 'native',
+    system1Endpoint: 'http://127.0.0.1:4000/v1/systemone',
+    system1Model: 'fixture',
+    system1CombatMode: 'shadow',
+  });
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const hostTactics = t.mock.method(MinecraftAgentClient.prototype, 'hostTactics', async () => ({ text: '{}' }));
+  await world.start(liveHost);
+  await new Promise(r => setTimeout(r, 25));
+  await world.stop();
+  assert.ok(hostTactics.mock.callCount() >= 1);
+  assert.deepEqual(hostTactics.mock.calls[0]?.arguments[0], { battlefield: true });
 });

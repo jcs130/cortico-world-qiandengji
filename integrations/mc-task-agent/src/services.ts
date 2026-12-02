@@ -1,6 +1,6 @@
 import type { WorldDefinition } from 'cortico/world.ts';
-import { createMinecraftChatModel, createMinecraftSceneModel, type MinecraftClientOptions } from 'agent-mc-world/client';
-import { createDecisionPort, type UnifiedDecisionSettings } from 'agent-mc-world/decisions';
+import { createMinecraftChatModel, createMinecraftSceneModel, type Logger, type MinecraftAgentClient, type MinecraftClientOptions } from 'agent-mc-world/client';
+import { createDecisionPort, HostCombatDriver, type CombatDecisionConfig, type UnifiedDecisionSettings } from 'agent-mc-world/decisions';
 import type { SetupOptions } from './setup-panel.ts';
 
 type WorldHost = Parameters<ReturnType<WorldDefinition['create']>['start']>[0];
@@ -48,6 +48,49 @@ export function minecraftSystem1(cfg: SetupOptions, host: WorldHost, secret: (na
       }
     },
   });
+}
+
+export function validateSystem1CombatMode(cfg: Pick<SetupOptions, 'system1CombatMode'>): 'off' | 'shadow' | 'act' {
+  const mode = cfg.system1CombatMode ?? 'off';
+  if (mode !== 'off' && mode !== 'shadow' && mode !== 'act') {
+    throw new Error('System 1 combat mode must be off, shadow, or act.');
+  }
+  return mode;
+}
+
+/** Optional host-side System 1 tactical loop; requires an explicit decision port and remains read-only in shadow mode. */
+export function createSystem1CombatDriver(
+  cfg: Pick<SetupOptions, 'system1CombatMode' | 'system1TimeoutMs'>,
+  body: Pick<MinecraftAgentClient, 'hostTactics'>,
+  decisions: MinecraftClientOptions['decisions'],
+  combatOptions: Partial<CombatDecisionConfig> | undefined,
+  log: Logger,
+): HostCombatDriver | null {
+  const mode = validateSystem1CombatMode(cfg);
+  if (!decisions || mode === 'off') return null;
+  const timeoutMs = Math.max(100, Math.min(cfg.system1TimeoutMs ?? 1200, 600));
+  return new HostCombatDriver(
+    () => ({
+      combatOptions,
+      hostDecisions: {
+        combat: {
+          enabled: true,
+          mode,
+          connection: 'host',
+          timeoutMs,
+          minIntervalMs: 750,
+          maxAgeMs: 500,
+          minConfidence: 0.55,
+          minMargin: 0.1,
+        },
+      },
+    }),
+    {
+      call: (args, signal) => body.hostTactics(args as { battlefield: true } | { choice: Record<string, unknown> }, { signal }),
+      report: (event, data) => log.info('Minecraft System 1 combat decision', { event: `mc-task-agent.system1.combat.${event}`, data }),
+      decisions,
+    },
+  );
 }
 
 /** Preserve deployment-selected specialist routes without bringing provider settings into the World prefix. */
