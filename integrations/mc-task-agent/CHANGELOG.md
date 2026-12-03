@@ -1,3 +1,7 @@
+## 0.1.0-rc.20
+
+- 固定共享 Minecraft 核心 `0.5.7-rc.160-preview.219`：修复协议 `>= 773`（含 `1.21.11` / `774` 与 `26.2`）下 `SlotComponent.bees` 缺少 `TypedEntityData` `varint` 实体类型 ID 前缀导致的 `entity_metadata` 错位断线（`array size is abnormally large, not reading: 168493065`）。
+
 ## 0.1.0-rc.19
 
 - 固定共享 Minecraft 核心 `0.5.7-rc.160-preview.218`：建造占格失败内联具体占格方块、熔炼缺燃料/非炉子坐标提示可用燃料与附近炉位，并将 `mc_observe` 标为 `snapshot` 避免历史体素读数长期占用上下文。
