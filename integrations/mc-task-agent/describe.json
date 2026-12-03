@@ -3201,7 +3201,8 @@
         }
       },
       "tags": [
-        "read"
+        "read",
+        "snapshot"
       ]
     },
     {
