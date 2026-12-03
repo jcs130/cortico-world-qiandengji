@@ -125,6 +125,7 @@ const definition: WorldDefinition<Options> = {
       combatDriver?: HostCombatDriver | null;
       desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
+      noteBodyActivity?: (terminalAtMs?: number) => void;
       turnId?: string;
       closingTurn?: Promise<void>;
     }
@@ -216,6 +217,9 @@ const definition: WorldDefinition<Options> = {
             if (instance !== active || !sameGeneration(generation, body.executionState())) {
               return { text: 'Minecraft connection changed. Recheck the current scene before acting again.', failed: true };
             }
+            if (!reply.failed && (tool.name === 'mc_do' || tool.name === 'mc_stop' || tool.name === 'mc_script')) {
+              instance.noteBodyActivity?.();
+            }
             // API 6 can end a turn only at tool-definition level. Release a
             // dynamic SDK boundary after its failed receipt so official Cortico
             // can read the evidence and correct the next tool call.
@@ -300,8 +304,12 @@ const definition: WorldDefinition<Options> = {
           armScene(key, new Date(after).toISOString());
         };
         const decisions = minecraftSystem1(cfg, worldHost, context.secret);
-        const idleWake = new IdleReadinessWakePolicy();
+        const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 60_000, retryAfterCueMs: 120_000 });
         let idleSinceMs: number | null = null;
+        const noteBodyActivity = (terminalAtMs?: number) => {
+          idleWake.reset();
+          idleSinceMs = terminalAtMs ?? null;
+        };
         const body = createPackClient({
           ...options, log, agentName: context.botName, timezone: context.timezone,
           autoAcknowledgeBarriers: true, modelFacts: worldHost.modelFacts,
@@ -316,9 +324,11 @@ const definition: WorldDefinition<Options> = {
               transitionResample = undefined;
               pendingScene = undefined;
               lastScene = undefined;
-              idleWake.reset();
-              idleSinceMs = null;
+              noteBodyActivity();
             } else if (transitionResample) rearmTransitionScene(body.status());
+            if (normalized.type === 'minecraft.task') {
+              noteBodyActivity(normalized.execution?.terminal ? Date.now() : undefined);
+            }
             const message = minecraftCommunicationEvent(normalized);
             if (!message) {
               const observation = minecraftObservation(normalized);
@@ -348,7 +358,7 @@ const definition: WorldDefinition<Options> = {
         }, serverPack);
         const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
         const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
-          combatDriver,
+          combatDriver, noteBodyActivity,
           ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
         active = instance;
         const pollActivity = () => {

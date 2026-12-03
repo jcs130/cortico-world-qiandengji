@@ -11,5 +11,5 @@ allowBuilds:
   esbuild: true
 
 overrides:
-  agent-mc-world: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.217/agent-mc-world-0.5.7-rc.160-preview.217.tgz
+  agent-mc-world: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.218/agent-mc-world-0.5.7-rc.160-preview.218.tgz
   vec3: 0.2.0

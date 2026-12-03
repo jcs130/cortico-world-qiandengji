@@ -321,36 +321,94 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
   try {
     assert.equal(push.mock.callCount(), 0);
 
-    t.mock.timers.tick(85_000);
+    t.mock.timers.tick(55_000);
     assert.equal(push.mock.callCount(), 0);
 
-    // 90s continuous idle emits 'initial' flush cue
+    // 60s continuous idle emits 'initial' flush cue
     t.mock.timers.tick(5_000);
     assert.equal(push.mock.callCount(), 1);
     const [initialEvent, initialOpts] = push.mock.calls[0].arguments;
     assert.equal(initialEvent.type, 'mc-task-agent.observation');
     assert.deepEqual(initialOpts, { trigger: 'flush' });
     assert.equal(initialEvent.meta?.idleReadinessCue, 'initial');
-    assert.equal(initialEvent.meta?.idleSeconds, 90);
+    assert.equal(initialEvent.meta?.idleSeconds, 60);
     assert.match(initialEvent.text, /身体已原地空闲约 1 分钟/);
 
-    // 180s later emits single 'retry' flush cue, then stays quiet
-    t.mock.timers.tick(180_000);
+    // 120s later emits single 'retry' flush cue, then stays quiet
+    t.mock.timers.tick(120_000);
     assert.equal(push.mock.callCount(), 2);
     assert.equal(push.mock.calls[1].arguments[0].meta?.idleReadinessCue, 'retry');
 
     t.mock.timers.tick(300_000);
     assert.equal(push.mock.callCount(), 2);
 
-    // Body becomes busy then idle again -> resets for a new 'initial' cue 90s after the first idle sample
+    // Body becomes busy then idle again -> resets for a new 'initial' cue 60s after the first idle sample
     mode = 'busy';
     t.mock.timers.tick(5_000);
     mode = 'idle';
     t.mock.timers.tick(5_000); // first idle sample initializes idleSinceMs
     assert.equal(push.mock.callCount(), 2);
-    t.mock.timers.tick(90_000);
+    t.mock.timers.tick(60_000);
     assert.equal(push.mock.callCount(), 3);
     assert.equal(push.mock.calls[2].arguments[0].meta?.idleReadinessCue, 'initial');
+  } finally {
+    await world.stop();
+  }
+});
+
+test('IdleReadinessWakePolicy resets immediately on native minecraft.task events and accepted mc_do calls between 5s polls', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 2_000_000 });
+  const { world, host } = fixture(t, false);
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'Task accepted', failed: false }));
+  const facts: WorldRequestFacts = {
+    world: { schema: 'agent-mc-world-identity/v1', key: 'minecraft:world_new', uuid: null, instanceId: null, dimensionType: 'overworld',
+      source: 'vanilla-login', revision: 1, observedAt: null },
+    text: 'scene', snapshotTypes: [], parts: [{ key: 'place', text: 'scene' }],
+  };
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
+    connection: { ready: true },
+    facts: {
+      ...facts,
+      performanceActivity: { mode: 'idle', observedAt: Date.now(), activityId: 'act:idle', scopeId: 'native-scope' },
+    },
+  }));
+  const push = t.mock.method(host, 'pushEvent');
+  await world.start(host);
+  try {
+    const body = connect.mock.calls[0].this as unknown as { journal: { run: string }; options: MinecraftClientOptions };
+    const observe = body.options.eventObservers![0];
+
+    // 1) Tick 55s (just before 60s threshold), then dispatch accepted mc_do between 5s polls
+    t.mock.timers.tick(55_000);
+    assert.equal(push.mock.callCount(), 0);
+    const mcDo = world.tools().find(item => item.name === 'mc_do')!;
+    await mcDo.handler({ steps: [{ skill: 'goto', at: [1, 64, 1] }] }, { role: 'main', log: host.log });
+
+    // Next 5s poll starts a fresh idle window instead of firing at original 60s
+    t.mock.timers.tick(5_000);
+    assert.equal(push.mock.callCount(), 0);
+
+    // 2) Tick 50s into fresh window, then emit a native non-terminal minecraft.task event between polls
+    t.mock.timers.tick(50_000);
+    observe({
+      source: 'minecraft', protocol: 'agent-mc/v1', ts: new Date().toISOString(), run: body.journal.run, cursor: 101,
+      type: 'minecraft.task', text: 'working', origin: 'external', contextDelivery: 'deliver',
+      execution: { id: 'task-1', kind: 'task', phase: 'running', terminal: false },
+    } as EventEnvelope, () => facts);
+
+    // First poll at +5s initializes fresh idle window; second +5s poll stays quiet
+    t.mock.timers.tick(5_000);
+    t.mock.timers.tick(5_000);
+    assert.equal(push.mock.callCount(), 0);
+
+    // 55s after reset poll is still quiet, 60s after reset poll fires 'initial'
+    t.mock.timers.tick(50_000);
+    assert.equal(push.mock.callCount(), 0);
+    t.mock.timers.tick(5_000);
+    assert.equal(push.mock.callCount(), 1);
+    assert.equal(push.mock.calls[0].arguments[0].meta?.idleReadinessCue, 'initial');
   } finally {
     await world.stop();
   }
