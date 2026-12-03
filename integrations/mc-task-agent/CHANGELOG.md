@@ -1,3 +1,7 @@
+## 0.1.0-rc.21
+
+- 固定共享 Minecraft 核心 `0.5.7-rc.160-preview.221`：新增持久化自建临时垫脚账本与 `cleanup` 安全 `walkOnly` 走近拆净（含先挪离柱顶再自顶向下拆）、`excavate` 遮挡走近复检、蓝图按 `stopAfter` 分层清场、1.21.11 轻植被自动清理、外圈 2 格寻路垫脚高惩罚及直接 `build` 自动清自有临时垫脚。
+
 ## 0.1.0-rc.20
 
 - 固定共享 Minecraft 核心 `0.5.7-rc.160-preview.219`：修复协议 `>= 773`（含 `1.21.11` / `774` 与 `26.2`）下 `SlotComponent.bees` 缺少 `TypedEntityData` `varint` 实体类型 ID 前缀导致的 `entity_metadata` 错位断线（`array size is abnormally large, not reading: 168493065`）。
