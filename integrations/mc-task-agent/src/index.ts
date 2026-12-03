@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
 import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
-import { type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
+import { IdleReadinessWakePolicy, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
@@ -300,6 +300,8 @@ const definition: WorldDefinition<Options> = {
           armScene(key, new Date(after).toISOString());
         };
         const decisions = minecraftSystem1(cfg, worldHost, context.secret);
+        const idleWake = new IdleReadinessWakePolicy();
+        let idleSinceMs: number | null = null;
         const body = createPackClient({
           ...options, log, agentName: context.botName, timezone: context.timezone,
           autoAcknowledgeBarriers: true, modelFacts: worldHost.modelFacts,
@@ -314,6 +316,8 @@ const definition: WorldDefinition<Options> = {
               transitionResample = undefined;
               pendingScene = undefined;
               lastScene = undefined;
+              idleWake.reset();
+              idleSinceMs = null;
             } else if (transitionResample) rearmTransitionScene(body.status());
             const message = minecraftCommunicationEvent(normalized);
             if (!message) {
@@ -347,31 +351,51 @@ const definition: WorldDefinition<Options> = {
           combatDriver,
           ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
         active = instance;
-        const sampleActivity = () => {
+        const pollActivity = () => {
           if (!current()) return;
           const status = body.status();
-          const native = status.facts?.performanceActivity;
-          if (status.connection?.ready !== true || !native || !Number.isFinite(native.observedAt)) return;
-          const ts = new Date(native.observedAt).toISOString();
-          const scopeId = createHash('sha256').update(JSON.stringify([body.journal.run, instanceScope.scope, native.scopeId])).digest('hex');
-          const scope = observedScope(instanceScope, status.facts);
           rearmTransitionScene(status);
+          if (status.connection?.ready !== true) {
+            idleWake.sample({ nowMs: Date.now(), ready: false, busy: false });
+            idleSinceMs = null;
+            return;
+          }
+          const native = status.facts?.performanceActivity;
+          if (!native || !Number.isFinite(native.observedAt)) return;
+          const ts = new Date(native.observedAt).toISOString();
+          const scope = observedScope(instanceScope, status.facts);
           const dimension = scope.world ? status.facts?.world?.dimensionType : undefined;
-          void worldHost.pushEvent({ type: GAME_ACTIVITY, ts, source: context.id, origin: 'internal',
-            text: '', meta: { ...scope, ...(dimension ? { dimension } : {}),
-              performanceActivity: { ...native, scopeId, source: context.id } },
-          }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
+          if (cfg.presentationActivity) {
+            const scopeId = createHash('sha256').update(JSON.stringify([body.journal.run, instanceScope.scope, native.scopeId])).digest('hex');
+            void worldHost.pushEvent({ type: GAME_ACTIVITY, ts, source: context.id, origin: 'internal',
+              text: '', meta: { ...scope, ...(dimension ? { dimension } : {}),
+                performanceActivity: { ...native, scopeId, source: context.id } },
+            }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
+          }
+          const busy = native.mode !== 'idle';
+          if (busy) idleSinceMs = null;
+          else idleSinceMs ??= native.observedAt;
+          const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy });
+          if (cue) {
+            const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
+            const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
+            armScene(scope.world, ts);
+            void worldHost.pushEvent({
+              type: OBSERVATION, ts, source: context.id, origin: 'external',
+              senderKey: context.id,
+              text: `${scopePrefix(scope)} [Minecraft] 当前无执行中或排队任务，身体已原地空闲约 ${duration}。`,
+              meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
+            }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
+          }
         };
         try {
           await body.connect();
           if (current()) {
             combatDriver?.start();
             armScene(observedScope(instanceScope, body.status().facts).world);
-            if (cfg.presentationActivity) {
-              sampleActivity();
-              instance.activityTimer = setInterval(sampleActivity, 5000);
-              instance.activityTimer.unref();
-            }
+            pollActivity();
+            instance.activityTimer = setInterval(pollActivity, 5000);
+            instance.activityTimer.unref();
           }
         }
         catch (error) {
