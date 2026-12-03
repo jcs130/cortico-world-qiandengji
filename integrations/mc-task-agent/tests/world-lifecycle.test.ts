@@ -302,3 +302,56 @@ test('System 1 combat driver stays disabled by default and polls hostTactics in 
   assert.ok(hostTactics.mock.callCount() >= 1);
   assert.deepEqual(hostTactics.mock.calls[0]?.arguments[0], { battlefield: true });
 });
+
+test('IdleReadinessWakePolicy flushes bounded initial and retry cues during continuous body idle even without presentationActivity', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const { world, host } = fixture(t, false);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  let mode: 'idle' | 'busy' = 'idle';
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
+    connection: { ready: true },
+    facts: {
+      world: { key: 'minecraft:world_new', source: 'vanilla-login', dimensionType: 'minecraft:overworld' },
+      performanceActivity: { mode, observedAt: Date.now(), activityId: `act:${mode}`, scopeId: 'native-scope' },
+    },
+  }));
+  const push = t.mock.method(host, 'pushEvent');
+  await world.start(host);
+  try {
+    assert.equal(push.mock.callCount(), 0);
+
+    t.mock.timers.tick(85_000);
+    assert.equal(push.mock.callCount(), 0);
+
+    // 90s continuous idle emits 'initial' flush cue
+    t.mock.timers.tick(5_000);
+    assert.equal(push.mock.callCount(), 1);
+    const [initialEvent, initialOpts] = push.mock.calls[0].arguments;
+    assert.equal(initialEvent.type, 'mc-task-agent.observation');
+    assert.deepEqual(initialOpts, { trigger: 'flush' });
+    assert.equal(initialEvent.meta?.idleReadinessCue, 'initial');
+    assert.equal(initialEvent.meta?.idleSeconds, 90);
+    assert.match(initialEvent.text, /身体已原地空闲约 1 分钟/);
+
+    // 180s later emits single 'retry' flush cue, then stays quiet
+    t.mock.timers.tick(180_000);
+    assert.equal(push.mock.callCount(), 2);
+    assert.equal(push.mock.calls[1].arguments[0].meta?.idleReadinessCue, 'retry');
+
+    t.mock.timers.tick(300_000);
+    assert.equal(push.mock.callCount(), 2);
+
+    // Body becomes busy then idle again -> resets for a new 'initial' cue 90s after the first idle sample
+    mode = 'busy';
+    t.mock.timers.tick(5_000);
+    mode = 'idle';
+    t.mock.timers.tick(5_000); // first idle sample initializes idleSinceMs
+    assert.equal(push.mock.callCount(), 2);
+    t.mock.timers.tick(90_000);
+    assert.equal(push.mock.callCount(), 3);
+    assert.equal(push.mock.calls[2].arguments[0].meta?.idleReadinessCue, 'initial');
+  } finally {
+    await world.stop();
+  }
+});
