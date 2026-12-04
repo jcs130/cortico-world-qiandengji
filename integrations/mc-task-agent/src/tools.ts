@@ -31,6 +31,12 @@ const discoveryDescriptions: Record<string, string> = {
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
 };
 
+const denseCompactNames = new Set([
+  'mc_do', 'mc_goal', 'mc_scout', 'mc_script', 'mc_policy',
+  'mc_blueprint', 'mc_blueprint_submit', 'mc_observe', 'mc_memory',
+  'mc_bag', 'mc_map',
+]);
+
 export const worldTools = [
   ...directNames.map(name => {
     const tool = MINECRAFT_TOOL_DECLS.find(declaration => declaration.name === name);
@@ -41,14 +47,21 @@ export const worldTools = [
 ].map(({ name, description, parameters, tags, barrierAfter, interruptible, endsTurn }) => {
   const documented = (discoveryDescriptions[name] ?? description).replaceAll('minecraft.task event', 'mc-task-agent.evidence event')
     .replaceAll('minecraft.analysis', 'mc-task-agent.analysis');
-  // Move repeated annotations behind shared SDK help. Inline structural
-  // constraints and top-level parameter instructions remain in the prefix.
+  // Move repeated annotations and long option lists behind mc_tool_help while
+  // keeping required fields, enums, array shapes, and key safety hints inline.
   const limits = detailedToolNames.has(name)
-    ? { descriptionChars: 600, parameterChars: 350 }
-    : { descriptionChars: 240, parameterChars: 120 };
+    ? {
+        descriptionChars: 600,
+        parameterChars: denseCompactNames.has(name) ? 0 : 240,
+        ...(['mc_do', 'mc_scout'].includes(name) ? { signatureChars: 800 } : {}),
+      }
+    : {
+        descriptionChars: 240,
+        parameterChars: 0,
+      };
   const projected = compactToolSchema({ name, description: documented }, parameters, {
     helpTool: 'mc_tool_help', ...limits,
-    collapseProperties: Infinity, nestedCollapseProperties: Infinity,
+    collapseProperties: 24, nestedCollapseProperties: 8,
   });
   return { name, description: projected.description, parameters: projected.schema as typeof parameters,
     tags, barrierAfter, interruptible, endsTurn };
@@ -69,8 +82,8 @@ export const qiandengjiTools = nativeDeclarations.filter(tool => qiandengjiNames
   const name = publicPackName(tool.name);
   const describe = (text: string) => text.replace(/\bmymc_([a-z][a-z0-9_]*)\b/gu, 'mc_$1');
   const projected = compactToolSchema({ name, description: describe(tool.description) }, tool.parameters, {
-    helpTool: 'mc_tool_help', descriptionChars: 240, parameterChars: 120,
-    collapseProperties: Infinity, nestedCollapseProperties: Infinity,
+    helpTool: 'mc_tool_help', descriptionChars: 180, parameterChars: 0,
+    collapseProperties: 24, nestedCollapseProperties: 8,
   });
   // Keep literal enum/pattern values and examples within the schema intact.
   const { tags, barrierAfter, interruptible, endsTurn } = tool;
