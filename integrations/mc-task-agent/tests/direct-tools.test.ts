@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
+import { compactToolSchema } from 'agent-mc-world/client';
 import definition from '../src/index.ts';
 
 const baseRequired = [
@@ -32,9 +33,17 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   const exposed = definition.describe?.tools ?? [];
   const exactHelp = exposed.find(tool => tool.name === 'mc_tool_help')!;
   assert.match(JSON.stringify(exactHelp.parameters), /"full"/);
+  function assertArraysHaveItems(node: unknown, path: string): void {
+    if (Array.isArray(node)) { node.forEach((child, idx) => assertArraysHaveItems(child, `${path}[${idx}]`)); return; }
+    if (node === null || typeof node !== 'object') return;
+    const obj = node as Record<string, unknown>;
+    if (obj.type === 'array') assert.ok(obj.items !== undefined, `${path} array missing items`);
+    for (const [key, child] of Object.entries(obj)) assertArraysHaveItems(child, `${path}.${key}`);
+  }
   for (const sdk of MINECRAFT_TOOL_DECLS.filter(tool => baseRequired.includes(tool.name))) {
     const name = sdk.name;
     const mounted = exposed.find(tool => tool.name === name)!;
+    assertArraysHaveItems(mounted.parameters, name);
     assert.deepEqual(structure(mounted.parameters), structure(sdk.parameters), name);
   }
   for (const name of ['mc_do', 'mc_scout']) {
@@ -42,16 +51,29 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
     const compact = JSON.stringify(exposed.find(tool => tool.name === name)!.parameters).length;
     assert.ok(compact < full / 2, `${name}: ${compact} vs. ${full}`);
   }
+  const previousTools = new Set(['mc_do', 'mc_scout', 'mc_observe', 'mc_script', 'mc_bag', 'mc_goal']);
+  for (const name of previousTools) {
+    const sdk = MINECRAFT_TOOL_DECLS.find(tool => tool.name === name)!;
+    const previous = compactToolSchema(sdk, sdk.parameters, {
+      descriptionChars: name === 'mc_scout' ? 240 : 600, parameterChars: name === 'mc_scout' ? 120 : 350,
+      collapseProperties: Infinity, nestedCollapseProperties: Infinity,
+    });
+    const mounted = exposed.find(tool => tool.name === name)!;
+    assert.ok(JSON.stringify(mounted.parameters).length <= JSON.stringify(previous.schema).length, name);
+  }
   const activeDirect28 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
   const direct28Chars = exposed.filter(t => activeDirect28.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
-  // Compact mc_memory and mc_options are included alongside the construction DSL.
   assert.ok(direct28Chars < 52500, `Expected active 28 tools < 52500 chars, got ${direct28Chars}`);
+  const packChars = exposed.filter(t => !activeDirect28.has(t.name) && t.name !== 'mc_desktop_result' && t.name !== 'mc_choose')
+    .reduce((s, t) => s + JSON.stringify(t).length, 0);
+  assert.ok(packChars < 18500, `Expected Qiandengji pack tools < 18500 chars, got ${packChars}`);
   const description = (name: string) => exposed.find(tool => tool.name === name)?.description ?? '';
   assert.match(description('mc_escape'), /ONLY for getting genuinely unstuck/);
   assert.match(description('mc_goal'), /directly establish its milestone result/);
   assert.match(description('mc_voice'), /Not audience commentary, private chat or shout/);
   assert.match(description('mc_svc'), /No body lease/);
   assert.match(description('mc_tool_help'), /full:true returns that exact original schema node/);
+  assert.match(description('mc_blueprint_submit'), /mc_tool_help/);
 });
 
 test('a fresh World starts disabled with an empty custom connection and a compatible advanced profile field', () => {

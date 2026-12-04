@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { MINECRAFT_TOOL_DECLS, minecraftLifeTool } from 'agent-mc-world/extension';
-import { compactToolSchema, MINECRAFT_CHOICE_DECL } from 'agent-mc-world/client';
+import { compactToolSchema, MINECRAFT_CHOICE_DECL, type CompactCatalogOptions } from 'agent-mc-world/client';
 import { MYMC_TOOL_DECLS } from '#qiandengji';
 import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
@@ -31,6 +32,26 @@ const discoveryDescriptions: Record<string, string> = {
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
 };
 
+const denseCompactNames = new Set([
+  'mc_do', 'mc_goal', 'mc_scout', 'mc_script', 'mc_policy',
+  'mc_blueprint', 'mc_blueprint_submit', 'mc_observe', 'mc_memory',
+  'mc_bag', 'mc_map',
+]);
+
+function projectTool(name: string, description: string, parameters: unknown, limits: CompactCatalogOptions) {
+  const tool = { name, description };
+  const options = { helpTool: 'mc_tool_help', ...limits, collapseProperties: 24, nestedCollapseProperties: 8 };
+  const compact = compactToolSchema(tool, parameters, options);
+  const exact = compactToolSchema(tool, parameters, { ...options, collapseProperties: Infinity, nestedCollapseProperties: Infinity });
+  // Some wide nodes contain per-action or nested array contracts. Keep the
+  // exact wire shape whenever collapse would change any advertised constraint.
+  const result = isDeepStrictEqual(compact.schema, exact.schema) ? compact : exact;
+  if (name !== options.helpTool && (result === exact || denseCompactNames.has(name)) && !result.description.includes(options.helpTool)) {
+    result.description += ` Exact parameter help: mc_tool_help {"name":"${name}","full":true}.`;
+  }
+  return result;
+}
+
 export const worldTools = [
   ...directNames.map(name => {
     const tool = MINECRAFT_TOOL_DECLS.find(declaration => declaration.name === name);
@@ -41,15 +62,19 @@ export const worldTools = [
 ].map(({ name, description, parameters, tags, barrierAfter, interruptible, endsTurn }) => {
   const documented = (discoveryDescriptions[name] ?? description).replaceAll('minecraft.task event', 'mc-task-agent.evidence event')
     .replaceAll('minecraft.analysis', 'mc-task-agent.analysis');
-  // Move repeated annotations behind shared SDK help. Inline structural
-  // constraints and top-level parameter instructions remain in the prefix.
+  // Move repeated annotations and long option lists behind mc_tool_help while
+  // keeping required fields, enums, array shapes, and key safety hints inline.
   const limits = detailedToolNames.has(name)
-    ? { descriptionChars: 600, parameterChars: 350 }
-    : { descriptionChars: 240, parameterChars: 120 };
-  const projected = compactToolSchema({ name, description: documented }, parameters, {
-    helpTool: 'mc_tool_help', ...limits,
-    collapseProperties: Infinity, nestedCollapseProperties: Infinity,
-  });
+    ? {
+        descriptionChars: 600,
+        parameterChars: denseCompactNames.has(name) ? 0 : 240,
+        ...(['mc_do', 'mc_scout'].includes(name) ? { signatureChars: 800 } : {}),
+      }
+    : {
+        descriptionChars: 240,
+        parameterChars: 0,
+      };
+  const projected = projectTool(name, documented, parameters, limits);
   return { name, description: projected.description, parameters: projected.schema as typeof parameters,
     tags, barrierAfter, interruptible, endsTurn };
 });
@@ -68,11 +93,7 @@ for (const tool of SERVER_TOOLS) {
 export const qiandengjiTools = nativeDeclarations.filter(tool => qiandengjiNames.has(tool.name)).map(tool => {
   const name = publicPackName(tool.name);
   const describe = (text: string) => text.replace(/\bmymc_([a-z][a-z0-9_]*)\b/gu, 'mc_$1');
-  const projected = compactToolSchema({ name, description: describe(tool.description) }, tool.parameters, {
-    helpTool: 'mc_tool_help', descriptionChars: 240, parameterChars: 120,
-    collapseProperties: Infinity, nestedCollapseProperties: Infinity,
-  });
-  // Keep literal enum/pattern values and examples within the schema intact.
+  const projected = projectTool(name, describe(tool.description), tool.parameters, { descriptionChars: 180, parameterChars: 0 });
   const { tags, barrierAfter, interruptible, endsTurn } = tool;
   return { name, description: projected.description, parameters: projected.schema as typeof tool.parameters,
     tags, barrierAfter, interruptible, endsTurn };
