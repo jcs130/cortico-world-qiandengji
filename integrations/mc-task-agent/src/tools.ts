@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { MINECRAFT_TOOL_DECLS, minecraftLifeTool } from 'agent-mc-world/extension';
-import { compactToolSchema, MINECRAFT_CHOICE_DECL } from 'agent-mc-world/client';
+import { compactToolSchema, MINECRAFT_CHOICE_DECL, type CompactCatalogOptions } from 'agent-mc-world/client';
 import { MYMC_TOOL_DECLS } from '#qiandengji';
 import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
@@ -37,6 +38,20 @@ const denseCompactNames = new Set([
   'mc_bag', 'mc_map',
 ]);
 
+function projectTool(name: string, description: string, parameters: unknown, limits: CompactCatalogOptions) {
+  const tool = { name, description };
+  const options = { helpTool: 'mc_tool_help', ...limits, collapseProperties: 24, nestedCollapseProperties: 8 };
+  const compact = compactToolSchema(tool, parameters, options);
+  const exact = compactToolSchema(tool, parameters, { ...options, collapseProperties: Infinity, nestedCollapseProperties: Infinity });
+  // Some wide nodes contain per-action or nested array contracts. Keep the
+  // exact wire shape whenever collapse would change any advertised constraint.
+  const result = isDeepStrictEqual(compact.schema, exact.schema) ? compact : exact;
+  if (name !== options.helpTool && (result === exact || denseCompactNames.has(name)) && !result.description.includes(options.helpTool)) {
+    result.description += ` Exact parameter help: mc_tool_help {"name":"${name}","full":true}.`;
+  }
+  return result;
+}
+
 export const worldTools = [
   ...directNames.map(name => {
     const tool = MINECRAFT_TOOL_DECLS.find(declaration => declaration.name === name);
@@ -59,10 +74,7 @@ export const worldTools = [
         descriptionChars: 240,
         parameterChars: 0,
       };
-  const projected = compactToolSchema({ name, description: documented }, parameters, {
-    helpTool: 'mc_tool_help', ...limits,
-    collapseProperties: 24, nestedCollapseProperties: 8,
-  });
+  const projected = projectTool(name, documented, parameters, limits);
   return { name, description: projected.description, parameters: projected.schema as typeof parameters,
     tags, barrierAfter, interruptible, endsTurn };
 });
@@ -81,11 +93,7 @@ for (const tool of SERVER_TOOLS) {
 export const qiandengjiTools = nativeDeclarations.filter(tool => qiandengjiNames.has(tool.name)).map(tool => {
   const name = publicPackName(tool.name);
   const describe = (text: string) => text.replace(/\bmymc_([a-z][a-z0-9_]*)\b/gu, 'mc_$1');
-  const projected = compactToolSchema({ name, description: describe(tool.description) }, tool.parameters, {
-    helpTool: 'mc_tool_help', descriptionChars: 180, parameterChars: 0,
-    collapseProperties: 24, nestedCollapseProperties: 8,
-  });
-  // Keep literal enum/pattern values and examples within the schema intact.
+  const projected = projectTool(name, describe(tool.description), tool.parameters, { descriptionChars: 180, parameterChars: 0 });
   const { tags, barrierAfter, interruptible, endsTurn } = tool;
   return { name, description: projected.description, parameters: projected.schema as typeof tool.parameters,
     tags, barrierAfter, interruptible, endsTurn };

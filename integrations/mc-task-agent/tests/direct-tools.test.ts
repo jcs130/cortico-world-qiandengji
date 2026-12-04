@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
+import { compactToolSchema } from 'agent-mc-world/client';
 import definition from '../src/index.ts';
 
 const baseRequired = [
@@ -32,7 +33,6 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   const exposed = definition.describe?.tools ?? [];
   const exactHelp = exposed.find(tool => tool.name === 'mc_tool_help')!;
   assert.match(JSON.stringify(exactHelp.parameters), /"full"/);
-  const collapsedDense = new Set(['mc_do', 'mc_scout', 'mc_goal', 'mc_blueprint_submit']);
   function assertArraysHaveItems(node: unknown, path: string): void {
     if (Array.isArray(node)) { node.forEach((child, idx) => assertArraysHaveItems(child, `${path}[${idx}]`)); return; }
     if (node === null || typeof node !== 'object') return;
@@ -44,23 +44,26 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
     const name = sdk.name;
     const mounted = exposed.find(tool => tool.name === name)!;
     assertArraysHaveItems(mounted.parameters, name);
-    if (!collapsedDense.has(name)) {
-      assert.deepEqual(structure(mounted.parameters), structure(sdk.parameters), name);
-    } else {
-      const sdkSchema = sdk.parameters as { required?: unknown };
-      const mountedSchema = mounted.parameters as { required?: unknown };
-      assert.deepEqual(mountedSchema.required, sdkSchema.required, `${name}.required`);
-    }
+    assert.deepEqual(structure(mounted.parameters), structure(sdk.parameters), name);
   }
   for (const name of ['mc_do', 'mc_scout']) {
     const full = JSON.stringify(MINECRAFT_TOOL_DECLS.find(tool => tool.name === name)!.parameters).length;
     const compact = JSON.stringify(exposed.find(tool => tool.name === name)!.parameters).length;
-    assert.ok(compact < full / 4, `${name}: ${compact} vs. ${full}`);
+    assert.ok(compact < full / 2, `${name}: ${compact} vs. ${full}`);
+  }
+  const previousTools = new Set(['mc_do', 'mc_scout', 'mc_observe', 'mc_script', 'mc_bag', 'mc_goal']);
+  for (const name of previousTools) {
+    const sdk = MINECRAFT_TOOL_DECLS.find(tool => tool.name === name)!;
+    const previous = compactToolSchema(sdk, sdk.parameters, {
+      descriptionChars: name === 'mc_scout' ? 240 : 600, parameterChars: name === 'mc_scout' ? 120 : 350,
+      collapseProperties: Infinity, nestedCollapseProperties: Infinity,
+    });
+    const mounted = exposed.find(tool => tool.name === name)!;
+    assert.ok(JSON.stringify(mounted.parameters).length <= JSON.stringify(previous.schema).length, name);
   }
   const activeDirect28 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
   const direct28Chars = exposed.filter(t => activeDirect28.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
-  // Dense optional parameter trees fold behind mc_tool_help while preserving required fields and enums.
-  assert.ok(direct28Chars < 42000, `Expected active 28 tools < 42000 chars, got ${direct28Chars}`);
+  assert.ok(direct28Chars < 52500, `Expected active 28 tools < 52500 chars, got ${direct28Chars}`);
   const packChars = exposed.filter(t => !activeDirect28.has(t.name) && t.name !== 'mc_desktop_result' && t.name !== 'mc_choose')
     .reduce((s, t) => s + JSON.stringify(t).length, 0);
   assert.ok(packChars < 18500, `Expected Qiandengji pack tools < 18500 chars, got ${packChars}`);
@@ -70,6 +73,7 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   assert.match(description('mc_voice'), /Not audience commentary, private chat or shout/);
   assert.match(description('mc_svc'), /No body lease/);
   assert.match(description('mc_tool_help'), /full:true returns that exact original schema node/);
+  assert.match(description('mc_blueprint_submit'), /mc_tool_help/);
 });
 
 test('a fresh World starts disabled with an empty custom connection and a compatible advanced profile field', () => {
