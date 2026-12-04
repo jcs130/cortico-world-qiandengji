@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { minecraftScope, observedScope, sameGeneration, scopePrefix } from '../src/scope.ts';
+import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix } from '../src/scope.ts';
 
 test('same player name, coordinates and level key do not merge different configured servers', () => {
   const account = { auth: 'offline', username: 'SameName', port: 25565 };
@@ -34,4 +34,24 @@ test('an acknowledgement delayed across a body generation or run stays stale', a
   assert.equal(await acknowledged, false);
   assert.equal(sameGeneration(atSubmission, { run: 'body-run-b', generation: 9 }), false);
   assert.equal(sameGeneration(atSubmission, { ...atSubmission }), true);
+});
+
+test('withScopePrefix avoids duplicating a leading [Minecraft] tag', () => {
+  const scope = observedScope(
+    minecraftScope({ activeServer: 'tig', host: 'one.test', port: 25565, username: 'Cormy' }, 'TIG 小鱼服'),
+    null,
+    { key: 'minecraft:overworld', source: 'vanilla-login' },
+  );
+  assert.equal(
+    withScopePrefix(scope, '[Minecraft] 【状态快照】生命 20/20'),
+    '[Minecraft · TIG 小鱼服 · minecraft:overworld] 【状态快照】生命 20/20',
+  );
+  assert.equal(
+    withScopePrefix(scope, '[Minecraft]'),
+    '[Minecraft · TIG 小鱼服 · minecraft:overworld]',
+  );
+  assert.equal(
+    withScopePrefix(scope, '普通文本保留'),
+    '[Minecraft · TIG 小鱼服 · minecraft:overworld] 普通文本保留',
+  );
 });

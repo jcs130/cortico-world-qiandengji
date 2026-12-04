@@ -6,7 +6,7 @@ import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { IdleReadinessWakePolicy, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
-import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
+import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
 import { communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
 import { createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
@@ -339,7 +339,7 @@ const definition: WorldDefinition<Options> = {
               if (observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
               void worldHost.pushEvent({
                 type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
-                senderKey: observation.senderKey ?? context.id, text: `${scopePrefix(scope)} ${observation.text}`,
+                senderKey: observation.senderKey ?? context.id, text: withScopePrefix(scope, observation.text),
                 meta: { ...scope, ...observation.meta, ...(transition ? { worldTransition: transition } : {}),
                   nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
               }, { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
@@ -350,7 +350,7 @@ const definition: WorldDefinition<Options> = {
             if (incoming) armScene(scope.world, message.ts);
             void worldHost.pushEvent({
               type: incoming ? GAME_CHAT : GAME_COMMUNICATION, ts: message.ts, source: context.id, origin: message.origin,
-              senderKey: message.senderKey, text: `${scopePrefix(scope)} ${message.text}`,
+              senderKey: message.senderKey, text: withScopePrefix(scope, message.text),
               meta: { ...message.meta, ...scope, nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor,
                 communicationKind: message.kind },
             }, incoming ? { trigger: message.trigger } : { deliver: false })
@@ -402,7 +402,7 @@ const definition: WorldDefinition<Options> = {
             void worldHost.pushEvent({
               type: OBSERVATION, ts, source: context.id, origin: 'external',
               senderKey: context.id,
-              text: `${scopePrefix(scope)} [Minecraft] 当前无执行中或排队任务，身体已原地空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`,
+              text: withScopePrefix(scope, `当前无执行中或排队任务，身体已原地空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
               meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
             }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
           }
