@@ -26,6 +26,7 @@ type World = ReturnType<WorldDefinition<Options>['create']>;
 const GAME_CHAT = 'mc-task-agent.chat';
 const GAME_COMMUNICATION = 'mc-task-agent.communication';
 const GAME_ACTIVITY = 'mc-task-agent.activity';
+const ACTIVITY_POLL_MS = 5_000;
 const scopeDocs = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
 const activityTitles = {
   idle: '等待新事件', delivering: '接收新事件', model: '正在决定下一步',
@@ -365,13 +366,17 @@ const definition: WorldDefinition<Options> = {
           if (!current()) return;
           const status = body.status();
           rearmTransitionScene(status);
+          const now = Date.now();
           if (status.connection?.ready !== true) {
-            idleWake.sample({ nowMs: Date.now(), ready: false, busy: false });
-            idleSinceMs = null;
+            noteBodyActivity();
             return;
           }
           const native = status.facts?.performanceActivity;
-          if (!native || !Number.isFinite(native.observedAt)) return;
+          const sampleAge = native ? now - native.observedAt : Infinity;
+          if (!native || !Number.isFinite(sampleAge) || sampleAge < 0 || sampleAge > 2 * ACTIVITY_POLL_MS) {
+            noteBodyActivity();
+            return;
+          }
           const ts = new Date(native.observedAt).toISOString();
           const scope = observedScope(instanceScope, status.facts);
           const dimension = scope.world ? status.facts?.world?.dimensionType : undefined;
@@ -381,6 +386,10 @@ const definition: WorldDefinition<Options> = {
               text: '', meta: { ...scope, ...(dimension ? { dimension } : {}),
                 performanceActivity: { ...native, scopeId, source: context.id } },
             }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
+          }
+          if (!scope.world) {
+            noteBodyActivity();
+            return;
           }
           const busy = native.mode !== 'idle';
           if (busy) idleSinceMs = null;
@@ -393,7 +402,7 @@ const definition: WorldDefinition<Options> = {
             void worldHost.pushEvent({
               type: OBSERVATION, ts, source: context.id, origin: 'external',
               senderKey: context.id,
-              text: `${scopePrefix(scope)} [Minecraft] 当前无执行中或排队任务，身体已原地空闲约 ${duration}。\n这是你自己的自主行动，没有操作员在等你请示；不要反问确认或列选项空等，直接拍板并调用工具推进下一步（确需等真实玩家/事件时再说明等待条件）。`,
+              text: `${scopePrefix(scope)} [Minecraft] 当前无执行中或排队任务，身体已原地空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`,
               meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
             }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
           }
@@ -404,7 +413,7 @@ const definition: WorldDefinition<Options> = {
             combatDriver?.start();
             armScene(observedScope(instanceScope, body.status().facts).world);
             pollActivity();
-            instance.activityTimer = setInterval(pollActivity, 5000);
+            instance.activityTimer = setInterval(pollActivity, ACTIVITY_POLL_MS);
             instance.activityTimer.unref();
           }
         }
