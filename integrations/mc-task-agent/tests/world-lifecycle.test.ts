@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -333,6 +333,7 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
     assert.equal(initialEvent.meta?.idleReadinessCue, 'initial');
     assert.equal(initialEvent.meta?.idleSeconds, 60);
     assert.match(initialEvent.text, /身体已原地空闲约 1 分钟/);
+    assert.match(initialEvent.text, /按现有计划和授权继续下一步/);
 
     // 120s later emits single 'retry' flush cue, then stays quiet
     t.mock.timers.tick(120_000);
@@ -354,6 +355,52 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
   } finally {
     await world.stop();
   }
+});
+
+test('idle cues require fresh samples and a known current World, and stop with the connection', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const { world, host } = fixture(t, false);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  let sampleAge = 0;
+  let worldKnown = false;
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
+    connection: { ready: true },
+    facts: {
+      ...(worldKnown ? { world: { key: 'minecraft:world_new', source: 'vanilla-login' } } : {}),
+      performanceActivity: { mode: 'idle', observedAt: Date.now() - sampleAge, activityId: 'act:idle', scopeId: 'native-scope' },
+    },
+  }));
+  const push = t.mock.method(host, 'pushEvent');
+  await world.start(host);
+  try {
+    t.mock.timers.tick(120_000);
+    assert.equal(push.mock.callCount(), 0);
+    worldKnown = true;
+    sampleAge = 12_000;
+    t.mock.timers.tick(120_000);
+    assert.equal(push.mock.callCount(), 0);
+    sampleAge = 0;
+    t.mock.timers.tick(5_000);
+    t.mock.timers.tick(55_000);
+    assert.equal(push.mock.callCount(), 0);
+    t.mock.timers.tick(5_000);
+    assert.equal(push.mock.callCount(), 1);
+    assert.equal(push.mock.calls[0].arguments[0].meta?.world, 'minecraft:world_new');
+  } finally {
+    await world.stop();
+  }
+  t.mock.timers.tick(120_000);
+  assert.equal(push.mock.callCount(), 1);
+});
+
+test('the published prompt matches the runtime policy for idle cues', () => {
+  const prompt = readFileSync(new URL('../src/ENV_PROMPT.md', import.meta.url), 'utf8');
+  const describe = JSON.parse(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'));
+  const published = describe.prompts.find((entry: { role: string }) => entry.role === 'envPrompt');
+  assert.equal(published.content.replace(/\r\n/g, '\n'), prompt.replace(/\r\n/g, '\n'));
+  assert.match(prompt, /explicit stop or hold, required approvals, and server rules/);
+  assert.match(prompt, /intentional rest or a wait with a concrete condition/);
 });
 
 test('IdleReadinessWakePolicy resets immediately on native minecraft.task events and accepted mc_do calls between 5s polls', async t => {
