@@ -393,7 +393,7 @@ const definition: WorldDefinition<Options> = {
             void worldHost.pushEvent({
               type: OBSERVATION, ts, source: context.id, origin: 'external',
               senderKey: context.id,
-              text: `${scopePrefix(scope)} [Minecraft] 当前无执行中或排队任务，身体已原地空闲约 ${duration}。`,
+              text: `${scopePrefix(scope)} [Minecraft] 当前无执行中或排队任务，身体已原地空闲约 ${duration}。\n这是你自己的自主行动，没有操作员在等你请示；不要反问确认或列选项空等，直接拍板并调用工具推进下一步（确需等真实玩家/事件时再说明等待条件）。`,
               meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
             }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
           }

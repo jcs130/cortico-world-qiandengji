@@ -333,6 +333,7 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
     assert.equal(initialEvent.meta?.idleReadinessCue, 'initial');
     assert.equal(initialEvent.meta?.idleSeconds, 60);
     assert.match(initialEvent.text, /身体已原地空闲约 1 分钟/);
+    assert.match(initialEvent.text, /没有操作员在等你请示/);
 
     // 120s later emits single 'retry' flush cue, then stays quiet
     t.mock.timers.tick(120_000);
