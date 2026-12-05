@@ -1,3 +1,4 @@
+import { travelPoll } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -249,12 +250,18 @@ const definition: WorldDefinition<Options> = {
             if (!reply.failed && call.name === 'mc_stop' && (ctx.role === 'user' || ctx.role === 'operator')) {
               instance.holdIdleWake?.();
             }
-            // API 6 can end a turn only at tool-definition level. Release a
+            // Release a
             // dynamic SDK boundary after its failed receipt so official Cortico
             // can read the evidence and correct the next tool call.
             if (turnId && reply.control?.endTurnRequested) await closeDecisionTurn(instance);
-            return toWorldOutcome(presentPackOutcome(reply, tool.name, mountedPack), body,
+            const outcome = toWorldOutcome(presentPackOutcome(reply, tool.name, mountedPack), body,
               communication ? undefined : observedScope(instance.scope, body.status().facts));
+            // Older hosts ignore this optional receipt field. Never start another
+            // RPC or hold the body to determine whether polling can yield.
+            if (ctx.role !== 'main') return outcome;
+            const backgroundPoll = travelPoll(body.journal.run, tool.name, args, reply,
+              () => (body as { liveQueue?: () => unknown }).liveQueue?.());
+            return backgroundPoll ? { ...outcome, backgroundPoll } : outcome;
           },
         }));
         if (instance?.desktopStore) {
