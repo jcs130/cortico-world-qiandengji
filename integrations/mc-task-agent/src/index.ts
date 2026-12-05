@@ -284,7 +284,7 @@ const definition: WorldDefinition<Options> = {
               const renderNow = Date.now();
               const parts = status.connection?.ready === true && scope.world === key
                 ? currentSceneParts(status.facts, Math.max(ticket.after, renderNow - 1500)) : null;
-              if (!parts) {
+              if (!parts || (ticket.transition && !Object.keys(parts).length)) {
                 if (ticket.transition) transitionResample = { key, after: ticket.after };
                 return null;
               }
@@ -371,6 +371,9 @@ const definition: WorldDefinition<Options> = {
           rearmTransitionScene(status);
           const now = Date.now();
           if (status.connection?.ready !== true) {
+            pendingScene = undefined;
+            lastScene = undefined;
+            transitionResample = undefined;
             noteBodyActivity();
             return;
           }

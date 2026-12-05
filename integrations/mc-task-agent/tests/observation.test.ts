@@ -171,3 +171,20 @@ test('formatSceneUpdate emits full anchor initially, skips unchanged snapshots, 
   ] }, 1_000);
   assert.deepEqual(parts, { place: 'A', queue: 'B' });
 });
+
+test('fresh missing fields expire once and can reappear, stale samples cannot clear facts', () => {
+  const facts = { text: '', snapshotTypes: [], decision: { sampledAtMs: 1000, state: {} }, parts: [] };
+  assert.equal(currentSceneParts(facts, 1001), null);
+  assert.deepEqual(currentSceneParts(facts, 1000), {});
+  assert.equal(currentScene(facts, 1000), null);
+  assert.equal(formatSceneUpdate('a', {}, undefined, 0), null);
+  const first = formatSceneUpdate('a', { place: 'camp', queue: 'busy' }, undefined, 0)!;
+  const delta = formatSceneUpdate('a', { place: 'camp' }, first.next, 1)!;
+  assert.match(delta.text, /失效.*queue/);
+  assert.equal(formatSceneUpdate('a', { place: 'camp' }, delta.next, 2), null);
+  const restored = formatSceneUpdate('a', first.next.parts, delta.next, 3)!;
+  assert.equal(restored.text, 'busy');
+  const empty = formatSceneUpdate('a', {}, restored.next, 180001)!;
+  assert.match(empty.text, /失效.*place.*queue/);
+  assert.equal(formatSceneUpdate('a', {}, empty.next, 360002), null);
+});
