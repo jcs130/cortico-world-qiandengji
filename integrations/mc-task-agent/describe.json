@@ -65,23 +65,29 @@
                   ]
                 },
                 "at": {
-                  "type": [
-                    "array",
-                    "string"
-                  ],
-                  "items": {
-                    "type": [
-                      "number",
-                      "string"
-                    ]
-                  },
-                  "minItems": 2,
-                  "maxItems": 3
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "minItems": 2,
+                      "maxItems": 3
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "mode": {
-                  "type": [
-                    "string"
-                  ],
+                  "type": "string",
                   "enum": [
                     "auto",
                     "walk",
@@ -108,9 +114,7 @@
                   "maximum": 1000
                 },
                 "dryRun": {
-                  "type": [
-                    "boolean"
-                  ]
+                  "type": "boolean"
                 },
                 "waypoints": {
                   "type": "array",
@@ -175,9 +179,7 @@
                   "default": 30000
                 },
                 "dimension": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "keys": {
                   "type": "array",
@@ -222,6 +224,15 @@
                 "walkOnly": {
                   "type": "boolean"
                 },
+                "posture": {
+                  "type": "string",
+                  "enum": [
+                    "auto",
+                    "walk",
+                    "sneak",
+                    "sprint"
+                  ]
+                },
                 "reserveOxygen": {
                   "type": "integer",
                   "minimum": 6,
@@ -233,14 +244,10 @@
                   "maximum": 90000
                 },
                 "name": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "target": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "direction": {
                   "type": "string",
@@ -256,20 +263,14 @@
                   ]
                 },
                 "distance": {
-                  "type": [
-                    "integer"
-                  ],
+                  "type": "integer",
                   "minimum": 1,
                   "maximum": 1024
                 },
                 "until": {
-                  "type": [
-                    "array"
-                  ],
+                  "type": "array",
                   "items": {
-                    "type": [
-                      "string"
-                    ]
+                    "type": "string"
                   },
                   "maxItems": 12
                 },
@@ -300,14 +301,10 @@
                   }
                 },
                 "block": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "count": {
-                  "type": [
-                    "integer"
-                  ],
+                  "type": "integer",
                   "minimum": 1,
                   "maximum": 64
                 },
@@ -318,9 +315,7 @@
                   "type": "boolean"
                 },
                 "tool": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "replant": {
                   "type": "boolean"
@@ -351,9 +346,7 @@
                   "type": "boolean"
                 },
                 "shape": {
-                  "type": [
-                    "string"
-                  ],
+                  "type": "string",
                   "enum": [
                     "line",
                     "rect",
@@ -368,18 +361,26 @@
                     "type": "object",
                     "properties": {
                       "at": {
-                        "type": [
-                          "array",
-                          "string"
-                        ],
-                        "items": {
-                          "type": [
-                            "number",
-                            "string"
-                          ]
-                        },
-                        "minItems": 3,
-                        "maxItems": 3
+                        "anyOf": [
+                          {
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "minItems": 3,
+                            "maxItems": 3
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
                       },
                       "face": {
                         "type": "string",
@@ -402,22 +403,28 @@
                   "maxItems": 16
                 },
                 "anchors": {
-                  "type": [
-                    "array"
-                  ],
+                  "type": "array",
                   "items": {
-                    "type": [
-                      "array",
-                      "string"
-                    ],
-                    "items": {
-                      "type": [
-                        "number",
-                        "string"
-                      ]
-                    },
-                    "minItems": 3,
-                    "maxItems": 3
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "minItems": 3,
+                        "maxItems": 3
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
                   },
                   "minItems": 1,
                   "maxItems": 16
@@ -429,9 +436,7 @@
                   "type": "boolean"
                 },
                 "fill": {
-                  "type": [
-                    "string"
-                  ],
+                  "type": "string",
                   "enum": [
                     "solid",
                     "outline",
@@ -493,12 +498,16 @@
                   ]
                 },
                 "cursor": {
-                  "type": [
-                    "string",
-                    "boolean"
-                  ],
-                  "maxLength": 1024,
-                  "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{43}$"
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 1024,
+                      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{43}$"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
                 },
                 "format": {
                   "type": "string",
@@ -513,52 +522,31 @@
                   "minItems": 1,
                   "maxItems": 64,
                   "items": {
-                    "$schema": "http://json-schema.org/draft-07/schema#",
                     "type": "array",
                     "minItems": 3,
                     "maxItems": 3,
-                    "items": [
-                      {
-                        "type": "number",
-                        "minimum": -90,
-                        "maximum": 90
-                      },
-                      {
-                        "type": "number",
-                        "minimum": -180,
-                        "maximum": 180
-                      },
-                      {
-                        "type": "number",
-                        "exclusiveMinimum": 0,
-                        "maximum": 64
-                      }
-                    ]
+                    "items": {
+                      "type": "number",
+                      "minimum": -180,
+                      "maximum": 180
+                    }
                   }
                 },
                 "item": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "entityId": {
-                  "type": [
-                    "integer"
-                  ],
+                  "type": "integer",
                   "minimum": 0,
                   "maximum": 2147483647
                 },
                 "index": {
-                  "type": [
-                    "integer"
-                  ],
+                  "type": "integer",
                   "minimum": 1,
                   "maximum": 99
                 },
                 "times": {
-                  "type": [
-                    "integer"
-                  ],
+                  "type": "integer",
                   "minimum": 1,
                   "maximum": 64
                 },
@@ -568,11 +556,11 @@
                 "open": {
                   "type": "boolean"
                 },
+                "sit": {
+                  "type": "boolean"
+                },
                 "text": {
-                  "type": [
-                    "string"
-                  ],
-                  "maxLength": 256
+                  "type": "string"
                 },
                 "back": {
                   "type": "boolean"
@@ -589,25 +577,45 @@
                   ]
                 },
                 "to": {
-                  "type": [
-                    "array",
-                    "string"
-                  ],
-                  "items": {
-                    "type": [
-                      "number",
-                      "string"
-                    ]
-                  },
-                  "minItems": 3,
-                  "maxItems": 3
-                },
-                "off": {
-                  "type": [
-                    "boolean"
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    {
+                      "type": "string"
+                    }
                   ]
                 },
+                "tame": {
+                  "type": "boolean"
+                },
+                "equip": {
+                  "type": "string"
+                },
+                "jump": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                "off": {
+                  "type": "boolean"
+                },
                 "recover": {
+                  "type": "boolean"
+                },
+                "allowLand": {
                   "type": "boolean"
                 },
                 "tolerance": {
@@ -616,18 +624,26 @@
                   "maximum": 16
                 },
                 "tie": {
-                  "type": [
-                    "array",
-                    "string"
-                  ],
-                  "items": {
-                    "type": [
-                      "number",
-                      "string"
-                    ]
-                  },
-                  "minItems": 3,
-                  "maxItems": 3
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "keep": {
                   "type": "boolean"
@@ -637,30 +653,28 @@
                   "items": {
                     "type": "array",
                     "items": {
-                      "type": [
-                        "string",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     }
                   }
                 },
                 "input": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "fuel": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "bottle": {
                   "type": "string"
                 },
                 "pick": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "pages": {
                   "type": "array",
@@ -689,17 +703,16 @@
                   ]
                 },
                 "with": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "withPick": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "weapon": {
                   "type": "string"
+                },
+                "noRetreat": {
+                  "type": "boolean"
                 },
                 "hand": {
                   "type": "string",
@@ -709,9 +722,7 @@
                   ]
                 },
                 "into": {
-                  "type": [
-                    "string"
-                  ],
+                  "type": "string",
                   "enum": [
                     "open"
                   ]
@@ -806,8 +817,7 @@
               "required": [
                 "skill"
               ]
-            },
-            "description": "steps 必须是实际 JSON 数组 [{\"skill\":...},...]，不要 stringify 成字符串。一步一个对象,skill 写技能名。* = 该字段适用的形态必填;? = 可选或条件参数。\nobserve.rays 1..64 [相对pitch -90..90°,yaw -180..180°,range>0,<=64格]。\nfind.direction: north/south/east/west/northeast/northwest/southeast/southwest；server_travel.within: 1-16格。\nfollow_route radius 0.06-0.25格 timeoutMs 500-120000。…"
+            }
           },
           "queue": {
             "type": "string",
@@ -816,8 +826,7 @@
               "append",
               "now",
               "afterCheckpoint"
-            ],
-            "description": "这一单跟队列的关系。不写 = replace:撤掉排着的那些,接在正在做的那件后面(回执点名撤了谁);append:排到队尾,排着的都保留;now:中断正在做的那件、插到队头立刻开做,排着的保留(低血战斗可让位给首步 eat/flee/surface;已在执行的逃命、进食或环境自保不抢);afterCheckpoint:当前任务到安全检查点后先做这一单,再续做原任务;容器存取、交易等完整操作段结束前等待,不抢救命动作"
+            ]
           }
         },
         "required": [
@@ -857,23 +866,29 @@
                   ]
                 },
                 "at": {
-                  "type": [
-                    "array",
-                    "string"
-                  ],
-                  "items": {
-                    "type": [
-                      "number",
-                      "string"
-                    ]
-                  },
-                  "minItems": 2,
-                  "maxItems": 3
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "minItems": 2,
+                      "maxItems": 3
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "mode": {
-                  "type": [
-                    "string"
-                  ],
+                  "type": "string",
                   "enum": [
                     "auto",
                     "walk",
@@ -894,9 +909,7 @@
                   "maximum": 1000
                 },
                 "dryRun": {
-                  "type": [
-                    "boolean"
-                  ]
+                  "type": "boolean"
                 },
                 "waypoints": {
                   "type": "array",
@@ -961,15 +974,22 @@
                   "default": 30000
                 },
                 "dimension": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "exact": {
                   "type": "boolean"
                 },
                 "walkOnly": {
                   "type": "boolean"
+                },
+                "posture": {
+                  "type": "string",
+                  "enum": [
+                    "auto",
+                    "walk",
+                    "sneak",
+                    "sprint"
+                  ]
                 },
                 "reserveOxygen": {
                   "type": "integer",
@@ -1011,9 +1031,7 @@
                   "type": "boolean"
                 },
                 "tool": {
-                  "type": [
-                    "string"
-                  ]
+                  "type": "string"
                 },
                 "until": {
                   "type": "array",
@@ -1045,9 +1063,7 @@
                   "type": "boolean"
                 },
                 "shape": {
-                  "type": [
-                    "string"
-                  ],
+                  "type": "string",
                   "enum": [
                     "line",
                     "rect",
@@ -1062,18 +1078,26 @@
                     "type": "object",
                     "properties": {
                       "at": {
-                        "type": [
-                          "array",
-                          "string"
-                        ],
-                        "items": {
-                          "type": [
-                            "number",
-                            "string"
-                          ]
-                        },
-                        "minItems": 3,
-                        "maxItems": 3
+                        "anyOf": [
+                          {
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "minItems": 3,
+                            "maxItems": 3
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
                       },
                       "face": {
                         "type": "string",
@@ -1096,22 +1120,28 @@
                   "maxItems": 16
                 },
                 "anchors": {
-                  "type": [
-                    "array"
-                  ],
+                  "type": "array",
                   "items": {
-                    "type": [
-                      "array",
-                      "string"
-                    ],
-                    "items": {
-                      "type": [
-                        "number",
-                        "string"
-                      ]
-                    },
-                    "minItems": 3,
-                    "maxItems": 3
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "minItems": 3,
+                        "maxItems": 3
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
                   },
                   "minItems": 1,
                   "maxItems": 16
@@ -1123,9 +1153,7 @@
                   "type": "boolean"
                 },
                 "fill": {
-                  "type": [
-                    "string"
-                  ],
+                  "type": "string",
                   "enum": [
                     "solid",
                     "outline",
@@ -1204,27 +1232,14 @@
                   "minItems": 1,
                   "maxItems": 64,
                   "items": {
-                    "$schema": "http://json-schema.org/draft-07/schema#",
                     "type": "array",
                     "minItems": 3,
                     "maxItems": 3,
-                    "items": [
-                      {
-                        "type": "number",
-                        "minimum": -90,
-                        "maximum": 90
-                      },
-                      {
-                        "type": "number",
-                        "minimum": -180,
-                        "maximum": 180
-                      },
-                      {
-                        "type": "number",
-                        "exclusiveMinimum": 0,
-                        "maximum": 64
-                      }
-                    ]
+                    "items": {
+                      "type": "number",
+                      "minimum": -180,
+                      "maximum": 180
+                    }
                   }
                 },
                 "target": {
@@ -1290,16 +1305,14 @@
               "required": [
                 "skill"
               ]
-            },
-            "description": "observe.rays 1..64 [相对pitch -90..90°,yaw -180..180°,range>0,<=64格]。follow_route radius 0.06-0.25格 timeoutMs 500-120000。…"
+            }
           },
           "queue": {
             "type": "string",
             "enum": [
               "append"
             ],
-            "default": "append",
-            "description": "侦察只按提交顺序排到队尾（可省略 queue）。立即观察可用 mc_observe。需要显式调整动作队列时，由身体控制者使用 mc_do 的 queue；以试算代替执行时，为支持的技能显式设置 dryRun:true。"
+            "default": "append"
           }
         },
         "required": [
@@ -1312,7 +1325,7 @@
     },
     {
       "name": "mc_policy",
-      "description": "Set standing rules for how the work gets done in Minecraft. Takes effect immediately, does not queue behind tasks. Call with no fields to read the current rules back.",
+      "description": "Set standing rules for how the work gets done in Minecraft. Takes effect immediately, does not queue behind tasks. Call with no fields to read the current rules back. Exact parameter help: mc_tool_help {\"name\":\"mc_policy\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1320,23 +1333,20 @@
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "description": "垫一格用哪些方块,顺序即优先;[] = 不垫"
+            }
           },
           "light": {
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "description": "插一根用哪些;[] = 不插"
+            }
           },
           "lightWhen": {
             "type": "string",
             "enum": [
               "dig",
               "anywhere"
-            ],
-            "description": "什么场合黑了才插:dig 只在挖通道/挖空间的时候,anywhere 赶路和采集途中也插"
+            ]
           },
           "travel": {
             "type": "string",
@@ -1344,15 +1354,13 @@
               "auto",
               "dig",
               "place"
-            ],
-            "description": "赶路遇到坎是挖开还是垫过去"
+            ]
           },
           "reserve": {
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "description": "收着不主动拿去挖的家伙什;[] = 都不收着"
+            }
           },
           "fight": {
             "type": "string",
@@ -1360,8 +1368,7 @@
               "auto",
               "armed",
               "off"
-            ],
-            "description": "自动接敌的条件；受击还手另由 retaliate 控制，显式攻击任务不受此项控制"
+            ]
           },
           "jump": {
             "type": "string",
@@ -1369,8 +1376,7 @@
               "off",
               "gap",
               "native"
-            ],
-            "description": "寻路跨空：off 禁止；gap 仅同高完整落脚的一格间隙；native 使用原生跑酷候选。修改后重新算路，仍检查碰撞和危险接触"
+            ]
           },
           "retaliate": {
             "type": "string",
@@ -1378,16 +1384,14 @@
               "default",
               "on",
               "off"
-            ],
-            "description": "受击自动还手：default 沿宿主配置，on 开启，off 关闭；环境自救另由 antiDrown/emergencyDrown/antiLava 控制；不取消已开始的显式攻击任务"
+            ]
           },
           "fall": {
             "type": "string",
             "enum": [
               "survivable",
               "safe"
-            ],
-            "description": "下落路线：survivable 按当前生命减去 2 点余量评估累计摔伤并加入路径代价；safe 不规划预期摔伤。落点需已加载、支撑和净空可用。原版未减伤估计，服务端伤害规则仍以实际为准"
+            ]
           },
           "antiDrown": {
             "type": "string",
@@ -1395,8 +1399,7 @@
               "default",
               "on",
               "off"
-            ],
-            "description": "普通自动踩水漂浮：default 沿宿主配置，on 开启，off 关闭（本场生效，重启回 default）"
+            ]
           },
           "emergencyDrown": {
             "type": "string",
@@ -1404,8 +1407,7 @@
               "default",
               "on",
               "off"
-            ],
-            "description": "低氧/水下紧急防溺水接管：default 沿宿主配置，on 开启，off 立刻交还身体、按键与冻结队列便于自行挖顶/搭块/传送脱困（本场生效，重启回 default）"
+            ]
           },
           "antiLava": {
             "type": "string",
@@ -1413,8 +1415,129 @@
               "default",
               "on",
               "off"
-            ],
-            "description": "岩浆/着火自动逃逸反射：default 沿宿主配置，on 开启，off 立刻释放接管（本场生效，重启回 default）"
+            ]
+          },
+          "fleeHealth": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 20
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "default"
+                ]
+              }
+            ]
+          },
+          "noFight": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "default"
+                ]
+              }
+            ]
+          },
+          "reportOnly": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "default"
+                ]
+              }
+            ]
+          },
+          "onHurt": {
+            "type": "string",
+            "enum": [
+              "default",
+              "fight",
+              "flee",
+              "report",
+              "ignore"
+            ]
+          },
+          "stopMode": {
+            "type": "string",
+            "enum": [
+              "retreat",
+              "halt"
+            ]
+          },
+          "posture": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "walk",
+              "sneak",
+              "sprint"
+            ]
+          },
+          "avoidBlocks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "avoidMobs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "avoidMobRadius": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 24
+          },
+          "autoEat": {
+            "type": "string",
+            "enum": [
+              "default",
+              "on",
+              "off"
+            ]
+          },
+          "waterTrapEscape": {
+            "type": "string",
+            "enum": [
+              "default",
+              "on",
+              "off"
+            ]
+          },
+          "fallStop": {
+            "type": "string",
+            "enum": [
+              "default",
+              "on",
+              "off"
+            ]
+          },
+          "chatListen": {
+            "type": "string",
+            "enum": [
+              "all",
+              "mentioned",
+              "private"
+            ]
           }
         },
         "required": []
@@ -1446,189 +1569,227 @@
                       "type": "string"
                     },
                     "verify": {
-                      "type": [
-                        "object",
-                        "array",
-                        "null"
-                      ],
-                      "properties": {
-                        "source": {
-                          "type": "string",
-                          "enum": [
-                            "block",
-                            "inventory",
-                            "blueprint",
-                            "position",
-                            "entity",
-                            "item",
-                            "status"
-                          ]
-                        },
-                        "at": {
-                          "type": "array",
-                          "minItems": 3,
-                          "maxItems": 3,
-                          "items": {
-                            "type": "integer"
-                          }
-                        },
-                        "is": {
-                          "type": "string"
-                        },
-                        "item": {
-                          "type": "string"
-                        },
-                        "type": {
-                          "type": "string"
-                        },
-                        "count": {
-                          "type": [
-                            "number",
-                            "string"
-                          ]
-                        },
-                        "key": {
-                          "type": "string"
-                        },
-                        "loaded": {
-                          "type": "boolean"
-                        },
-                        "matched": {
-                          "type": [
-                            "number",
-                            "string"
-                          ]
-                        },
-                        "region": {
-                          "type": "array",
-                          "minItems": 2,
-                          "maxItems": 2,
-                          "items": {
-                            "type": "array",
-                            "minItems": 3,
-                            "maxItems": 3,
-                            "items": {
-                              "type": "integer"
-                            }
-                          }
-                        },
-                        "dimension": {
-                          "type": "string"
-                        },
-                        "field": {
-                          "type": "string",
-                          "enum": [
-                            "health",
-                            "food",
-                            "oxygen",
-                            "burning"
-                          ]
-                        },
-                        "equals": {
-                          "type": [
-                            "number",
-                            "string",
-                            "boolean"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "source"
-                      ],
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "source": {
-                            "type": "string",
-                            "enum": [
-                              "block",
-                              "inventory",
-                              "blueprint",
-                              "position",
-                              "entity",
-                              "item",
-                              "status"
-                            ]
-                          },
-                          "at": {
-                            "type": "array",
-                            "minItems": 3,
-                            "maxItems": 3,
-                            "items": {
-                              "type": "integer"
-                            }
-                          },
-                          "is": {
-                            "type": "string"
-                          },
-                          "item": {
-                            "type": "string"
-                          },
-                          "type": {
-                            "type": "string"
-                          },
-                          "count": {
-                            "type": [
-                              "number",
-                              "string"
-                            ]
-                          },
-                          "key": {
-                            "type": "string"
-                          },
-                          "loaded": {
-                            "type": "boolean"
-                          },
-                          "matched": {
-                            "type": [
-                              "number",
-                              "string"
-                            ]
-                          },
-                          "region": {
-                            "type": "array",
-                            "minItems": 2,
-                            "maxItems": 2,
-                            "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "source": {
+                              "type": "string",
+                              "enum": [
+                                "block",
+                                "inventory",
+                                "blueprint",
+                                "position",
+                                "entity",
+                                "item",
+                                "status"
+                              ]
+                            },
+                            "at": {
                               "type": "array",
                               "minItems": 3,
                               "maxItems": 3,
                               "items": {
                                 "type": "integer"
                               }
+                            },
+                            "is": {
+                              "type": "string"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "type": {
+                              "type": "string"
+                            },
+                            "count": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "key": {
+                              "type": "string"
+                            },
+                            "loaded": {
+                              "type": "boolean"
+                            },
+                            "matched": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "region": {
+                              "type": "array",
+                              "minItems": 2,
+                              "maxItems": 2,
+                              "items": {
+                                "type": "array",
+                                "minItems": 3,
+                                "maxItems": 3,
+                                "items": {
+                                  "type": "integer"
+                                }
+                              }
+                            },
+                            "dimension": {
+                              "type": "string"
+                            },
+                            "field": {
+                              "type": "string",
+                              "enum": [
+                                "health",
+                                "food",
+                                "oxygen",
+                                "burning"
+                              ]
+                            },
+                            "equals": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
                             }
                           },
-                          "dimension": {
-                            "type": "string"
-                          },
-                          "field": {
-                            "type": "string",
-                            "enum": [
-                              "health",
-                              "food",
-                              "oxygen",
-                              "burning"
-                            ]
-                          },
-                          "equals": {
-                            "type": [
-                              "number",
-                              "string",
-                              "boolean"
-                            ]
-                          }
+                          "required": [
+                            "source"
+                          ]
                         },
-                        "required": [
-                          "source"
-                        ]
-                      },
-                      "minItems": 1,
-                      "maxItems": 8
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "source": {
+                                "type": "string",
+                                "enum": [
+                                  "block",
+                                  "inventory",
+                                  "blueprint",
+                                  "position",
+                                  "entity",
+                                  "item",
+                                  "status"
+                                ]
+                              },
+                              "at": {
+                                "type": "array",
+                                "minItems": 3,
+                                "maxItems": 3,
+                                "items": {
+                                  "type": "integer"
+                                }
+                              },
+                              "is": {
+                                "type": "string"
+                              },
+                              "item": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string"
+                              },
+                              "count": {
+                                "anyOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "key": {
+                                "type": "string"
+                              },
+                              "loaded": {
+                                "type": "boolean"
+                              },
+                              "matched": {
+                                "anyOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "region": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": {
+                                  "type": "array",
+                                  "minItems": 3,
+                                  "maxItems": 3,
+                                  "items": {
+                                    "type": "integer"
+                                  }
+                                }
+                              },
+                              "dimension": {
+                                "type": "string"
+                              },
+                              "field": {
+                                "type": "string",
+                                "enum": [
+                                  "health",
+                                  "food",
+                                  "oxygen",
+                                  "burning"
+                                ]
+                              },
+                              "equals": {
+                                "anyOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "source"
+                            ]
+                          },
+                          "minItems": 1,
+                          "maxItems": 8
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "judgment": {
-                      "type": [
-                        "string",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     }
                   },
@@ -1661,8 +1822,7 @@
             "required": [
               "text",
               "plan"
-            ],
-            "description": "挂一条新目标并给出可核验的实施计划,落在最小的空格上;五格全占着就不挂。"
+            ]
           },
           "revise": {
             "type": "object",
@@ -1705,189 +1865,227 @@
                       "type": "string"
                     },
                     "verify": {
-                      "type": [
-                        "object",
-                        "array",
-                        "null"
-                      ],
-                      "properties": {
-                        "source": {
-                          "type": "string",
-                          "enum": [
-                            "block",
-                            "inventory",
-                            "blueprint",
-                            "position",
-                            "entity",
-                            "item",
-                            "status"
-                          ]
-                        },
-                        "at": {
-                          "type": "array",
-                          "minItems": 3,
-                          "maxItems": 3,
-                          "items": {
-                            "type": "integer"
-                          }
-                        },
-                        "is": {
-                          "type": "string"
-                        },
-                        "item": {
-                          "type": "string"
-                        },
-                        "type": {
-                          "type": "string"
-                        },
-                        "count": {
-                          "type": [
-                            "number",
-                            "string"
-                          ]
-                        },
-                        "key": {
-                          "type": "string"
-                        },
-                        "loaded": {
-                          "type": "boolean"
-                        },
-                        "matched": {
-                          "type": [
-                            "number",
-                            "string"
-                          ]
-                        },
-                        "region": {
-                          "type": "array",
-                          "minItems": 2,
-                          "maxItems": 2,
-                          "items": {
-                            "type": "array",
-                            "minItems": 3,
-                            "maxItems": 3,
-                            "items": {
-                              "type": "integer"
-                            }
-                          }
-                        },
-                        "dimension": {
-                          "type": "string"
-                        },
-                        "field": {
-                          "type": "string",
-                          "enum": [
-                            "health",
-                            "food",
-                            "oxygen",
-                            "burning"
-                          ]
-                        },
-                        "equals": {
-                          "type": [
-                            "number",
-                            "string",
-                            "boolean"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "source"
-                      ],
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "source": {
-                            "type": "string",
-                            "enum": [
-                              "block",
-                              "inventory",
-                              "blueprint",
-                              "position",
-                              "entity",
-                              "item",
-                              "status"
-                            ]
-                          },
-                          "at": {
-                            "type": "array",
-                            "minItems": 3,
-                            "maxItems": 3,
-                            "items": {
-                              "type": "integer"
-                            }
-                          },
-                          "is": {
-                            "type": "string"
-                          },
-                          "item": {
-                            "type": "string"
-                          },
-                          "type": {
-                            "type": "string"
-                          },
-                          "count": {
-                            "type": [
-                              "number",
-                              "string"
-                            ]
-                          },
-                          "key": {
-                            "type": "string"
-                          },
-                          "loaded": {
-                            "type": "boolean"
-                          },
-                          "matched": {
-                            "type": [
-                              "number",
-                              "string"
-                            ]
-                          },
-                          "region": {
-                            "type": "array",
-                            "minItems": 2,
-                            "maxItems": 2,
-                            "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "source": {
+                              "type": "string",
+                              "enum": [
+                                "block",
+                                "inventory",
+                                "blueprint",
+                                "position",
+                                "entity",
+                                "item",
+                                "status"
+                              ]
+                            },
+                            "at": {
                               "type": "array",
                               "minItems": 3,
                               "maxItems": 3,
                               "items": {
                                 "type": "integer"
                               }
+                            },
+                            "is": {
+                              "type": "string"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "type": {
+                              "type": "string"
+                            },
+                            "count": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "key": {
+                              "type": "string"
+                            },
+                            "loaded": {
+                              "type": "boolean"
+                            },
+                            "matched": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "region": {
+                              "type": "array",
+                              "minItems": 2,
+                              "maxItems": 2,
+                              "items": {
+                                "type": "array",
+                                "minItems": 3,
+                                "maxItems": 3,
+                                "items": {
+                                  "type": "integer"
+                                }
+                              }
+                            },
+                            "dimension": {
+                              "type": "string"
+                            },
+                            "field": {
+                              "type": "string",
+                              "enum": [
+                                "health",
+                                "food",
+                                "oxygen",
+                                "burning"
+                              ]
+                            },
+                            "equals": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
                             }
                           },
-                          "dimension": {
-                            "type": "string"
-                          },
-                          "field": {
-                            "type": "string",
-                            "enum": [
-                              "health",
-                              "food",
-                              "oxygen",
-                              "burning"
-                            ]
-                          },
-                          "equals": {
-                            "type": [
-                              "number",
-                              "string",
-                              "boolean"
-                            ]
-                          }
+                          "required": [
+                            "source"
+                          ]
                         },
-                        "required": [
-                          "source"
-                        ]
-                      },
-                      "minItems": 1,
-                      "maxItems": 8
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "source": {
+                                "type": "string",
+                                "enum": [
+                                  "block",
+                                  "inventory",
+                                  "blueprint",
+                                  "position",
+                                  "entity",
+                                  "item",
+                                  "status"
+                                ]
+                              },
+                              "at": {
+                                "type": "array",
+                                "minItems": 3,
+                                "maxItems": 3,
+                                "items": {
+                                  "type": "integer"
+                                }
+                              },
+                              "is": {
+                                "type": "string"
+                              },
+                              "item": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string"
+                              },
+                              "count": {
+                                "anyOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "key": {
+                                "type": "string"
+                              },
+                              "loaded": {
+                                "type": "boolean"
+                              },
+                              "matched": {
+                                "anyOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "region": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": {
+                                  "type": "array",
+                                  "minItems": 3,
+                                  "maxItems": 3,
+                                  "items": {
+                                    "type": "integer"
+                                  }
+                                }
+                              },
+                              "dimension": {
+                                "type": "string"
+                              },
+                              "field": {
+                                "type": "string",
+                                "enum": [
+                                  "health",
+                                  "food",
+                                  "oxygen",
+                                  "burning"
+                                ]
+                              },
+                              "equals": {
+                                "anyOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "source"
+                            ]
+                          },
+                          "minItems": 1,
+                          "maxItems": 8
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "judgment": {
-                      "type": [
-                        "string",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     }
                   },
@@ -1897,36 +2095,47 @@
                 }
               },
               "progress": {
-                "type": [
-                  "object",
-                  "null"
-                ],
-                "additionalProperties": false,
-                "required": [
-                  "current"
-                ],
-                "properties": {
-                  "current": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "total": {
-                    "type": [
-                      "number",
-                      "null"
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "current"
                     ],
-                    "minimum": 0
+                    "properties": {
+                      "current": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "total": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "unit": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
                   },
-                  "unit": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
+                  {
+                    "type": "null"
                   }
-                }
+                ]
               }
-            },
-            "description": "Host-authored revision of an existing goal; preserves identity and returns both original and replacement plans and recorded counts. New milestones require fresh evidence. Numeric progress is a host report, not a live world reading or proof of completion."
+            }
           },
           "milestone": {
             "type": "object",
@@ -1949,8 +2158,7 @@
               "slot",
               "step",
               "judgment"
-            ],
-            "description": "完成当前最前面的 judgment 里程碑；机械里程碑不能用它代填。"
+            ]
           },
           "reopen": {
             "type": "object",
@@ -1973,16 +2181,13 @@
               "slot",
               "step",
               "reason"
-            ],
-            "description": "显式撤回一项已经登记的 judgment 里程碑。"
+            ]
           },
           "done": {
-            "type": "integer",
-            "description": "明确结案,槽位号 1..5。plan 的每项里程碑都有新鲜旁证后才受理。"
+            "type": "integer"
           },
           "drop": {
-            "type": "integer",
-            "description": "这一格不干了(不是干完),槽位号 1..5。"
+            "type": "integer"
           }
         },
         "required": []
@@ -2069,12 +2274,10 @@
                 "pos",
                 "kind"
               ]
-            },
-            "description": "登记路标:一条也写成一条的数组,一次交多条 = 把笔记里那份地图整个装载回来。名字已经有了 = 改那一处。"
+            }
           },
           "drop": {
-            "type": "string",
-            "description": "撤掉这个名字的路标。"
+            "type": "string"
           },
           "rename": {
             "type": "object",
@@ -2089,8 +2292,7 @@
             "required": [
               "from",
               "to"
-            ],
-            "description": "给一处路标改名。"
+            ]
           }
         },
         "required": []
@@ -2124,8 +2326,7 @@
             "required": [
               "key",
               "brief"
-            ],
-            "description": "Ask the configured host design service to draft a structure. A result event follows; no construction starts."
+            ]
           },
           "catalog": {
             "type": "object",
@@ -2135,8 +2336,7 @@
                 "type": "string",
                 "maxLength": 160
               }
-            },
-            "description": "查询参考蓝图的尺寸、用料和来源。"
+            }
           },
           "import_template": {
             "type": "object",
@@ -2155,8 +2355,7 @@
             "required": [
               "id",
               "key"
-            ],
-            "description": "以新键装载参考蓝图，保留已有设计。导入不会施工。"
+            ]
           },
           "inspect": {
             "type": "object",
@@ -2183,8 +2382,7 @@
             "required": [
               "key",
               "cells"
-            ],
-            "description": "读取局部蓝图状态和版本摘要，不查询或修改世界。"
+            ]
           },
           "patch": {
             "type": "object",
@@ -2237,8 +2435,7 @@
               "key",
               "base_content_hash",
               "edits"
-            ],
-            "description": "基于现有图纸准备局部修订草稿。每一格提供旧状态和新状态，复核后用 accept。"
+            ]
           },
           "save": {
             "type": "object",
@@ -2305,8 +2502,7 @@
               "size_xyz",
               "palette",
               "layers"
-            ],
-            "description": "交一份现成的设计(Palette 方案;分批加 append:true)。后台构思必须带任务说明里的 job_id。"
+            ]
           },
           "accept": {
             "type": "object",
@@ -2325,8 +2521,7 @@
               "key",
               "version_id",
               "content_hash"
-            ],
-            "description": "把完整 draft 提升成当前可执行版本；版本 id 与内容摘要都要照回执原样填写。"
+            ]
           },
           "reserve_override": {
             "type": "object",
@@ -2349,12 +2544,10 @@
               "reason",
               "ttl_sec",
               "max_blocks"
-            ],
-            "description": "紧急情况下限时借用蓝图保留料；首次实际借料后登记需补料。"
+            ]
           },
           "unload": {
-            "type": "string",
-            "description": "卸掉这一份(设计连缓存一起没)。"
+            "type": "string"
           }
         },
         "required": []
@@ -2373,8 +2566,7 @@
             "type": "array",
             "items": {
               "type": "object"
-            },
-            "description": "一组断言;每条一个对象,形状见上。"
+            }
           }
         },
         "required": [
@@ -2394,12 +2586,10 @@
           "id": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 2147483647,
-            "description": "成品地图编号。默认优先手持。"
+            "maximum": 2147483647
           },
           "list": {
-            "type": "boolean",
-            "description": "只列出身上地图和画面接收状态。与 id、target 分开用。"
+            "type": "boolean"
           },
           "target": {
             "type": "array",
@@ -2409,12 +2599,10 @@
               "type": "number",
               "minimum": 0,
               "maximum": 127.5
-            },
-            "description": "地图左上为 [0,0]，指定目标 [x,z]。"
+            }
           },
           "image": {
-            "type": "boolean",
-            "description": "默认返回 PNG，false 只返回文字和数据。"
+            "type": "boolean"
           }
         },
         "required": [],
@@ -2431,8 +2619,7 @@
         "type": "object",
         "properties": {
           "item": {
-            "type": "string",
-            "description": "Optional focused stock lookup by material ID, Chinese material name, or exact custom display name."
+            "type": "string"
           },
           "detail": {
             "type": "string",
@@ -2444,8 +2631,7 @@
               "book",
               "camp",
               "equipment"
-            ],
-            "description": "Default summary; slots reads the player window (9–44); changes returns latest net changes; storage locates an item; book lists or reads carried books; equipment expands worn items and the offhand."
+            ]
           },
           "at": {
             "type": "array",
@@ -2453,39 +2639,32 @@
               "type": "integer"
             },
             "minItems": 3,
-            "maxItems": 3,
-            "description": "For detail:storage. Recall the chest at exact XYZ and separately labelled adjacent elevations."
+            "maxItems": 3
           },
           "query": {
             "type": "string",
-            "maxLength": 512,
-            "description": "For detail:storage. Find last opened chests by item names in a short question, independently of the carried bag."
+            "maxLength": 512
           },
           "camp": {
             "type": "string",
-            "maxLength": 64,
-            "description": "Registered camp name for detail:camp."
+            "maxLength": 64
           },
           "windowSlot": {
             "type": "integer",
             "minimum": 9,
-            "maximum": 45,
-            "description": "detail:book only. Use the player window slot from the book list (45 is offhand)."
+            "maximum": 45
           },
           "page": {
             "type": "integer",
-            "minimum": 1,
-            "description": "detail:book with windowSlot only. One book page, first page is 1."
+            "minimum": 1
           },
           "offset": {
             "type": "integer",
-            "minimum": 0,
-            "description": "For a changes continuation, copy offset and revision; for camp pass nextOffset."
+            "minimum": 0
           },
           "revision": {
             "type": "string",
-            "maxLength": 64,
-            "description": "Inventory-change revision returned with a continuation."
+            "maxLength": 64
           },
           "requirements": {
             "type": "array",
@@ -2510,8 +2689,7 @@
                   "minimum": 0
                 }
               }
-            },
-            "description": "Targeted planning read, instead of item/detail. Material IDs count all stack variants. Keep amounts are your assumptions for this query."
+            }
           }
         },
         "required": []
@@ -2666,7 +2844,7 @@
     },
     {
       "name": "mc_chat",
-      "description": "Send one game message while movement continues. Use {text} for the server default channel or {text,to} for a private reply to that player. Use SVC or nearby voice separately when needed.…（完整说明与参数：mc_tool_help {\"name\":\"mc_chat\"}）",
+      "description": "Send one game message while movement continues. Use {text} for the server default channel, {text,to} for a private reply (exact account name or unique mc_social nickname), or {text,reply:true} to reply directly on the same private /msg chan…（完整说明与参数：mc_tool_help {\"name\":\"mc_chat\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2682,8 +2860,10 @@
           "to": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 16,
-            "description": "Exact in-game account name for a private reply."
+            "maxLength": 32
+          },
+          "reply": {
+            "type": "boolean"
           }
         }
       },
@@ -2705,8 +2885,7 @@
               "search",
               "get",
               "sources"
-            ],
-            "description": "Omit: id implies get; query/filter/paging implies search; empty arguments imply help."
+            ]
           },
           "source": {
             "type": "string",
@@ -2716,8 +2895,7 @@
               "server",
               "recipe_book",
               "all"
-            ],
-            "description": "all: unified hybrid recall across vanilla, server guide, skills, memory lessons and methods.…"
+            ]
           },
           "query": {
             "type": "string",
@@ -2735,8 +2913,7 @@
           },
           "id": {
             "type": "string",
-            "maxLength": 120,
-            "description": "Exact returned ID, e.g. food/beef or guide/cooking."
+            "maxLength": 120
           },
           "limit": {
             "type": "integer",
@@ -2750,8 +2927,7 @@
           "length": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 4000,
-            "description": "MineDojo get only: bounded characters from the returned offset."
+            "maximum": 4000
           }
         }
       },
@@ -2761,7 +2937,7 @@
     },
     {
       "name": "mc_memory",
-      "description": "Search or edit scoped notes and read experience receipts. Verify past observations in game.",
+      "description": "Search or edit scoped notes and read experience receipts. Verify past observations in game. Exact parameter help: mc_tool_help {\"name\":\"mc_memory\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -2789,8 +2965,7 @@
               "local-first",
               "balanced",
               "remote-first"
-            ],
-            "description": "Only search: choose retrieval emphasis for this task.…"
+            ]
           },
           "topic": {
             "type": "string",
@@ -2799,8 +2974,7 @@
               "remember",
               "capture",
               "revise"
-            ],
-            "description": "Only for action:help; returns one action schema and example."
+            ]
           },
           "operation": {
             "type": "string",
@@ -2845,13 +3019,11 @@
               "recall",
               "upsert",
               "archive"
-            ],
-            "description": "Only for action:service, experience or scene, not local capture or remember."
+            ]
           },
           "input": {
             "type": "object",
-            "maxProperties": 12,
-            "description": "Service/experience/scene-operation arguments. Local note fields stay at the top level."
+            "maxProperties": 12
           },
           "requestId": {
             "type": "string",
@@ -2940,9 +3112,13 @@
             "maxLength": 120
           },
           "expiresAt": {
-            "type": [
-              "string",
-              "null"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "query": {
@@ -3014,8 +3190,7 @@
           },
           "command": {
             "type": "string",
-            "maxLength": 256,
-            "description": "Slash command or completion prefix, e.g. /help. Omit for window."
+            "maxLength": 256
           }
         }
       },
@@ -3025,98 +3200,31 @@
     },
     {
       "name": "mc_observe",
-      "description": "Immediate read only: dense voxels max 512 cells, oversize returns partial; optional visible format max 512 surfaces/2048 checks; cursor pins absolute coordinates. Output is capped at 7,500 characters; follow a returned continuation for omitted geometry. Never replaces the action queue. mode is required: voxels/sites/rays/camp. voxels: bounds=[xmin,ymin,zmin,xmax,ymax,zmax], inclusive integer block offsets ±16 from floor(feet) at the first read; default=[-1,-1,-1,1,2,1]. mc_observe defaults to dense, queued observe defaults to visible surfaces.…（完整说明与参数：mc_tool_help {\"name\":\"mc_observe\"}）",
+      "description": "Immediate spatial read (never changes world or queue). Detail defaults to summary; use detail:\"full\" for raw page arrays and follow next_safe_read for omitted geometry. modes: summary/voxels/rays/sites/camp. voxels: bounds=[xmin,ymin,zmin,xmax,ymax,zmax], inclusive integer block offsets ±16 from floor(feet) at the first read; default=[-1,-1,-1,1,2,1]. mc_observe defaults to dense, queued observe defaults to visible surfaces. Dense reads return at most 512 cells as a contiguous rectangular prefix in y,z,x order (x fastest); oversize returns real partial data.…（完整说明与参数：mc_tool_help {\"name\":\"mc_observe\"}）",
       "parameters": {
         "type": "object",
         "required": [
           "mode"
         ],
         "additionalProperties": false,
-        "allOf": [
-          {
-            "if": {
-              "required": [
-                "mode"
-              ],
-              "properties": {
-                "mode": {
-                  "const": "sites"
-                }
-              }
-            },
-            "then": {
-              "required": [
-                "sites"
-              ],
-              "properties": {
-                "bounds": false,
-                "rays": false,
-                "cursor": false,
-                "format": false
-              }
-            }
-          },
-          {
-            "if": {
-              "required": [
-                "mode"
-              ],
-              "properties": {
-                "mode": {
-                  "const": "rays"
-                }
-              }
-            },
-            "then": {
-              "properties": {
-                "bounds": false,
-                "sites": false,
-                "cursor": false,
-                "format": false
-              }
-            }
-          },
-          {
-            "if": {
-              "required": [
-                "mode"
-              ],
-              "properties": {
-                "mode": {
-                  "const": "voxels"
-                }
-              }
-            },
-            "then": {
-              "properties": {
-                "rays": false,
-                "sites": false
-              }
-            }
-          },
-          {
-            "if": {
-              "required": [
-                "cursor"
-              ]
-            },
-            "then": {
-              "properties": {
-                "bounds": false
-              }
-            }
-          }
-        ],
         "properties": {
           "mode": {
             "type": "string",
             "enum": [
+              "summary",
               "voxels",
               "rays",
               "sites",
               "camp"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "full"
             ],
-            "description": "camp surveys the current visible camp for level routes, hazards, protected facilities and obstructions worth checking. No changes."
+            "default": "summary"
           },
           "bounds": {
             "type": "array",
@@ -3134,8 +3242,7 @@
               1,
               2,
               1
-            ],
-            "description": "voxels: bounds=[xmin,ymin,zmin,xmax,ymax,zmax], inclusive integer block offsets ±16 from floor(feet) at the first read; default=[-1,-1,-1,1,2,1]. mc_observe defaults to dense, queued observe defaults to visible surfaces.…"
+            ]
           },
           "format": {
             "type": "string",
@@ -3143,14 +3250,12 @@
               "visible",
               "dense"
             ],
-            "default": "dense",
-            "description": "voxels only: dense (mc_observe default) or visible surfaces (queued observe default); continuation retains its format."
+            "default": "dense"
           },
           "cursor": {
             "type": "string",
             "maxLength": 1024,
-            "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{43}$",
-            "description": "Exact next_cursor from the prior page; mutually exclusive with bounds; absolute, dimension pinned. No automatic continuation."
+            "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{43}$"
           },
           "sites": {
             "type": "array",
@@ -3166,37 +3271,22 @@
                 "minimum": -30000000,
                 "maximum": 30000000
               }
-            },
-            "description": "sites only: 1..4 absolute integer block cells [x,y,z], no default. For a slab or stair, landing.next gives the measured feet cell as an exact goto or walk-only probe. body.clear tests 0.6×1.8 clearance; it does not prove a route or placement permission."
+            }
           },
           "rays": {
             "type": "array",
             "minItems": 1,
             "maxItems": 64,
             "items": {
-              "$schema": "http://json-schema.org/draft-07/schema#",
               "type": "array",
               "minItems": 3,
               "maxItems": 3,
-              "items": [
-                {
-                  "type": "number",
-                  "minimum": -90,
-                  "maximum": 90
-                },
-                {
-                  "type": "number",
-                  "minimum": -180,
-                  "maximum": 180
-                },
-                {
-                  "type": "number",
-                  "exclusiveMinimum": 0,
-                  "maximum": 64
-                }
-              ]
-            },
-            "description": "rays 1..64 [相对pitch -90..90°,yaw -180..180°,range>0,<=64格]. Angles are relative and range is in blocks. [0,0,24] looks ahead. Each result includes its worldBearing. Default 3×5 fan at 24 blocks. Collision rays stop at glass even though vision can pass through it."
+              "items": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              }
+            }
           }
         }
       },
@@ -3256,9 +3346,13 @@
                 }
               },
               "parent": {
-                "type": [
-                  "string",
-                  "null"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ]
               },
               "validationRunId": {
@@ -3331,9 +3425,13 @@
                 "type": "object",
                 "maxProperties": 12,
                 "additionalProperties": {
-                  "type": [
-                    "number",
-                    "null"
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 }
               },
@@ -3370,9 +3468,13 @@
                 ]
               },
               "expectedAdopted": {
-                "type": [
-                  "string",
-                  "null"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ]
               },
               "reason": {
@@ -3445,6 +3547,17 @@
               },
               "id": {
                 "type": "string"
+              },
+              "category": {
+                "type": "string",
+                "enum": [
+                  "work",
+                  "travel",
+                  "water",
+                  "mounts",
+                  "animals",
+                  "building"
+                ]
               }
             },
             "required": [
@@ -3483,8 +3596,7 @@
           "waitMs": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 30000,
-            "description": "Wait for the same run within this reply; zero keeps immediate admission. Expiring this wait does not cancel execution."
+            "maximum": 30000
           },
           "scene": {
             "type": "object",
@@ -3528,8 +3640,7 @@
             "minimum": 1
           },
           "api": {
-            "type": "string",
-            "description": "index lists the program SDK and exposed Mineflayer API; mc.do/mc.state/mc.flightPlan or a native method name returns its result contract on demand."
+            "type": "string"
           },
           "call": {
             "type": "integer",
@@ -3553,8 +3664,7 @@
         "type": "object",
         "properties": {
           "skill": {
-            "type": "string",
-            "description": "One action skill name from the directory."
+            "type": "string"
           },
           "skills": {
             "type": "array",
@@ -3563,20 +3673,17 @@
             "uniqueItems": true,
             "items": {
               "type": "string"
-            },
-            "description": "Several action skill names; omit skill when using this."
+            }
           },
           "query": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200,
-            "description": "Natural-language intent query (zh/en) to recall full docs of the top matching skills."
+            "maxLength": 200
           },
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 4,
-            "description": "Max skills returned for query (default 3)."
+            "maximum": 4
           }
         },
         "required": []
@@ -3699,16 +3806,14 @@
               "first",
               "third",
               "overview"
-            ],
-            "description": "view only. Overview requires a viewer restricted to seen terrain."
+            ]
           },
           "purpose": {
             "type": "string",
             "enum": [
               "general",
               "build_critique"
-            ],
-            "description": "view only."
+            ]
           },
           "job_id": {
             "type": "string",
@@ -3725,7 +3830,7 @@
     },
     {
       "name": "mc_blueprint_submit",
-      "description": "Submit the current design job as one compact blueprint, either via declarative ops (preferred for buildings) or raw palette+layers. Saves the design only; does not build.",
+      "description": "Submit the current design job as one compact blueprint, either via declarative ops (preferred for buildings) or raw palette+layers. Saves the design only; does not build. Exact parameter help: mc_tool_help {\"name\":\"mc_blueprint_submit\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3733,8 +3838,7 @@
             "type": "string"
           },
           "job_id": {
-            "type": "string",
-            "description": "Copy the current design job ID exactly."
+            "type": "string"
           },
           "site_mode": {
             "type": "string",
@@ -3757,8 +3861,7 @@
             "enum": [
               "air",
               "structure_void"
-            ],
-            "description": "Ops background: new defaults to air, retrofit to structure_void."
+            ]
           },
           "ops": {
             "type": "array",
@@ -3926,8 +4029,7 @@
                   }
                 }
               }
-            },
-            "description": "Local [x,y,z], inclusive from/to. Example: {op:\"fill\",from:[0,0,0],to:[4,0,4],block:\"stone\"}.…"
+            }
           },
           "palette": {
             "type": "array",
@@ -3935,16 +4037,14 @@
               "type": "string"
             },
             "minItems": 1,
-            "maxItems": 36,
-            "description": "Java block states in glyph order 0..9, then a..z (required only when using layers).…"
+            "maxItems": 36
           },
           "layers": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "minItems": 1,
-            "description": "One string per Y layer, with Z rows separated by / and exactly X palette glyphs per row. Example for 2×1×2: [\"01/10\"]."
+            "minItems": 1
           }
         },
         "required": [
@@ -4110,16 +4210,14 @@
             "type": "string",
             "enum": [
               "voxel"
-            ],
-            "description": "Explicit optional bounded voxel evidence; requires a configured renderer."
+            ]
           },
           "scene_input": {
             "type": "string",
             "enum": [
               "screenshot",
               "voxel"
-            ],
-            "description": "Enhancement only; default screenshot. Voxel requires a source captured with scene:voxel."
+            ]
           },
           "camera_offset": {
             "type": "array",
@@ -4129,8 +4227,7 @@
               "type": "number",
               "minimum": -24,
               "maximum": 24
-            },
-            "description": "Optional virtual voxel camera offset from observed feet. Does not move the player or affect ordinary screenshots."
+            }
           },
           "request_id": {
             "type": "string",
@@ -4148,7 +4245,7 @@
     },
     {
       "name": "mc_query",
-      "description": "{} lists registered read-only queries and their argument contracts. {query,arguments?:string[]} sends one; omit requestId. Read an existing result through mc_query_receipt. Required subject IDs must come from observed server data.…（完整说明与参数：mc_tool_help {\"name\":\"mc_query\"}）",
+      "description": "{} lists registered read-only queries and their argument contracts. {query,arguments?:string[]} sends one; omit requestId. Read an existing result through mc_query_receipt.…（完整说明与参数：mc_tool_help {\"name\":\"mc_query\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4427,7 +4524,7 @@
     },
     {
       "name": "mc_query_receipt",
-      "description": "Read a previously returned server query receipt by exact requestId. For oversized results follow next_safe_read with the returned offset. Reads never send a command. Unknown IDs have unknown results.",
+      "description": "Read a previously returned server query receipt by exact requestId. For oversized results follow next_safe_read with the returned offset. Reads never send a command.…（完整说明与参数：mc_tool_help {\"name\":\"mc_query_receipt\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4442,8 +4539,7 @@
           },
           "offset": {
             "type": "integer",
-            "minimum": 0,
-            "description": "Optional continuation offset from next_safe_read. Omit for the first page."
+            "minimum": 0
           }
         }
       },
@@ -4453,7 +4549,7 @@
     },
     {
       "name": "mc_railway",
-      "description": "Read rail shapes and height-compatible reciprocal connections in an absolute inclusive bounds box of the currently loaded world. No movement, queue changes, redstone activation or building. At most 4096 cells, 128 per axis and 256 rails.…（完整说明与参数：mc_tool_help {\"name\":\"mc_railway\"}）",
+      "description": "Read rail shapes and height-compatible reciprocal connections in an absolute inclusive bounds box of the currently loaded world.…（完整说明与参数：mc_tool_help {\"name\":\"mc_railway\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4464,8 +4560,7 @@
             "maxItems": 6,
             "items": {
               "type": "integer"
-            },
-            "description": "Absolute [xmin,ymin,zmin,xmax,ymax,zmax], inclusive. Read only the corridor needed; unloaded cells are unknown."
+            }
           },
           "start": {
             "type": "array",
@@ -4473,8 +4568,7 @@
             "maxItems": 3,
             "items": {
               "type": "integer"
-            },
-            "description": "Optional start rail cell inside bounds; requires end."
+            }
           },
           "end": {
             "type": "array",
@@ -4482,12 +4576,10 @@
             "maxItems": 3,
             "items": {
               "type": "integer"
-            },
-            "description": "Optional destination rail cell inside bounds; requires start."
+            }
           },
           "detail": {
-            "type": "boolean",
-            "description": "Include compact rails/edges and bounded examples of support/overhead collision readings."
+            "type": "boolean"
           }
         },
         "required": [
@@ -4500,7 +4592,7 @@
     },
     {
       "name": "mc_flight_plan",
-      "description": "Preview a whole flight route before casting, without moving or consuming permission. Use subdivide:true to turn distant endpoints into short diagonal or vertical legs with executable dependent steps.…（完整说明与参数：mc_tool_help {\"name\":\"mc_flight_plan\"}）",
+      "description": "Preview a whole flight route before casting, without moving or consuming permission.…（完整说明与参数：mc_tool_help {\"name\":\"mc_flight_plan\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4545,12 +4637,10 @@
           },
           "budgetMs": {
             "type": "integer",
-            "minimum": 1,
-            "description": "Available milliseconds from current server instructions, supplied by caller; does not grant or renew flight"
+            "minimum": 1
           },
           "subdivide": {
-            "type": "boolean",
-            "description": "Split distant endpoints into client-sized legs; intermediate legs hover, each requested point keeps its land choice.…"
+            "type": "boolean"
           }
         },
         "required": [
@@ -4574,8 +4664,7 @@
               "third",
               "3dview",
               "overview"
-            ],
-            "description": "Default first: your eye position and look direction, without your own avatar in view.…"
+            ]
           },
           "overview": {
             "type": "object",
@@ -4695,35 +4784,28 @@
                   }
                 }
               }
-            },
-            "description": "overview only. North-up image of the top surfaces in client-loaded terrain, including areas outside your first-person vi…"
+            }
           },
           "fov": {
             "type": "number",
             "minimum": 30,
-            "maximum": 140,
-            "description": "first/third vertical field of view in degrees; default 120. Does not change look direction or reveal occluded terrain."
+            "maximum": 140
           },
           "focus": {
             "type": "string",
-            "maxLength": 160,
-            "description": "What you want to inspect: an entrance, nearby player, combat result, menu, item or building.…"
+            "maxLength": 160
           },
           "include_hud": {
-            "type": "boolean",
-            "description": "Include visible health, items, notices and open menus. Default false captures the 3D scene alone."
+            "type": "boolean"
           },
           "raw": {
-            "type": "boolean",
-            "description": "Compatibility option. Image-capable providers receive the actual screenshot; other providers receive structured game rea…"
+            "type": "boolean"
           },
           "force_image": {
-            "type": "boolean",
-            "description": "Skip the nearby-wall voxel preflight. Useful for a sign, surface detail or targeted still image."
+            "type": "boolean"
           },
           "background": {
-            "type": "boolean",
-            "description": "Accept a background screenshot job and deliver the actual result later. Structured fallback returns immediately.…"
+            "type": "boolean"
           }
         },
         "required": []
@@ -4757,8 +4839,7 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string",
-            "description": "Optional stable spell ID, e.g. flight or frostnova."
+            "type": "string"
           }
         },
         "required": []
@@ -4769,7 +4850,7 @@
     },
     {
       "name": "mc_guide",
-      "description": "Read one Qiandengji manual topic when needed. Omit topic for the index. Local guidance records observed mechanisms; current server replies decide rules, locations, costs and availability.…（完整说明与参数：mc_tool_help {\"name\":\"mc_guide\"}）",
+      "description": "Read one Qiandengji manual topic when needed. Omit topic for the index. Local guidance records observed mechanisms; current server replies decide rules, locations, costs and availa…（完整说明与参数：mc_tool_help {\"name\":\"mc_guide\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4817,7 +4898,7 @@
     },
     {
       "name": "mc_messages",
-      "description": "Query retained received Minecraft chat and server notices by channel/text, newest first. list/search gives short entries; read expands id or ids (1–16); review only marks explicit ids as considered.…（完整说明与参数：mc_tool_help {\"name\":\"mc_messages\"}）",
+      "description": "Query retained received Minecraft chat and server notices by channel/text, newest first.…（完整说明与参数：mc_tool_help {\"name\":\"mc_messages\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4833,8 +4914,7 @@
           },
           "id": {
             "type": "string",
-            "minLength": 1,
-            "description": "Read one message id from list/search. Use either id or ids; an omitted action selects read."
+            "minLength": 1
           },
           "ids": {
             "type": "array",
@@ -4843,16 +4923,13 @@
               "minLength": 1
             },
             "minItems": 1,
-            "maxItems": 16,
-            "description": "Read 1–16 message ids in one call, or mark them considered with action:review. Do not combine with id or list/search."
+            "maxItems": 16
           },
           "query": {
-            "type": "string",
-            "description": "Case-insensitive text search."
+            "type": "string"
           },
           "keyword": {
-            "type": "string",
-            "description": "Compatibility alias for query. Do not combine different values."
+            "type": "string"
           },
           "channel": {
             "type": "string",
@@ -4891,7 +4968,7 @@
     },
     {
       "name": "mc_task_action",
-      "description": "Execute one current server-owned task or skill write: journal_submit with an itemId from the current journal, learn with an ID from current skills.status/info, or migrate for the current character.…（完整说明与参数：mc_tool_help {\"name\":\"mc_task_action\"}）",
+      "description": "Execute one current server-owned task or skill write: journal_submit with an itemId from the current journal, learn with an ID from current skills.status/info, or migrate for the c…（完整说明与参数：mc_tool_help {\"name\":\"mc_task_action\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4902,13 +4979,11 @@
               "journal_submit",
               "learn",
               "migrate"
-            ],
-            "description": "journal_submit dispatches the original domain validation; learn spends only current eligible points; migrate credits ver…"
+            ]
           },
           "id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:.-]{1,100}$",
-            "description": "Required only for journal_submit or learn. Copy the exact itemId or skill/node ID from a current reply.…"
+            "pattern": "^[A-Za-z0-9_:.-]{1,100}$"
           }
         },
         "required": [
@@ -4953,8 +5028,7 @@
         "properties": {
           "spell": {
             "type": "string",
-            "pattern": "^[a-z][a-z0-9_:-]{0,63}$",
-            "description": "Skill ID from the current server listing, with its current unlock and target requirements."
+            "pattern": "^[a-z][a-z0-9_:-]{0,63}$"
           },
           "arguments": {
             "type": "array",
@@ -4962,8 +5036,7 @@
               "type": "string",
               "minLength": 1,
               "pattern": "^[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u00a7<>]+$"
-            },
-            "description": "Optional command arguments in server order, one token per item.…"
+            }
           }
         },
         "required": [
@@ -4976,27 +5049,23 @@
     },
     {
       "name": "mc_combat_tactic",
-      "description": "Read or update combat spell rules and an agent-authored fast tactic program. {} reads it; omitted fields keep their current values; {samples:true} indexes recorded pre-program battlefields and retains returned IDs until availableUntil even…（完整说明与参数：mc_tool_help {\"name\":\"mc_combat_tactic\"}）",
+      "description": "Read or update combat spell rules and an agent-authored fast tactic program.…（完整说明与参数：mc_tool_help {\"name\":\"mc_combat_tactic\"}）",
       "parameters": {
         "type": "object",
         "properties": {
           "expectedRevision": {
             "type": "integer",
-            "minimum": 0,
-            "description": "For a write, require the current tactic revision; a mismatch does not replace the active tactic."
+            "minimum": 0
           },
           "history": {
-            "type": "boolean",
-            "description": "Index retained immutable tactic revisions; use alone."
+            "type": "boolean"
           },
           "version": {
             "type": "integer",
-            "minimum": 1,
-            "description": "Read one retained tactic revision including source, parameters and policy hash; use alone."
+            "minimum": 1
           },
           "samples": {
-            "type": "boolean",
-            "description": "Index recent historical battlefield inputs for an isolated probe; use alone."
+            "type": "boolean"
           },
           "probe": {
             "type": "object",
@@ -5080,8 +5149,7 @@
           },
           "healAtOrBelow": {
             "type": "number",
-            "minimum": 1,
-            "description": "Absolute health points from the current server, not a normalized 20-point scale."
+            "minimum": 1
           },
           "rules": {
             "type": "array",
@@ -5161,8 +5229,7 @@
                   }
                 }
               }
-            },
-            "description": "Ordered conditional rules re-evaluated against current facts while fighting.…"
+            }
           },
           "routines": {
             "type": "array",
@@ -5221,8 +5288,7 @@
             "items": {
               "type": "string",
               "pattern": "^[a-z][a-z0-9_]{0,63}$"
-            },
-            "description": "Ordered melee item IDs for native combat, e.g. trident, iron_axe, mace. Missing items fall back; [] restores defaults.…"
+            }
           },
           "program": {
             "anyOf": [
@@ -5255,22 +5321,18 @@
             ]
           },
           "decisions": {
-            "type": "boolean",
-            "description": "Read the last eight decision summaries; use alone."
+            "type": "boolean"
           },
           "decision": {
             "type": "integer",
-            "minimum": 1,
-            "description": "Expand one decision input, chosen action and subsequent physical observation; use alone."
+            "minimum": 1
           },
           "battlefield": {
-            "type": "boolean",
-            "description": "Read the current programmatic battlefield, abilities and eligible choices; use alone.…"
+            "type": "boolean"
           },
           "report": {
             "type": "integer",
-            "minimum": 1,
-            "description": "Read one observed combat receipt by its returned ID; do not combine with setting fields."
+            "minimum": 1
           }
         },
         "required": []
@@ -5325,8 +5387,7 @@
           },
           "choice": {
             "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
-            "description": "For brain: omit to read current configured choices; otherwise use an exact returned choice and retain a unique requestId…"
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
           },
           "maidId": {
             "type": "string",
@@ -5338,8 +5399,7 @@
           },
           "operationId": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,48}$",
-            "description": "Original operation ID for receipt queries."
+            "pattern": "^[A-Za-z0-9_-]{1,48}$"
           },
           "operationAction": {
             "type": "string",
@@ -5365,8 +5425,7 @@
               "mute",
               "resource-pack",
               "rename"
-            ],
-            "description": "Original write action for a receipt, if known. Use make when reconciling a craft after reconnect."
+            ]
           },
           "page": {
             "type": "integer",
@@ -5379,36 +5438,30 @@
             "maxLength": 140
           },
           "eventId": {
-            "type": "string",
-            "description": "Exact attributed event ID from inbox, for ack only."
+            "type": "string"
           },
           "taskId": {
-            "type": "string",
-            "description": "Exact original ID from tasks, for task only."
+            "type": "string"
           },
           "workshopId": {
             "type": "string",
-            "pattern": "^[a-z0-9_-]{1,24}$",
-            "description": "Authorized workstation ID from workshop, for make."
+            "pattern": "^[a-z0-9_-]{1,24}$"
           },
           "recipeId": {
             "type": "string",
-            "pattern": "^[a-z0-9_.-]+:[a-z0-9_./-]+$",
-            "description": "Exact recipe ID from the chosen workstation, for make."
+            "pattern": "^[a-z0-9_.-]+:[a-z0-9_./-]+$"
           },
           "quantity": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 2147483647,
-            "description": "Finished item count for make. Use a multiple of productsPerCraft within maxBatches. Omit for one batch."
+            "maximum": 2147483647
           },
           "inventory": {
             "type": "string",
             "enum": [
               "chest",
               "backpack"
-            ],
-            "description": "Material and output inventory for make. Defaults to the authorized supply chest."
+            ]
           },
           "schedule": {
             "type": "string",
@@ -5419,20 +5472,16 @@
             ]
           },
           "enabled": {
-            "type": "boolean",
-            "description": "For pickup or mute."
+            "type": "boolean"
           },
           "skinId": {
-            "type": "string",
-            "description": "Exact original model ID observed in skins."
+            "type": "string"
           },
           "voiceId": {
-            "type": "string",
-            "description": "Installed local voice ID observed in voices; optional for preview."
+            "type": "string"
           },
           "soundEvent": {
-            "type": "string",
-            "description": "Exact available event observed in voices, for voice-test."
+            "type": "string"
           },
           "direction": {
             "type": "string",
@@ -5444,8 +5493,7 @@
           "slot": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 255,
-            "description": "Zero-based native maid slot from inventory.usableSlotIndexes.…"
+            "maximum": 255
           },
           "count": {
             "type": "integer",
@@ -5466,8 +5514,7 @@
           "playerWindowSlot": {
             "type": "integer",
             "minimum": 9,
-            "maximum": 44,
-            "description": "Actual self inventory window slot: 9–35 main inventory, 36–44 hotbar.…"
+            "maximum": 44
           }
         },
         "required": [
