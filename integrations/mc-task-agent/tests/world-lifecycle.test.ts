@@ -221,6 +221,10 @@ test('a native transition delivers the destination key and retries its fresh sce
     latest = facts(to, scene);
     observe(fresh, () => latest);
     assert.match(await deferred.mock.calls.at(-1)!.arguments[0].render() as string, /坐标不通用/u);
+    world.onRunPhase!({ state: 'handoff', running: [], enteredAt: new Date().toISOString() });
+    latest = facts(to, scene);
+    assert.match(await deferred.mock.calls.at(-1)!.arguments[0].render() as string, /\[当前现场\]\n世界 minecraft:world_new/u,
+      'handoff needs a fresh complete baseline even inside the normal debounce interval');
     const count = deferred.mock.callCount();
     observe({ ...fresh, cursor: 44 }, () => latest);
     assert.equal(deferred.mock.callCount(), count);

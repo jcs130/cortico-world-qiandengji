@@ -116,6 +116,7 @@ const definition: WorldDefinition<Options> = {
   create(context): World {
     const { cfg } = context;
     interface ActiveBody {
+      reanchorScene(): void;
       lease: symbol;
       body: MinecraftAgentClient;
       scope: MinecraftScope;
@@ -239,6 +240,7 @@ const definition: WorldDefinition<Options> = {
         if (active) void closeDecisionTurn(active);
       },
       onRunPhase(phase) {
+        if (phase.state === 'handoff') active?.reanchorScene();
         const body = active?.body;
         if (!body) return;
         body.publishAgentActivity({ id: `${body.journal.run}:host-phase`, run: body.journal.run,
@@ -362,6 +364,13 @@ const definition: WorldDefinition<Options> = {
         }, serverPack);
         const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
         const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
+          reanchorScene() {
+            // Cortico keeps only the last snapshot of a type in the handoff note.
+            // Let the next delivery carry a fresh baseline without waking the model.
+            const key = lastScene?.key;
+            lastScene = undefined;
+            if (!pendingScene && !transitionResample) armScene(key);
+          },
           combatDriver, noteBodyActivity,
           ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
         active = instance;
