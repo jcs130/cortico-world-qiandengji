@@ -414,10 +414,14 @@ const definition: WorldDefinition<Options> = {
             const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
             const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
             armScene(scope.world, ts);
+            // Idle samples establish body availability, not an unchanged position or goal.
+            const retryRecovery = cue === 'retry'
+              ? '\n若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动（如绕路到下一处可达点）；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。'
+              : '';
             void worldHost.pushEvent({
               type: OBSERVATION, ts, source: context.id, origin: 'external',
               senderKey: context.id,
-              text: withScopePrefix(scope, `当前无执行中或排队任务，身体已原地空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
+              text: withScopePrefix(scope, `当前无执行中或排队的身体任务，连续采样空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。${retryRecovery}`),
               meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
             }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
           }
