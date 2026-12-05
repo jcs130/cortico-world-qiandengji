@@ -336,16 +336,20 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
     assert.deepEqual(initialOpts, { trigger: 'flush' });
     assert.equal(initialEvent.meta?.idleReadinessCue, 'initial');
     assert.equal(initialEvent.meta?.idleSeconds, 60);
-    assert.match(initialEvent.text, /身体已原地空闲约 1 分钟/);
+    assert.match(initialEvent.text, /连续采样空闲约 1 分钟/);
+    assert.doesNotMatch(initialEvent.text, /原地|重新提交|mc_bag/);
     assert.match(initialEvent.text, /按现有计划和授权继续下一步/);
 
     // 120s later emits single 'retry' flush cue, then stays quiet
     t.mock.timers.tick(120_000);
     assert.equal(push.mock.callCount(), 2);
     assert.equal(push.mock.calls[1].arguments[0].meta?.idleReadinessCue, 'retry');
-    assert.match(push.mock.calls[1].arguments[0].text, /仅观察或记笔记不算推进/);
-    assert.match(push.mock.calls[1].arguments[0].text, /mc_bag/);
-    assert.match(push.mock.calls[1].arguments[0].text, /重新提交/);
+    const retry = push.mock.calls[1].arguments[0].text;
+    assert.match(retry, /不要只反复观察或记笔记/);
+    assert.match(retry, /未执行，本轮修正后重新提交/);
+    assert.match(retry, /只续未完成的部分/);
+    assert.match(retry, /缺资料才查 mc_bag 或 mc_options {"intent":"explore"}/);
+    assert.match(retry, /尊重停止要求和明确的等待条件/);
 
     t.mock.timers.tick(300_000);
     assert.equal(push.mock.callCount(), 2);
@@ -359,6 +363,7 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
     t.mock.timers.tick(60_000);
     assert.equal(push.mock.callCount(), 3);
     assert.equal(push.mock.calls[2].arguments[0].meta?.idleReadinessCue, 'initial');
+    assert.doesNotMatch(push.mock.calls[2].arguments[0].text, /重新提交/);
   } finally {
     await world.stop();
   }
