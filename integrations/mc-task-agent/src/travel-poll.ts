@@ -86,3 +86,40 @@ export function pendingEventKey(run:string,name:string,reply:{failed?:boolean;me
     || typeof a.jobId!=='string' || !a.jobId.trim()) return;
   return createHash('sha256').update(JSON.stringify([run,a.jobId])).digest('hex');
 }
+
+// Moving summary windows usually change every block. Preserve their complete
+// replies, but let the host compare distance across reads of one safe route.
+export function movingSummaryPoll(run:string, args:Dict, reply:{failed?:boolean;data?:unknown},
+  facts:unknown, now=Date.now()) {
+  if (!run || reply.failed || Object.keys(args).some(k=>!['mode','detail'].includes(k) || args[k]!=='summary')) return;
+  const d=object(reply.data), read=object(d?.readout), anchor=d?.query_anchor;
+  if (!d || d.mode!=='summary' || d.detail!=='summary' || !['complete','partial','unchanged'].includes(String(d.status))
+      || d.next_safe_read || d.next_cursor || read?.scanComplete!==true || read.remainingCount!==0
+      || !Array.isArray(anchor) || anchor.length!==3 || !anchor.every(Number.isSafeInteger)) return;
+  const f=object(facts), world=object(f?.world), q=object(f?.liveQueue), a=object(q?.running);
+  const decision=object(f?.decision), state=object(decision?.state), danger=object(state?.danger);
+  const stability=object(f?.decisionStability), route=object(stability?.route), travel=object(a?.travel), pos=object(a?.pos);
+  const fresh=(t:unknown)=>typeof t==='number' && t<=now+1000 && t>=now-2500;
+  if (!world?.key || world.key!==read.worldKey || !fresh(q?.observedAt) || !fresh(decision?.sampledAtMs)
+      || !fresh(stability?.sampledAtMs) || !route || !q || !a || !travel || !pos || !state || !danger
+      || q.hold || !Array.isArray(q.waiting) || !Number.isSafeInteger(a.id) || !Number.isSafeInteger(a.stepIndex)
+      || !Number.isSafeInteger(route.generation) || !Number.isSafeInteger(route.positionEpoch)
+      || !Array.isArray(route.risks) || route.risks.length || route.fighting!==false || route.environment!==null
+      || route.windowOpen!==false || route.cursorOccupied!==false || route.hold || route.journeyReason==='cue'
+      || object(state.connection)?.ready!==true || object(state.constraints)?.body!==null || danger.hostileCount!==0
+      || typeof state.health!=='number' || !(state.health>10) || typeof state.food!=='number' || !(state.food>6)
+      || typeof route.speedBlocksPerSec!=='number' || !(route.speedBlocksPerSec>0)) return;
+  // Core exposes swim.travel only on a verified breathable, horizontal leg.
+  const foot=object(d.footing);
+  if (a.skill==='goto') {
+    if (danger.water!==false || foot?.kind!=='support' || foot.grounded!==true || object(route.task)?.id!==a.id) return;
+  } else if (a.skill!=='swim' || route.surfaceWater!==true) return;
+  const target=travel.destination;
+  if (travel.dimension!==world.key || !Array.isArray(target) || ![2,3].includes(target.length) || !target.every(Number.isFinite)
+      || ![pos.x,pos.y,pos.z].every((v,i)=>typeof v==='number' && Math.abs(v-anchor[i])<=2)) return;
+  const distance=Math.hypot(Number(pos.x)-target[0],Number(pos.z)-target[target.length-1]);
+  if (distance<8 || !Number.isFinite(distance)) return;
+  const key=createHash('sha256').update(JSON.stringify([run,'moving-summary',world.key,route.generation,
+    route.positionEpoch,a.id,a.stepIndex,a.skill,travel.dimension,target,q.waiting])).digest('hex');
+  return {key,progress:-Math.floor(distance/2)};
+}

@@ -1,4 +1,4 @@
-import { travelPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
+import { travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -254,13 +254,15 @@ const definition: WorldDefinition<Options> = {
             // dynamic SDK boundary after its failed receipt so official Cortico
             // can read the evidence and correct the next tool call.
             if (turnId && reply.control?.endTurnRequested) await closeDecisionTurn(instance);
-            const receivedScope = communication ? undefined : observedScope(instance.scope, body.status().facts);
+            const facts = communication ? null : body.status().facts;
+            const receivedScope = communication ? undefined : observedScope(instance.scope, facts);
             const outcome = toWorldOutcome(presentPackOutcome(reply, tool.name, mountedPack), body,
               receivedScope);
             // Older hosts ignore this optional receipt field. Never start another
             // RPC or hold the body to determine whether polling can yield.
             if (ctx.role !== 'main') return outcome;
-            const backgroundPoll = travelPoll(body.journal.run, tool.name, args, reply,
+            const backgroundPoll = (tool.name === 'mc_observe' ? movingSummaryPoll(body.journal.run,args,reply,facts) : undefined)
+              ?? travelPoll(body.journal.run, tool.name, args, reply,
               () => (body as { liveQueue?: () => unknown }).liveQueue?.());
             const repeat = repeatReadKey(body.journal.run,tool.name,args,reply,receivedScope);
             const pending = pendingEventKey(body.journal.run,tool.name,reply);

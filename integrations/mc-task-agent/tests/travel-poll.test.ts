@@ -82,3 +82,42 @@ test('only a live asynchronous review carries a duplicate pending event key',()=
   assert.equal(pendingEventKey('r','mc_review_view',{failed:true,meta:{analysis:a}}),undefined);
   assert.equal(pendingEventKey('r','mc_analyze',{meta:{analysis:a}}),undefined);
 });
+
+import { movingSummaryPoll } from '../src/travel-poll.ts';
+test('ordinary moving summaries compare confirmed travel progress without anchoring the key to each feet cell',()=>{
+  function sample(z:number) {
+    const travel={dimension:'custom',destination:[-684,61,435]};
+    const running={id:146,stepIndex:0,skill:'goto',pos:{x:-684,y:61,z},travel};
+    const route={generation:1,positionEpoch:1,risks:[] as string[],fighting:false,environment:null,windowOpen:false,
+      cursorOccupied:false,hold:null,speedBlocksPerSec:4,task:{id:146}};
+    return {reply:{data:{mode:'summary',detail:'summary',status:'partial',changed:true,query_anchor:[-684,61,z],
+      readout:{worldKey:'custom',scanComplete:true,remainingCount:0,unknownCount:z%13},footing:{kind:'support',grounded:true}}},
+      facts:{world:{key:'custom'},liveQueue:{observedAt:1000,running,hold:null,waiting:[]},
+        decision:{sampledAtMs:1000,state:{connection:{ready:true},constraints:{body:null},danger:{hostileCount:0,water:false},health:21,food:20}},
+        decisionStability:{sampledAtMs:1000,route}}};
+  }
+  const read=(s:ReturnType<typeof sample>,args:Record<string,unknown>={mode:'summary'})=>
+    movingSummaryPoll('run',args,s.reply,s.facts,1100);
+  const first=read(sample(460))!;
+  assert.equal(first.key.length,64);
+  for(const z of [457,455,453,451,449,447,445,443]){
+    const s=sample(z), original=structuredClone(s), next=read(s)!;
+    assert.equal(next.key,first.key);
+    assert.ok(next.progress>first.progress);
+    assert.deepEqual(s,original);
+  }
+  assert.deepEqual(read(sample(460),{}),first);
+  assert.ok(read(sample(462))!.progress<first.progress);
+  assert.equal(read(sample(439)),undefined);
+  for(const args of [{detail:'full'},{mode:'rays'},{at:[0,0,0]},{cursor:'c'},{radius:2}])assert.equal(read(sample(460),args),undefined);
+  for(const patch of [{risks:['low-health']},{fighting:true},{environment:'rescue'},{hold:'blocked'},{speedBlocksPerSec:0},
+    {task:null},{journeyReason:'cue'},{windowOpen:true},{cursorOccupied:true}]){
+    const s=sample(460);Object.assign(s.facts.decisionStability.route,patch);assert.equal(read(s),undefined);
+  }
+  for(const patch of [{next_safe_read:{}},{next_cursor:'c'},{status:'blocked'},{query_anchor:[3,2,1]},{footing:null}]){
+    const s=sample(460);Object.assign(s.reply.data,patch);assert.equal(read(s),undefined);
+  }
+  const stale=sample(460);stale.facts.decision.sampledAtMs=-5000;assert.equal(read(stale),undefined);
+  const other=sample(460);other.facts.world.key='other';assert.equal(read(other),undefined);
+  const danger=sample(460);danger.facts.decision.state.danger.hostileCount=1;assert.equal(read(danger),undefined);
+});
