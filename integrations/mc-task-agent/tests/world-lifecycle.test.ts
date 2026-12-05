@@ -343,6 +343,9 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
     t.mock.timers.tick(120_000);
     assert.equal(push.mock.callCount(), 2);
     assert.equal(push.mock.calls[1].arguments[0].meta?.idleReadinessCue, 'retry');
+    assert.match(push.mock.calls[1].arguments[0].text, /仅观察或记笔记不算推进/);
+    assert.match(push.mock.calls[1].arguments[0].text, /mc_bag/);
+    assert.match(push.mock.calls[1].arguments[0].text, /重新提交/);
 
     t.mock.timers.tick(300_000);
     assert.equal(push.mock.callCount(), 2);

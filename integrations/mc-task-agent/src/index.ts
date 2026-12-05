@@ -414,10 +414,13 @@ const definition: WorldDefinition<Options> = {
             const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
             const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
             armScene(scope.world, ts);
+            const retryRecovery = cue === 'initial'
+              ? ''
+              : '\n持续空闲且尚无身体行动推进（仅观察或记笔记不算推进）。请先核对 mc_bag（火把/镐子/方块）或 mc_options {"intent":"explore"}，并用 mc_do 尝试短距移动、插火把、换方向绕路或挖掘开路；若此前 mc_do 因参数报错被拒，请修正参数后重新提交。';
             void worldHost.pushEvent({
               type: OBSERVATION, ts, source: context.id, origin: 'external',
               senderKey: context.id,
-              text: withScopePrefix(scope, `当前无执行中或排队任务，身体已原地空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
+              text: `${withScopePrefix(scope, `当前无执行中或排队任务，身体已原地空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`)}${retryRecovery}`,
               meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
             }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
           }
