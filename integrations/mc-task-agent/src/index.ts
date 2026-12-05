@@ -28,6 +28,16 @@ const GAME_CHAT = 'mc-task-agent.chat';
 const GAME_COMMUNICATION = 'mc-task-agent.communication';
 const GAME_ACTIVITY = 'mc-task-agent.activity';
 const ACTIVITY_POLL_MS = 5_000;
+// Optional extension of the pinned SDK. A moving or unsafe boat, another
+// mount and older SDKs all keep the normal busy behavior.
+function parkedBoat(activity: { mode: string; observedAt: number; parkedBoatId?: number;
+  parkedBoatPosition?: { x: number; y: number; z: number } }, world: string) {
+  const { parkedBoatId: id, parkedBoatPosition: point } = activity;
+  if (activity.mode !== 'busy' || id == null || !Number.isSafeInteger(id) || id < 0 || !point
+    || ![point.x, point.y, point.z].every(Number.isFinite)) return undefined;
+  return { id, world, x: point.x, y: point.y, z: point.z, at: activity.observedAt };
+}
+
 const scopeDocs = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
 const activityTitles = {
   idle: '等待新事件', delivering: '接收新事件', model: '正在决定下一步',
@@ -332,6 +342,12 @@ const definition: WorldDefinition<Options> = {
         const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 60_000, retryAfterCueMs: 120_000,
           recheckAfterRetryMs: 120_000, maxRechecks: 1 });
         let idleSinceMs: number | null = null;
+        let anchor: ReturnType<typeof parkedBoat>;
+        const resetIdleClock = () => {
+          idleWake.reset();
+          idleSinceMs = null;
+          anchor = undefined;
+        };
         let idleHeld = false;
         let nativeIdleScope: string | undefined;
         let recentBlock: { id: string; at: number } | undefined;
@@ -339,14 +355,13 @@ const definition: WorldDefinition<Options> = {
           // A quick terminal can reach the event observer before its tool
           // admission reply. Do not erase that same task's blocked outcome.
           if (acceptedId && acceptedId === recentBlock?.id) return;
-          idleWake.reset();
+          resetIdleClock();
           idleSinceMs = terminalAtMs ?? null;
           if (acceptedId) idleHeld = false;
           recentBlock = undefined;
         };
         const holdIdleWake = () => {
-          idleWake.reset();
-          idleSinceMs = null;
+          resetIdleClock();
           idleHeld = true;
           recentBlock = undefined;
         };
@@ -448,8 +463,7 @@ const definition: WorldDefinition<Options> = {
           const native = status.facts?.performanceActivity;
           const sampleAge = native ? now - native.observedAt : Infinity;
           if (!ready || !native || !Number.isFinite(sampleAge) || sampleAge < 0 || sampleAge > 2 * ACTIVITY_POLL_MS) {
-            idleWake.reset();
-            idleSinceMs = null;
+            resetIdleClock();
             if (!ready) {
               nativeIdleScope = undefined;
               recentBlock = undefined;
@@ -467,8 +481,7 @@ const definition: WorldDefinition<Options> = {
             }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
           }
           if (!scope.world) {
-            idleWake.reset();
-            idleSinceMs = null;
+            resetIdleClock();
             return;
           }
           if (idleHeld) return;
@@ -479,7 +492,21 @@ const definition: WorldDefinition<Options> = {
           // but require native travel, task admission or a verified effect
           // before restarting the progress window.
           const busy = native.mode === 'travel';
-          if (native.mode === 'busy') return;
+          // A safely parked boat can receive a decision without becoming idle
+          // for presentation. Compare with the original anchor so slow drift
+          // cannot accumulate a minute of stationary time across samples.
+          const boat = parkedBoat(native, scope.world);
+          if (anchor && (!boat || anchor.id !== boat.id || anchor.world !== boat.world
+            || boat.at < anchor.at || boat.at - anchor.at > 2 * ACTIVITY_POLL_MS
+            || Math.hypot(boat.x - anchor.x, boat.y - anchor.y, boat.z - anchor.z) > 0.25)) resetIdleClock();
+          if (boat) {
+            if (!anchor) {
+              resetIdleClock();
+              anchor = boat;
+            }
+            anchor.at = boat.at;
+          }
+          if (native.mode === 'busy' && !boat) return;
           if (busy) idleSinceMs = null;
           else idleSinceMs ??= native.observedAt;
           const work = currentIdleWork(status.facts, now);
@@ -491,6 +518,7 @@ const definition: WorldDefinition<Options> = {
             const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
             armScene(scope.world, ts);
             const contextLines = describeIdleWork(work);
+            if (boat) contextLines.push(`仍在船上（实体 ${boat.id}），船已停稳。按目标判断下一步，先确认能否驾驶及船的归属，不要默认离船或收船。`);
             if (block) contextLines.push(`最近未完成的原生动作 ${block.id}。现场条件没有改善时，避免原样重试。`);
             if (cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
             void worldHost.pushEvent({

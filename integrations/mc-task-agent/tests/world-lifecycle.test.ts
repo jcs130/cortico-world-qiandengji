@@ -706,3 +706,53 @@ test('a silent water transition refreshes travel on the next delivery without wa
     assert.equal(push.mock.callCount(), 0);
   } finally { await world.stop(); }
 });
+
+test('a stable parked boat can wake the planner without changing performance, driving or bypassing a stop', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const { world, host } = fixture(t, true);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const call = t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'stopped' }));
+  let ready = true, key = 'minecraft:overworld', mode = 'busy', id: number | undefined, x = 0;
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
+    connection: { ready },
+    facts: {
+      world: { key, source: 'vanilla-login' },
+      performanceActivity: { mode, observedAt: Date.now(), activityId: 'occupied', scopeId: 'native',
+        parkedBoatId: id, parkedBoatPosition: { x, y: 63, z: 9 } },
+    },
+  }));
+  const push = t.mock.method(host, 'pushEvent');
+  const cues = () => push.mock.calls.filter(row => row.arguments[0].meta?.idleReadinessCue);
+  const tick = (ms: number) => { for (let n = 0; n < ms; n += 5_000) t.mock.timers.tick(5_000); };
+  await world.start(host);
+  try {
+    tick(90_000); // legacy busy, unsafe body or another mount
+    id = -1; tick(65_000);
+    id = 7; x = NaN; tick(65_000);
+    x = 0; mode = 'travel'; tick(65_000);
+    mode = 'busy';
+    for (let i = 0; i < 15; i++) { x += 0.08; tick(5_000); } // cumulative drift
+    x = 5; tick(60_000);
+    id = 8; tick(60_000);
+    key = 'minecraft:world_new'; tick(60_000);
+    ready = false; tick(5_000);
+    ready = true; tick(60_000);
+    id = undefined; tick(5_000); // busy safety sample interrupts the parked interval
+    id = 8; tick(60_000);
+    assert.equal(cues().length, 0);
+    x += 0.01; tick(5_000);
+    const [event, delivery] = cues()[0].arguments;
+    assert.deepEqual(delivery, { trigger: 'flush' });
+    assert.equal(event.meta?.idleSeconds, 60);
+    assert.match(event.text, /仍在船上.*8.*驾驶.*归属/);
+    assert.ok(push.mock.calls.some(row => (row.arguments[0].meta?.performanceActivity as { mode?: string })?.mode === 'busy'));
+    assert.ok(!push.mock.calls.some(row => (row.arguments[0].meta?.performanceActivity as { mode?: string })?.mode === 'idle'));
+    tick(360_000);
+    assert.deepEqual(cues().map(row => row.arguments[0].meta?.idleReadinessCue), ['initial', 'retry']);
+    assert.equal(call.mock.callCount(), 0);
+    await world.tools().find(item => item.name === 'mc_stop')!.handler({}, { role: 'operator', log: host.log });
+    id = 9; tick(300_000);
+    assert.equal(cues().length, 2);
+  } finally { await world.stop(); }
+});
