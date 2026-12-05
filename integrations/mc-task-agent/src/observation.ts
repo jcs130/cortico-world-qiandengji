@@ -117,10 +117,58 @@ export function minecraftObservation(event: EventEnvelope): Observation | null {
     trigger: event.trigger ?? 'debounce' as const };
 }
 
-export function currentScene(facts: WorldRequestFacts | null, after: number): string | null {
+export interface SceneAnchor {
+  key: string;
+  at: number;
+  fullAt: number;
+  parts: Record<string, string>;
+}
+
+export function currentSceneParts(facts: WorldRequestFacts | null, after: number): Record<string, string> | null {
   const sampledAt = facts?.decisionStability?.sampledAtMs ?? facts?.decision?.sampledAtMs;
   if (sampledAt === undefined || !Number.isFinite(sampledAt) || sampledAt < after) return null;
   const parts = facts?.parts?.filter(part => SCENE_PARTS.has(part.key) && part.text.trim()) ?? [];
-  if (!parts.length) return null;
-  return parts.map(part => bound(part.text, 240)).join('\n');
+  const map: Record<string, string> = {};
+  for (const part of parts) {
+    const text = bound(part.text, 240);
+    const prior = map[part.key];
+    if (prior !== text) map[part.key] = prior ? bound(prior + '\n' + text, 240) : text;
+  }
+  return map;
+}
+
+export function currentScene(facts: WorldRequestFacts | null, after: number): string | null {
+  const parts = currentSceneParts(facts, after);
+  return parts && Object.keys(parts).length ? Object.values(parts).join('\n') : null;
+}
+
+export function formatSceneUpdate(
+  key: string,
+  parts: Record<string, string>,
+  previous: SceneAnchor | undefined,
+  now: number,
+  opts?: { forceFull?: boolean; fullIntervalMs?: number },
+): { header: '[当前现场]' | '[当前现场·变化]'; text: string; next: SceneAnchor } | null {
+  const fullIntervalMs = opts?.fullIntervalMs ?? 180_000;
+  const removed = previous?.key === key ? Object.keys(previous.parts).filter(k => !(k in parts)) : [];
+  if (!Object.keys(parts).length && !removed.length) return null;
+  const expired = removed.length ? ['以下旧信息已失效，本次无读数：' + removed.join('、')] : [];
+  const needFull = !previous || previous.key !== key || opts?.forceFull === true || now - previous.fullAt >= fullIntervalMs;
+  if (needFull) {
+    return {
+      header: '[当前现场]',
+      text: [...Object.values(parts), ...expired].join('\n'),
+      next: { key, at: now, fullAt: now, parts: { ...parts } },
+    };
+  }
+  const changed: string[] = [...expired];
+  for (const [k, text] of Object.entries(parts)) {
+    if (previous.parts[k] !== text) changed.push(text);
+  }
+  if (!changed.length) return null;
+  return {
+    header: '[当前现场·变化]',
+    text: changed.join('\n'),
+    next: { key, at: now, fullAt: previous.fullAt, parts: { ...parts } },
+  };
 }

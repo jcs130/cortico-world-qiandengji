@@ -33,6 +33,12 @@ export function scopePrefix({ scopeLabel, world }: MinecraftScope): string {
   return `[Minecraft · ${scopeLabel}${world ? ` · ${world}` : ''}]`;
 }
 
+/** Prefix event text with the scoped [Minecraft · ...] header without duplicating a leading [Minecraft] tag. */
+export function withScopePrefix(scope: MinecraftScope, text: string): string {
+  const trimmed = text.replace(/^\[Minecraft\](?:\s+|$)/, '');
+  return trimmed ? `${scopePrefix(scope)} ${trimmed}` : scopePrefix(scope);
+}
+
 export function sameGeneration(before: Pick<Execution, 'run' | 'generation'>, after: Pick<Execution, 'run' | 'generation'>): boolean {
   return before.run === after.run && before.generation === after.generation;
 }

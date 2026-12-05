@@ -6,8 +6,8 @@ import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { IdleReadinessWakePolicy, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
-import { minecraftScope, observedScope, sameGeneration, scopePrefix, type MinecraftScope } from './scope.ts';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
+import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, SNAPSHOT, SYSTEM } from './observation.ts';
 import { communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
 import { createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
 import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
@@ -254,7 +254,7 @@ const definition: WorldDefinition<Options> = {
         const lease = Symbol(context.id);
         const current = () => active?.lease === lease;
         let pendingScene: { key: string; at: number; after: number; transition: boolean } | undefined;
-        let lastScene: { key: string; at: number } | undefined;
+        let lastScene: SceneAnchor | undefined;
         let transitionResample: { key: string; after: number } | undefined;
         const armScene = (key: string | undefined, eventTime?: string, transition = false) => {
           const now = Date.now();
@@ -281,15 +281,18 @@ const definition: WorldDefinition<Options> = {
               // The native engine refreshes its own facts cache. An immediate
               // cue can arrive first. Retry a world transition once on an
               // attested fact sample, without refreshing through a tool call.
-              const scene = status.connection?.ready === true && scope.world === key
-                ? currentScene(status.facts, Math.max(ticket.after, Date.now() - 1500)) : null;
-              if (!scene) {
+              const renderNow = Date.now();
+              const parts = status.connection?.ready === true && scope.world === key
+                ? currentSceneParts(status.facts, Math.max(ticket.after, renderNow - 1500)) : null;
+              if (!parts || (ticket.transition && !Object.keys(parts).length)) {
                 if (ticket.transition) transitionResample = { key, after: ticket.after };
                 return null;
               }
-              lastScene = { key, at: Date.now() };
+              const update = formatSceneUpdate(key, parts, lastScene, renderNow, { forceFull: ticket.transition });
+              if (!update) return null;
+              lastScene = update.next;
               Object.assign(meta, scope);
-              return `${scopePrefix(scope)} [当前现场]\n${scene}`;
+              return `${scopePrefix(scope)} ${update.header}\n${update.text}`;
             },
           }, { trigger: 'piggyback' });
         };
@@ -339,7 +342,7 @@ const definition: WorldDefinition<Options> = {
               if (observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
               void worldHost.pushEvent({
                 type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
-                senderKey: observation.senderKey ?? context.id, text: `${scopePrefix(scope)} ${observation.text}`,
+                senderKey: observation.senderKey ?? context.id, text: withScopePrefix(scope, observation.text),
                 meta: { ...scope, ...observation.meta, ...(transition ? { worldTransition: transition } : {}),
                   nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
               }, { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
@@ -350,7 +353,7 @@ const definition: WorldDefinition<Options> = {
             if (incoming) armScene(scope.world, message.ts);
             void worldHost.pushEvent({
               type: incoming ? GAME_CHAT : GAME_COMMUNICATION, ts: message.ts, source: context.id, origin: message.origin,
-              senderKey: message.senderKey, text: `${scopePrefix(scope)} ${message.text}`,
+              senderKey: message.senderKey, text: withScopePrefix(scope, message.text),
               meta: { ...message.meta, ...scope, nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor,
                 communicationKind: message.kind },
             }, incoming ? { trigger: message.trigger } : { deliver: false })
@@ -368,6 +371,9 @@ const definition: WorldDefinition<Options> = {
           rearmTransitionScene(status);
           const now = Date.now();
           if (status.connection?.ready !== true) {
+            pendingScene = undefined;
+            lastScene = undefined;
+            transitionResample = undefined;
             noteBodyActivity();
             return;
           }
@@ -402,7 +408,7 @@ const definition: WorldDefinition<Options> = {
             void worldHost.pushEvent({
               type: OBSERVATION, ts, source: context.id, origin: 'external',
               senderKey: context.id,
-              text: `${scopePrefix(scope)} [Minecraft] 当前无执行中或排队任务，身体已原地空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`,
+              text: withScopePrefix(scope, `当前无执行中或排队任务，身体已原地空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
               meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
             }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
           }
