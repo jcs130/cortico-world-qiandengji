@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EventEnvelope } from 'agent-mc-world/client';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, SYSTEM } from '../src/observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, OBSERVATION, SYSTEM } from '../src/observation.ts';
 
 const now = '2026-11-30T06:00:00.000Z';
 function event(type: string, extra: Partial<EventEnvelope> = {}): EventEnvelope {
@@ -141,4 +141,33 @@ test('the current scene uses bounded present-tense facts and leaves historical n
   ] };
   assert.equal(currentScene(scene, nowMs), 'fresh position\nfresh vitals\n探索脉冲: 当前坐标距上次营地探索 260m');
   assert.equal(currentScene(scene, nowMs + 1), null, 'Earlier daylight readings cannot follow a new night cue');
+});
+
+test('formatSceneUpdate emits full anchor initially, skips unchanged snapshots, and emits incremental deltas', () => {
+  const p1 = { place: '雪林 (10, 64, 20)', clock: '白天', body: '生命 20/20', queue: '空闲' };
+  const first = formatSceneUpdate('minecraft:world_new', p1, undefined, 1_000);
+  assert.equal(first?.header, '[当前现场]');
+  assert.equal(first?.text, '雪林 (10, 64, 20)\n白天\n生命 20/20\n空闲');
+
+  // Identical snapshot within anchor interval is skipped completely
+  assert.equal(formatSceneUpdate('minecraft:world_new', { ...p1 }, first?.next, 15_000), null);
+
+  // Only changed parts are emitted as incremental delta
+  const p2 = { ...p1, clock: '黄昏', queue: '执行 goto' };
+  const delta = formatSceneUpdate('minecraft:world_new', p2, first?.next, 30_000);
+  assert.equal(delta?.header, '[当前现场·变化]');
+  assert.equal(delta?.text, '黄昏\n执行 goto');
+
+  // World transition or fullIntervalMs elapsed forces a fresh full anchor
+  const periodic = formatSceneUpdate('minecraft:world_new', p2, delta?.next, 1_000 + 180_000);
+  assert.equal(periodic?.header, '[当前现场]');
+  assert.equal(periodic?.text, '雪林 (10, 64, 20)\n黄昏\n生命 20/20\n执行 goto');
+
+  const switched = formatSceneUpdate('minecraft:overworld', p2, periodic?.next, 1_000 + 190_000);
+  assert.equal(switched?.header, '[当前现场]');
+
+  const parts = currentSceneParts({ text: '', snapshotTypes: [], decision: { sampledAtMs: 1_000, state: {} }, parts: [
+    { key: 'place', text: 'A' }, { key: 'lastTask', text: 'ignored' }, { key: 'queue', text: 'B' },
+  ] }, 1_000);
+  assert.deepEqual(parts, { place: 'A', queue: 'B' });
 });

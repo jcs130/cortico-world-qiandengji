@@ -7,7 +7,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { IdleReadinessWakePolicy, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, EVIDENCE, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, SNAPSHOT, SYSTEM } from './observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, SNAPSHOT, SYSTEM } from './observation.ts';
 import { communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
 import { createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
 import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
@@ -254,7 +254,7 @@ const definition: WorldDefinition<Options> = {
         const lease = Symbol(context.id);
         const current = () => active?.lease === lease;
         let pendingScene: { key: string; at: number; after: number; transition: boolean } | undefined;
-        let lastScene: { key: string; at: number } | undefined;
+        let lastScene: SceneAnchor | undefined;
         let transitionResample: { key: string; after: number } | undefined;
         const armScene = (key: string | undefined, eventTime?: string, transition = false) => {
           const now = Date.now();
@@ -281,15 +281,18 @@ const definition: WorldDefinition<Options> = {
               // The native engine refreshes its own facts cache. An immediate
               // cue can arrive first. Retry a world transition once on an
               // attested fact sample, without refreshing through a tool call.
-              const scene = status.connection?.ready === true && scope.world === key
-                ? currentScene(status.facts, Math.max(ticket.after, Date.now() - 1500)) : null;
-              if (!scene) {
+              const renderNow = Date.now();
+              const parts = status.connection?.ready === true && scope.world === key
+                ? currentSceneParts(status.facts, Math.max(ticket.after, renderNow - 1500)) : null;
+              if (!parts) {
                 if (ticket.transition) transitionResample = { key, after: ticket.after };
                 return null;
               }
-              lastScene = { key, at: Date.now() };
+              const update = formatSceneUpdate(key, parts, lastScene, renderNow, { forceFull: ticket.transition });
+              if (!update) return null;
+              lastScene = update.next;
               Object.assign(meta, scope);
-              return `${scopePrefix(scope)} [当前现场]\n${scene}`;
+              return `${scopePrefix(scope)} ${update.header}\n${update.text}`;
             },
           }, { trigger: 'piggyback' });
         };
