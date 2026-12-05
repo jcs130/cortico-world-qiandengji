@@ -33,7 +33,15 @@ it('rejects invalid stash transfers and wrong tool routing without inserting the
     const tools = engine.tools();
     const submit = tools.find(tool => tool.name === 'mc_do')!.handler;
     const queue = tools.find(tool => tool.name === 'mc_queue')!.handler;
-    const before = await queue({}, ctx);
+    // Compare queue contents at the same sample time. Current SDKs include
+    // the read timestamp even if the rejected submissions changed nothing.
+    const sampledAt = Date.now();
+    const snapshot = async () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(sampledAt);
+      try { return await queue({}, ctx); }
+      finally { clock.mockRestore(); }
+    };
+    const before = await snapshot();
     const badCommands = ['iron_leggings', 'arrows', '0', '541', '92 0', '92 65', '92 2 extra', ''];
     for (const suffix of badCommands) {
       const result = await submit({ queue: 'replace', steps: [
@@ -47,7 +55,7 @@ it('rejects invalid stash transfers and wrong tool routing without inserting the
     }
     const misrouted = await submit({ steps: [{ skill: 'server_travel', command: '/mycli arena stash take 92 1', at: [10, 64, 10] }] }, ctx);
     expect(misrouted).toHaveProperty('text', expect.stringContaining('用 chat.text'));
-    expect(await queue({}, ctx)).toEqual(before);
+    expect(await snapshot()).toEqual(before);
   } finally { await engine.stop(); }
 });
 
