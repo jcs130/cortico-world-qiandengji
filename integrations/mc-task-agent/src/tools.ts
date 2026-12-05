@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { MINECRAFT_TOOL_DECLS, minecraftLifeTool } from 'agent-mc-world/extension';
-import { compactToolSchema, MINECRAFT_CHOICE_DECL, type CompactCatalogOptions } from 'agent-mc-world/client';
+import { deferToolParameters, compactToolSchema, MINECRAFT_CHOICE_DECL, type CompactCatalogOptions } from 'agent-mc-world/client';
 import { MYMC_TOOL_DECLS } from '#qiandengji';
 import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
@@ -30,6 +30,7 @@ const discoveryDescriptions: Record<string, string> = {
   mc_memory: 'Search or edit scoped notes and read experience receipts. Verify past observations in game.',
   mc_options: 'Read current options without acting. intent:explore finds frontiers. travel shows vertical access.',
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
+  mc_policy: 'Read policy with {}. Set combat, movement or survival rules immediately without queuing. See mc_tool_help for per-setting defaults and behavior.',
 };
 
 const denseCompactNames = new Set([
@@ -78,6 +79,23 @@ export const worldTools = [
   return { name, description: projected.description, parameters: projected.schema as typeof parameters,
     tags, barrierAfter, interruptible, endsTurn };
 });
+// Keep the normal wire schema for strict providers. When opted in, only
+// shorten infrequent nested arguments, and validate against the original
+// SDK contract before opening a turn. Server-specific dispatch stays native.
+const optionalOutlines = new Set([
+  'mc_scout', 'mc_policy', 'mc_goal', 'mc_map', 'mc_blueprint', 'mc_check',
+  'mc_analyze', 'mc_view_map', 'mc_script', 'mc_blueprint_submit',
+]);
+export const outlines = new Map(worldTools.flatMap(tool => {
+  if (!optionalOutlines.has(tool.name)) return [];
+  const original = MINECRAFT_TOOL_DECLS.find(item => item.name === tool.name)!;
+  const description = tool.description.replace(/ Exact parameter help: mc_tool_help .*$/u, '');
+  const outline = deferToolParameters({ ...original, description });
+  if (!outline || JSON.stringify(outline.parameters).length + outline.description.length
+    >= JSON.stringify(tool.parameters).length + tool.description.length) return [];
+  return [[tool.name, outline] as const];
+}));
+
 // Extra tools come from the mounted server pack's declarations. They are
 // advertised by the extension, and selected at runtime only for this body.
 const qiandengjiNames = new Set([
