@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EventEnvelope } from 'agent-mc-world/client';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, OBSERVATION, SYSTEM } from '../src/observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, currentSceneParts, formatSceneUpdate, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, scopedPlayerPresence, SYSTEM, takeNearbyGreeting } from '../src/observation.ts';
+
 
 const now = '2026-11-30T06:00:00.000Z';
 function event(type: string, extra: Partial<EventEnvelope> = {}): EventEnvelope {
@@ -15,6 +16,35 @@ test('native day and threat cues preserve the decision wake; routine deltas pigg
   assert.equal(minecraftObservation(event('minecraft.world', { trigger: 'piggyback' }))?.trigger, 'piggyback');
   assert.equal(minecraftObservation(event('minecraft.enter'))?.trigger, 'debounce');
   assert.equal(minecraftObservation(event('minecraft.event', { text: 'x'.repeat(1600) }))?.text.length, 1000);
+});
+
+test('native presence carries only a matching game account and fresh, scoped observations', () => {
+  const at = Date.parse(now);
+  const scene = { scope: { scope: 'mc:fixture', scopeLabel: 'Sandbox', world: 'minecraft:world_new' }, nowMs: at + 100, sampledAtMs: at };
+  const native = { schemaVersion: 1, kind: 'close', playerName: 'FixtureUser', visible: true, close: true,
+    distance: 0.3, entityId: 2415039, direction: 'southeast', aliases: ['Not verified here'] };
+  const present = event('minecraft.event', { senderKey: 'FixtureUser', meta: {
+    uname: 'FixtureUser', socialScope: 'minecraft-server', minecraftPlayerObservation: native,
+  } });
+  assert.deepEqual(scopedPlayerPresence(present, scene), {
+    account: 'FixtureUser', kind: 'close', visible: true, close: true, distance: 0.3,
+  });
+  assert.equal(scopedPlayerPresence({ ...present, senderKey: 'OtherUser' }, scene), 'drop');
+  assert.equal(scopedPlayerPresence({ ...present, origin: 'internal' }, scene), 'drop');
+  assert.equal(scopedPlayerPresence({ ...present, type: 'minecraft.chat' }, scene), null);
+  assert.equal(scopedPlayerPresence({ ...present, ts: new Date(at - 10_001).toISOString() }, scene), 'drop');
+  assert.equal(scopedPlayerPresence(present, { ...scene, sampledAtMs: at - 3000 }), null);
+  assert.equal(scopedPlayerPresence(present, { ...scene, scope: { ...scene.scope, world: undefined } }), null);
+  assert.equal(scopedPlayerPresence(present, { ...scene, transition: { key: 'minecraft:world_new', at: at + 20 } }), 'drop');
+  assert.equal(scopedPlayerPresence(present, { ...scene, transition: { key: 'minecraft:overworld', at } }), 'drop');
+
+  const hidden = { ...present, meta: { ...present.meta, minecraftPlayerObservation: {
+    ...native, kind: 'visible', visible: false, distance: null,
+  } } };
+  const hiddenPresence = scopedPlayerPresence(hidden, scene);
+  assert.ok(hiddenPresence && hiddenPresence !== 'drop');
+  assert.equal(hiddenPresence.distance, null);
+  assert.equal(takeNearbyGreeting(hiddenPresence, scene.scope, scene.nowMs, new Map()), false);
 });
 
 test('archived, private transport and high-frequency progress stay out of the observation bridge', () => {
@@ -102,6 +132,24 @@ test('only a native observed-effect boolean projection reaches terminal evidence
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE-RAW-COMMAND-OR-SERVER-TEXT|231|-592|health/u);
 });
 
+test('preserves native task speech visibility without spreading arbitrary metadata', () => {
+  const execution: NonNullable<EventEnvelope['execution']> = {
+    kind: 'task', id: 'run:51', phase: 'completed', terminal: true, goalCompleted: false,
+    evidence: { steps: [{ skill: 'collect', outcome: 'ok' }] },
+  };
+  const meta = {
+    taskPhase: 'bad-phase', taskSpeechVisibility: 'silent', taskSkills: ['collect', '/login synthetic-test-secret'],
+    internalActionReceipt: true, secret: 'synthetic-test-secret',
+  };
+  const projected = minecraftObservation(event('minecraft.task', { execution, meta, trigger: 'piggyback' }));
+  assert.deepEqual(projected?.meta, {
+    execution, taskPhase: 'completed', taskSpeechVisibility: 'silent', taskSkills: ['collect'], internalActionReceipt: true,
+  });
+  assert.equal(projected?.trigger, 'piggyback');
+  assert.doesNotMatch(JSON.stringify(projected), /synthetic-test-secret/u);
+  assert.equal(minecraftObservation(event('minecraft.event', { execution, meta }))?.meta?.taskSpeechVisibility, undefined);
+});
+
 test('death and method terminals stay connected to original execution IDs', () => {
   const execution = { kind: 'observation', id: 'death:2', phase: 'completed', terminal: true, goalCompleted: false,
     evidence: { outcome: 'death', localId: 9 } } as const;
@@ -187,4 +235,19 @@ test('fresh missing fields expire once and can reappear, stale samples cannot cl
   const empty = formatSceneUpdate('a', {}, restored.next, 180001)!;
   assert.match(empty.text, /失效.*place.*queue/);
   assert.equal(formatSceneUpdate('a', {}, empty.next, 360002), null);
+});
+
+test('travel options expire when the boat leaves scope, including on a forced baseline', () => {
+  const scene = (boat?: string) => currentSceneParts({ text: '', snapshotTypes: [], decision: { sampledAtMs: 1000, state: {} },
+    parts: [{ key: 'place', text: 'shore' }, ...(boat ? [{ key: 'travelOptions', text: boat }] : [])] }, 1000)!;
+  const near = formatSceneUpdate('river', scene('boat id 451'), undefined, 1)!;
+  assert.match(near.text, /boat id 451/);
+  assert.equal(formatSceneUpdate('river', scene('boat id 451'), near.next, 2), null);
+  for (const forceFull of [false, true]) {
+    const gone = formatSceneUpdate('river', scene(), near.next, 3, { forceFull })!;
+    assert.match(gone.text, /失效.*travelOptions/);
+    assert.doesNotMatch(JSON.stringify(gone), /451/);
+    assert.equal(formatSceneUpdate('river', scene(), gone.next, 4), null);
+  }
+  assert.doesNotMatch(JSON.stringify(formatSceneUpdate('other', scene(), near.next, 5)), /451/);
 });

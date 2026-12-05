@@ -2,6 +2,7 @@ import type { WorldDefinition } from 'cortico/world.ts';
 import { PUBLIC_SERVER_PRESETS } from './public-presets.ts';
 
 export interface SetupOptions {
+  deferToolParameters: boolean;
   desktopInteraction: boolean;
   serverPreset: string;
   serverAddress: string;
@@ -30,7 +31,7 @@ export interface SetupOptions {
 }
 
 export const setupDefaults: Readonly<SetupOptions> = {
-  desktopInteraction: false,
+  deferToolParameters: false, desktopInteraction: false,
   serverPreset: 'custom',
   serverAddress: '',
   username: '',
@@ -130,6 +131,11 @@ export function setupConfigGroup(language?: string): ConfigGroup {
         ? '先选服务器，再填写自己的游戏账号。保存后，在 World 总览停用其他 Minecraft World，启用「联机 Minecraft」。'
         : 'Choose your server and enter your own game account. Save, then switch from any other Minecraft World to Multiplayer Minecraft in the World overview.',
       properties: {
+        [`${prefix}.deferToolParameters`]: {
+          type: 'boolean', title: zh ? '按需展开复杂参数' : 'Load nested parameters on demand', 'x-hot': false,
+          description: zh ? '通过 mc_tool_help 查完整参数，执行前仍做完整校验。需要完整声明的模型请关闭。'
+            : 'Read nested parameters via mc_tool_help. Full validation still runs before dispatch. Disable for strict schemas.',
+        },
         [`${prefix}.serverPreset`]: {
           type: 'string', title: zh ? '服务器' : 'Server', 'x-hot': false,
           enum: PUBLIC_SERVER_PRESETS.map(({ id }) => id), 'x-options': serversOption,

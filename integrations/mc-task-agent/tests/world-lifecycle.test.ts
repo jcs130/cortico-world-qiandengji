@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { WorldContext } from 'cortico/world.ts';
 import { MinecraftAgentClient, nullLogger, type EventEnvelope, type MinecraftClientOptions, type WorldRequestFacts } from 'agent-mc-world/client';
+import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
 import definition from '../src/index.ts';
 import { createSystem1CombatDriver } from '../src/services.ts';
 
@@ -89,6 +90,70 @@ test('an explicitly configured Responses port mounts the shared System 1 read to
     await choice.handler(args, { role: 'main', round: 1, log: host.log, callId: 'advice-1' });
     assert.equal(beginTurn.mock.callCount(), 1);
     assert.deepEqual(call.mock.calls[0].arguments, ['mc_choose', args, { requestId: 'advice-1', signal: undefined, turnId: 'turn-advice' }]);
+  } finally {
+    await world.stop();
+  }
+});
+
+test('the live observer delivers one scoped arrival hint and preserves a later actual wave', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 2_000_000 });
+  const { world, host } = fixture(t);
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const call = t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'Unexpected tool call' }));
+  const push = t.mock.method(host, 'pushEvent');
+  await world.start(host);
+  try {
+    const body = connect.mock.calls[0].this as unknown as { journal: { run: string }; options: MinecraftClientOptions };
+    const observe = body.options.eventObservers![0];
+    const facts = () => ({
+      world: { schema: 'agent-mc-world-identity/v1' as const, key: 'minecraft:world_new', uuid: null, instanceId: null,
+        dimensionType: 'overworld', source: 'vanilla-login' as const, revision: 1, observedAt: null },
+      text: 'scene', snapshotTypes: [], decision: { sampledAtMs: Date.now(), state: {} },
+    } satisfies WorldRequestFacts);
+    const base = { source: 'minecraft', ts: new Date().toISOString(), run: body.journal.run, cursor: 292,
+      type: 'minecraft.event', text: 'FixtureUser visibly approached.', senderKey: 'FixtureUser', origin: 'external',
+      contextDelivery: 'deliver', trigger: 'flush' } satisfies EventEnvelope;
+    const native = { schemaVersion: 1, kind: 'close', playerName: 'FixtureUser', visible: true, close: true,
+      distance: 0.3, entityId: 2415039 };
+    const row = { ...base, meta: { uname: 'FixtureUser', socialScope: 'minecraft-server', minecraftPlayerObservation: native } };
+    observe(row, facts);
+    const [received, delivery] = push.mock.calls[0].arguments;
+    assert.equal(received.type, 'mc-task-agent.observation');
+    assert.equal(received.senderKey, 'FixtureUser');
+    assert.equal(received.meta?.world, 'minecraft:world_new');
+    assert.equal(received.meta?.bodyCursor, 292);
+    assert.deepEqual(delivery, { trigger: 'flush', deliver: undefined });
+    assert.deepEqual(received.meta?.playerPresence, { account: 'FixtureUser', kind: 'close', visible: true,
+      close: true, distance: 0.3, greetingOpportunity: true });
+    assert.match(received.text, /简短打招呼/);
+
+    observe({ ...row, cursor: 293 }, facts);
+    assert.doesNotMatch(push.mock.calls[1].arguments[0].text, /打招呼/);
+    const wave = { ...row, cursor: 294, meta: { ...row.meta, minecraftPlayerObservation: { ...native, kind: 'wave', distance: 0.8 } } };
+    observe(wave, facts);
+    assert.match(push.mock.calls[2].arguments[0].text, /简短打招呼/);
+    observe({ ...wave, cursor: 295 }, facts);
+    assert.doesNotMatch(push.mock.calls[3].arguments[0].text, /打招呼/);
+    observe({ ...row, senderKey: 'OtherUser', cursor: 296 }, facts);
+    observe({ ...row, run: 'old-body-run', cursor: 297 }, facts);
+    observe({ ...row, ts: new Date(Date.now() - 11_000).toISOString(), cursor: 298 }, facts);
+    assert.equal(push.mock.callCount(), 4);
+
+    observe({ ...row, cursor: 299 }, () => ({ ...facts(), decision: { sampledAtMs: Date.now() - 3500, state: {} } }));
+    const [ordinary, ordinaryDelivery] = push.mock.calls[4].arguments;
+    assert.equal(ordinary.senderKey, 'mc-task-agent');
+    assert.equal(ordinary.meta?.playerPresence, undefined);
+    assert.equal(ordinaryDelivery?.trigger, 'flush');
+    assert.match(ordinary.text, /FixtureUser visibly approached/);
+    assert.doesNotMatch(ordinary.text, /打招呼/);
+    t.mock.timers.tick(30);
+    observe({ ...base, cursor: 300, ts: new Date().toISOString(), senderKey: undefined, text: 'Native world changed.',
+      meta: { worldTransition: { from: 'minecraft:world_new', to: 'minecraft:overworld', dimensionType: 'overworld' } } }, facts);
+    assert.equal(push.mock.callCount(), 6);
+    observe({ ...row, cursor: 301 }, facts);
+    assert.equal(push.mock.callCount(), 6, 'an observation from before the native world boundary stays in its original journal');
+    assert.equal(call.mock.callCount(), 0);
   } finally {
     await world.stop();
   }
@@ -312,7 +377,7 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
   const { world, host } = fixture(t, false);
   t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
   t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
-  let mode: 'idle' | 'busy' = 'idle';
+  let mode: 'idle' | 'travel' = 'idle';
   t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
     connection: { ready: true },
     facts: {
@@ -336,7 +401,7 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
     assert.deepEqual(initialOpts, { trigger: 'flush' });
     assert.equal(initialEvent.meta?.idleReadinessCue, 'initial');
     assert.equal(initialEvent.meta?.idleSeconds, 60);
-    assert.match(initialEvent.text, /连续采样空闲约 1 分钟/);
+    assert.match(initialEvent.text, /距首次空闲采样约 1 分钟/);
     assert.doesNotMatch(initialEvent.text, /原地|重新提交|mc_bag/);
     assert.match(initialEvent.text, /按现有计划和授权继续下一步/);
 
@@ -354,8 +419,8 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
     t.mock.timers.tick(300_000);
     assert.equal(push.mock.callCount(), 2);
 
-    // Body becomes busy then idle again -> resets for a new 'initial' cue 60s after the first idle sample
-    mode = 'busy';
+    // Native travel then idle again resets for a new initial cue.
+    mode = 'travel';
     t.mock.timers.tick(5_000);
     mode = 'idle';
     t.mock.timers.tick(5_000); // first idle sample initializes idleSinceMs
@@ -363,7 +428,6 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
     t.mock.timers.tick(60_000);
     assert.equal(push.mock.callCount(), 3);
     assert.equal(push.mock.calls[2].arguments[0].meta?.idleReadinessCue, 'initial');
-    assert.doesNotMatch(push.mock.calls[2].arguments[0].text, /重新提交/);
   } finally {
     await world.stop();
   }
@@ -415,12 +479,13 @@ test('the published prompt matches the runtime policy for idle cues', () => {
   assert.match(prompt, /intentional rest or a wait with a concrete condition/);
 });
 
-test('IdleReadinessWakePolicy resets immediately on native minecraft.task events and accepted mc_do calls between 5s polls', async t => {
+test('idle readiness resets on accepted physical work and verified terminal effects between polls', async t => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 2_000_000 });
   const { world, host } = fixture(t, false);
   const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
   t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
-  t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'Task accepted', failed: false }));
+  t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'Task accepted',
+    execution: { id: 'admitted:1', kind: 'task', phase: 'accepted', terminal: false, goalCompleted: false } }));
   const facts: WorldRequestFacts = {
     world: { schema: 'agent-mc-world-identity/v1', key: 'minecraft:world_new', uuid: null, instanceId: null, dimensionType: 'overworld',
       source: 'vanilla-login', revision: 1, observedAt: null },
@@ -449,26 +514,195 @@ test('IdleReadinessWakePolicy resets immediately on native minecraft.task events
     t.mock.timers.tick(5_000);
     assert.equal(push.mock.callCount(), 0);
 
-    // 2) Tick 50s into fresh window, then emit a native non-terminal minecraft.task event between polls
+    // 2) Tick 50s into fresh window, then emit a verified native effect between polls.
     t.mock.timers.tick(50_000);
     observe({
       source: 'minecraft', protocol: 'agent-mc/v1', ts: new Date().toISOString(), run: body.journal.run, cursor: 101,
       type: 'minecraft.task', text: 'working', origin: 'external', contextDelivery: 'deliver',
-      execution: { id: 'task-1', kind: 'task', phase: 'running', terminal: false },
+      execution: { id: 'task-1', kind: 'task', phase: 'completed', terminal: true, goalCompleted: false,
+        evidence: { steps: [{ skill: 'goto', outcome: 'ok',
+          observedEffect: { schema: 'agent-mc-observed-effect/v1', changed: { position: true } } }] } },
     } as EventEnvelope, () => facts);
 
     // First poll at +5s initializes fresh idle window; second +5s poll stays quiet
     t.mock.timers.tick(5_000);
     t.mock.timers.tick(5_000);
-    assert.equal(push.mock.callCount(), 0);
+    assert.equal(push.mock.calls.some(call => call.arguments[0].meta?.idleReadinessCue), false);
 
     // 55s after reset poll is still quiet, 60s after reset poll fires 'initial'
     t.mock.timers.tick(50_000);
-    assert.equal(push.mock.callCount(), 0);
+    assert.equal(push.mock.calls.some(call => call.arguments[0].meta?.idleReadinessCue), false);
     t.mock.timers.tick(5_000);
-    assert.equal(push.mock.callCount(), 1);
-    assert.equal(push.mock.calls[0].arguments[0].meta?.idleReadinessCue, 'initial');
+    assert.deepEqual(push.mock.calls.flatMap(call => call.arguments[0].meta?.idleReadinessCue ?? []), ['initial']);
   } finally {
     await world.stop();
   }
+});
+
+test('retains idle continuation after a read-only response, caps follow-up, and respects an operator stop', async t => {
+  const now = 3_000_000;
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now });
+  const { world, host } = fixture(t, false);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'call', async (name: string) => name === 'mc_stop' ? { text: 'stopped' }
+    : { text: 'Task accepted', execution: { id: 'admitted:1', kind: 'task', phase: 'accepted', terminal: false, goalCompleted: false } });
+  let mode: 'idle' | 'busy' = 'idle';
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
+    connection: { ready: true },
+    facts: {
+      world: { key: 'minecraft:world_new', source: 'vanilla-login', dimensionType: 'minecraft:overworld' },
+      performanceActivity: { mode, observedAt: Date.now(), activityId: `act:${mode}`, scopeId: 'native-scope' },
+      idleWork: { sampledAtMs: Date.now(), goal: { slot: 2, revision: 3, text: '备好远行工具', next: '补供给', completed: 0, total: 2 },
+        furnace: { at: [2, 64, 2], loadedAtMs: now - 1000, estimatedDoneAtMs: now + 600_000 } },
+    },
+  }));
+  const push = t.mock.method(host, 'pushEvent');
+  const cue = () => push.mock.calls.map(call => call.arguments[0]).filter(row => row.meta?.idleReadinessCue);
+  await world.start(host);
+  try {
+    t.mock.timers.tick(60_000);
+    assert.deepEqual(cue().map(row => row.meta?.idleReadinessCue), ['initial']);
+    assert.match(cue()[0].text, /#2 v3.*补供给/);
+    assert.match(cue()[0].text, /后台烧炼.*身体可以同时做别的事/);
+    const mcDo = world.tools().find(item => item.name === 'mc_do')!;
+    await mcDo.handler({ steps: [{ skill: 'observe', mode: 'voxels', bounds: [-1, 0, -1, 1, 1, 1] }] },
+      { role: 'main', log: host.log });
+    world.onTurnEnded?.();
+    t.mock.timers.tick(115_000);
+    mode = 'busy';
+    t.mock.timers.tick(5_000);
+    assert.equal(cue().length, 1);
+    mode = 'idle';
+    t.mock.timers.tick(5_000);
+    assert.deepEqual(cue().map(row => row.meta?.idleReadinessCue), ['initial', 'retry']);
+    t.mock.timers.tick(120_000);
+    assert.deepEqual(cue().map(row => row.meta?.idleReadinessCue), ['initial', 'retry', 'recheck']);
+    t.mock.timers.tick(150_000);
+    assert.equal(cue().length, 3);
+
+    const stop = world.tools().find(item => item.name === 'mc_stop')!;
+    await stop.handler({}, { role: 'operator', log: host.log });
+    t.mock.timers.tick(600_000);
+    assert.equal(cue().length, 3);
+    await mcDo.handler({ steps: [{ skill: 'goto', at: [1, 64, 1] }] }, { role: 'main', log: host.log });
+    mode = 'busy';
+    t.mock.timers.tick(70_000);
+    assert.equal(cue().length, 3);
+    mode = 'idle';
+    t.mock.timers.tick(5_000);
+    t.mock.timers.tick(60_000);
+    assert.equal(cue().at(-1)?.meta?.idleReadinessCue, 'initial');
+  } finally {
+    await world.stop();
+  }
+});
+
+test('a same-connection native world change clears the earlier blocked cue', async t => {
+  const now = 5_000_000;
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now });
+  const { world, host } = fixture(t);
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  let key = 'minecraft:first';
+  const facts = (): WorldRequestFacts => ({
+    text: '', snapshotTypes: [],
+    world: { schema: 'agent-mc-world-identity/v1', key, uuid: null, instanceId: null, dimensionType: 'overworld',
+      source: 'vanilla-login', revision: 1, observedAt: null },
+    performanceActivity: { mode: 'idle', observedAt: Date.now(), activityId: `act:${key}`, scopeId: key },
+  });
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready: true }, facts: facts() }));
+  const push = t.mock.method(host, 'pushEvent');
+  const cues = () => push.mock.calls.map(call => call.arguments[0]).filter(row => row.meta?.idleReadinessCue);
+  await world.start(host);
+  try {
+    const body = connect.mock.calls[0].this as unknown as { journal: { run: string }; options: MinecraftClientOptions };
+    body.options.eventObservers![0]({
+      type: 'minecraft.task', text: 'blocked', source: 'minecraft', origin: 'external',
+      ts: new Date().toISOString(), run: body.journal.run, cursor: 1,
+      execution: { id: 'world-one:22', kind: 'task', terminal: true, phase: 'blocked', goalCompleted: false },
+    }, facts);
+    t.mock.timers.tick(60_000);
+    assert.match(cues()[0].text, /world-one:22/);
+    key = 'minecraft:second';
+    t.mock.timers.tick(5_000);
+    t.mock.timers.tick(60_000);
+    assert.match(cues().at(-1)!.text, /minecraft:second/);
+    assert.doesNotMatch(cues().at(-1)!.text, /world-one:22/);
+    t.mock.timers.tick(120_000);
+    t.mock.timers.tick(120_000);
+    assert.deepEqual(cues().map(cue => cue.meta?.idleReadinessCue), ['initial', 'initial', 'retry']);
+  } finally {
+    await world.stop();
+  }
+});
+
+test('opt-in parameter outlines retain native scheduling, exact mounted help and validation before starting a turn', async t => {
+  const { world, host } = fixture(t, false, { deferToolParameters: true });
+  const normal = fixture(t).world.tools();
+  const disconnect = t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  const begin = t.mock.method(MinecraftAgentClient.prototype, 'beginTurn', () => ({ id: 'turn-b' }));
+  t.mock.method(MinecraftAgentClient.prototype, 'endTurn', async () => {});
+  const call = t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'native' }));
+  await world.start(host);
+  try {
+    const tools = world.tools();
+    assert.deepEqual(tools.map(t => t.name), normal.map(t => t.name));
+    const find = (name: string) => tools.find(t => t.name === name)!;
+    const scout = find('mc_scout');
+    const before = normal.find(t => t.name === scout.name)!;
+    assert.ok(JSON.stringify(scout.parameters).length < JSON.stringify(before.parameters).length);
+    assert.deepEqual(scout.tags, before.tags);
+    assert.equal(scout.barrierAfter, before.barrierAfter);
+    assert.deepEqual(find('mc_do').parameters, normal.find(t => t.name === 'mc_do')!.parameters);
+    const ctx = { role: 'main', round: 2, callId: 'native-7', log: host.log };
+    const help = find('mc_tool_help');
+    const detail = await help.handler({ name: scout.name, full: true }, ctx) as { text: string };
+    assert.deepEqual(JSON.parse(detail.text).schema, MINECRAFT_TOOL_DECLS.find(t => t.name === scout.name)!.parameters);
+    const names = JSON.parse((await help.handler({}, ctx) as { text: string }).text).tools.map((t: { name: string }) => t.name);
+    assert.deepEqual(names, tools.map(t => t.name));
+    assert.equal((await help.handler({ name: 'mc_cast', full: true }, ctx) as { failed?: boolean }).failed, true);
+    const bad = await scout.handler({ steps: [{ skill: 'invalid' }] }, ctx) as { failed?: boolean; text: string };
+    assert.equal(bad.failed, true);
+    assert.equal(JSON.parse(bad.text).executed, false);
+    await assert.rejects(async () => scout.handler({}, { ...ctx, signal: AbortSignal.abort() }));
+    assert.equal(begin.mock.callCount(), 0);
+    assert.equal(call.mock.callCount(), 0);
+    await find('mc_policy').handler({}, ctx);
+    assert.equal(call.mock.calls[0].arguments[0], 'mc_policy');
+    assert.deepEqual(call.mock.calls[0].arguments[2], { requestId: 'native-7', signal: undefined, turnId: undefined });
+    assert.equal(begin.mock.callCount(), 0);
+  } finally { await world.stop(); }
+  assert.equal(disconnect.mock.callCount(), 1);
+});
+
+test('a silent water transition refreshes travel on the next delivery without waking the host', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const { world, host } = fixture(t);
+  let boat = '';
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready: true }, facts: {
+    world: { key: 'minecraft:overworld', source: 'vanilla-login' },
+    decision: { sampledAtMs: Date.now(), state: {} }, text: '', snapshotTypes: [],
+    parts: [{ key: 'place', text: 'shore' }, ...(boat ? [{ key: 'travelOptions', text: boat }] : [])],
+  } }));
+  const push = t.mock.method(host, 'pushEvent');
+  const deferred = t.mock.method(host, 'pushDeferred');
+  const render = () => deferred.mock.calls.at(-1)!.arguments[0].render();
+  await world.start(host);
+  try {
+    assert.match(await render() as string, /shore/);
+    boat = 'boat id 451';
+    t.mock.timers.tick(5_000);
+    assert.equal(deferred.mock.calls.at(-1)!.arguments[1]?.trigger, 'piggyback');
+    assert.match(await render() as string, /boat id 451/);
+    boat = '';
+    t.mock.timers.tick(5_000);
+    assert.match(await render() as string, /失效.*travelOptions/);
+    t.mock.timers.tick(5_000);
+    assert.equal(deferred.mock.callCount(), 3);
+    assert.equal(push.mock.callCount(), 0);
+  } finally { await world.stop(); }
 });

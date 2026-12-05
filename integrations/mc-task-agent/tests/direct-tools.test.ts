@@ -46,6 +46,15 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
     assertArraysHaveItems(mounted.parameters, name);
     assert.deepEqual(structure(mounted.parameters), structure(sdk.parameters), name);
   }
+  const withoutDescriptions = (value: unknown) => JSON.stringify(value, (key, field) => key === 'description' ? undefined : field);
+  for (const [name, parameterChars] of [['mc_policy', 120], ['mc_observe', 350]] as const) {
+    const sdk = MINECRAFT_TOOL_DECLS.find(tool => tool.name === name)!;
+    const previous = compactToolSchema(sdk, sdk.parameters, {
+      parameterChars, collapseProperties: Infinity, nestedCollapseProperties: Infinity,
+    });
+    const mounted = exposed.find(tool => tool.name === name)!;
+    assert.equal(withoutDescriptions(mounted.parameters), withoutDescriptions(previous.schema), name);
+  }
   for (const name of ['mc_do', 'mc_scout']) {
     const full = JSON.stringify(MINECRAFT_TOOL_DECLS.find(tool => tool.name === name)!.parameters).length;
     const compact = JSON.stringify(exposed.find(tool => tool.name === name)!.parameters).length;
@@ -110,7 +119,7 @@ test('the compact construction catalog exposes both blueprint inputs and the exa
   const viewTool = exposed.find(tool => tool.name === 'mc_review_view')!;
   assert.ok(JSON.stringify(submitTool.parameters).length < 2700);
   assert.ok(JSON.stringify(viewTool.parameters).length < 275);
-  assert.match(viewTool.description, /Overview needs a viewer restricted to seen terrain/);
+  assert.match(viewTool.description, /overview for seen terrain/i);
   const submit = properties('mc_blueprint_submit');
   assert.equal(submit.ops.type, 'array');
   assert.equal(submit.ops.maxItems, 256);
@@ -118,7 +127,7 @@ test('the compact construction catalog exposes both blueprint inputs and the exa
   assert.equal(submit.layers.type, 'array');
   assert.deepEqual(submit.fill_default.enum, ['air', 'structure_void']);
   const camera = properties('mc_review_view');
-  assert.deepEqual(camera.mode.enum, ['first', 'third', 'overview']);
+  assert.deepEqual(camera.mode.enum, ['first', 'third', 'overview', 'submap']);
   assert.deepEqual(camera.purpose.enum, ['general', 'build_critique']);
   assert.equal(camera.focus.maxLength, 200);
   assert.equal(camera.force_image.type, 'boolean');

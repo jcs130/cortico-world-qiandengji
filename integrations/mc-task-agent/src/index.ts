@@ -4,11 +4,12 @@ import { fileURLToPath } from 'node:url';
 import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
 import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
-import { IdleReadinessWakePolicy, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
+import { readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
+  type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, SNAPSHOT, SYSTEM } from './observation.ts';
-import { communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
+import { outlines, communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
 import { createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
 import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
 import { PUBLIC_SERVER_PRESETS, resolvePublicConnection } from './public-profile.ts';
@@ -55,7 +56,7 @@ function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
 }
 
 function settingsKey(cfg: Options): string {
-  return JSON.stringify([cfg.clientConfig, cfg.scopeLabel, cfg.presentationActivity, cfg.desktopInteraction, cfg.serverPreset,
+  return JSON.stringify([cfg.deferToolParameters, cfg.clientConfig, cfg.scopeLabel, cfg.presentationActivity, cfg.desktopInteraction, cfg.serverPreset,
     cfg.serverAddress, cfg.username, cfg.auth, cfg.version, cfg.loginConfigFile, cfg.viewerPort, cfg.viewerAssetsDir,
     cfg.memoryMode, cfg.memoryProvider, cfg.memoryEndpoint, cfg.memoryModel, cfg.memoryScopeId, cfg.memoryApiKeyEnv, cfg.memoryReadPreference,
     cfg.system1Protocol, cfg.system1Endpoint, cfg.system1Model, cfg.system1ApiKeyEnv, cfg.system1TimeoutMs, cfg.system1CombatMode,
@@ -127,7 +128,8 @@ const definition: WorldDefinition<Options> = {
       combatDriver?: HostCombatDriver | null;
       desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
-      noteBodyActivity?: (terminalAtMs?: number) => void;
+      noteBodyActivity?: (terminalAtMs?: number, acceptedId?: string) => void;
+      holdIdleWake?: () => void;
       turnId?: string;
       closingTurn?: Promise<void>;
     }
@@ -192,8 +194,13 @@ const definition: WorldDefinition<Options> = {
         const qdj = mountedPack === 'qiandengji';
         const playReady = qdj && instance?.body.status().connection?.ready === true;
         const catalog = qdj ? worldTools.filter(tool => tool.name !== 'mc_escape') : worldTools;
-        const tools = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(playReady ? qiandengjiTools : [])].map((tool): ReturnType<World['tools']>[number] => ({
+        const mounted = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(playReady ? qiandengjiTools : [])];
+        const tools: ReturnType<World['tools']> = mounted.map(tool => ({
           ...tool,
+          ...(cfg.deferToolParameters && outlines.has(tool.name) ? {
+            description: outlines.get(tool.name)!.description,
+            parameters: outlines.get(tool.name)!.parameters,
+          } : {}),
           async handler(args, ctx) {
             if (!instance || !active) return { text: 'Minecraft World is not connected.', failed: true };
             if (instance !== active) return { text: 'Minecraft connection changed. Recheck the current scene.', failed: true };
@@ -202,6 +209,13 @@ const definition: WorldDefinition<Options> = {
             }
             if ('scope' in args && args.scope !== instance.scope.scope) {
               return { text: `${scopePrefix(instance.scope)} The supplied scope belongs to another server. Recheck the current scene.`, failed: true };
+            }
+            if (cfg.deferToolParameters) {
+              ctx.signal?.throwIfAborted();
+              if (tool.name === 'mc_tool_help' && (typeof args.name !== 'string' || outlines.has(args.name)
+                || !mounted.some(item => item.name === args.name))) return readToolHelp(tools, args);
+              const rejection = outlines.get(tool.name)?.validate(args);
+              if (rejection) return rejection;
             }
             const { body } = instance;
             const communication = communicationNames.has(tool.name);
@@ -219,8 +233,11 @@ const definition: WorldDefinition<Options> = {
             if (instance !== active || !sameGeneration(generation, body.executionState())) {
               return { text: 'Minecraft connection changed. Recheck the current scene before acting again.', failed: true };
             }
-            if (!reply.failed && (tool.name === 'mc_do' || tool.name === 'mc_stop' || tool.name === 'mc_script')) {
-              instance.noteBodyActivity?.();
+            if (acceptedIdleWork(call.name, call.args, reply)) {
+              instance.noteBodyActivity?.(undefined, reply.execution?.id);
+            }
+            if (!reply.failed && call.name === 'mc_stop' && (ctx.role === 'user' || ctx.role === 'operator')) {
+              instance.holdIdleWake?.();
             }
             // API 6 can end a turn only at tool-definition level. Release a
             // dynamic SDK boundary after its failed receipt so official Cortico
@@ -258,7 +275,7 @@ const definition: WorldDefinition<Options> = {
         let pendingScene: { key: string; at: number; after: number; transition: boolean } | undefined;
         let lastScene: SceneAnchor | undefined;
         let transitionResample: { key: string; after: number } | undefined;
-        const armScene = (key: string | undefined, eventTime?: string, transition = false) => {
+        const armScene = (key: string | undefined, eventTime?: string, transition = false, travelChanged = false) => {
           const now = Date.now();
           if (!key) return;
           const observedAt = eventTime ? Date.parse(eventTime) : NaN;
@@ -268,7 +285,7 @@ const definition: WorldDefinition<Options> = {
             pendingScene.transition ||= transition;
             return;
           }
-          if (lastScene?.key === key && now - lastScene.at < 10_000) return;
+          if (!travelChanged && lastScene?.key === key && now - lastScene.at < 10_000) return;
           const ticket = { key, at: now, after, transition };
           pendingScene = ticket;
           const meta: Record<string, unknown> = { ...instanceScope, world: key };
@@ -310,11 +327,28 @@ const definition: WorldDefinition<Options> = {
           armScene(key, new Date(after).toISOString());
         };
         const decisions = minecraftSystem1(cfg, worldHost, context.secret);
-        const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 60_000, retryAfterCueMs: 120_000 });
+        const nearbyGreetingsOffered = new Map<string, number>();
+        let presenceTransition: { key: string | null; at: number } | undefined;
+        const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 60_000, retryAfterCueMs: 120_000,
+          recheckAfterRetryMs: 120_000, maxRechecks: 1 });
         let idleSinceMs: number | null = null;
-        const noteBodyActivity = (terminalAtMs?: number) => {
+        let idleHeld = false;
+        let nativeIdleScope: string | undefined;
+        let recentBlock: { id: string; at: number } | undefined;
+        const noteBodyActivity = (terminalAtMs?: number, acceptedId?: string) => {
+          // A quick terminal can reach the event observer before its tool
+          // admission reply. Do not erase that same task's blocked outcome.
+          if (acceptedId && acceptedId === recentBlock?.id) return;
           idleWake.reset();
           idleSinceMs = terminalAtMs ?? null;
+          if (acceptedId) idleHeld = false;
+          recentBlock = undefined;
+        };
+        const holdIdleWake = () => {
+          idleWake.reset();
+          idleSinceMs = null;
+          idleHeld = true;
+          recentBlock = undefined;
         };
         const body = createPackClient({
           ...options, log, agentName: context.botName, timezone: context.timezone,
@@ -327,25 +361,42 @@ const definition: WorldDefinition<Options> = {
             const normalized = packHostEvent(event, serverPack);
             const transition = nativeWorldTransition(normalized);
             if (transition) {
+              const at = Date.parse(event.ts);
+              if (Number.isFinite(at) && (!presenceTransition || at >= presenceTransition.at)) {
+                presenceTransition = { key: transition.to, at };
+              }
               transitionResample = undefined;
               pendingScene = undefined;
               lastScene = undefined;
               noteBodyActivity();
             } else if (transitionResample) rearmTransitionScene(body.status());
-            if (normalized.type === 'minecraft.task') {
-              noteBodyActivity(normalized.execution?.terminal ? Date.now() : undefined);
+            if (normalized.type === 'minecraft.task' && !idleHeld) {
+              const receipt = normalized.execution;
+              if (idleTaskEffect(normalized)) noteBodyActivity(Date.now());
+              if (receipt?.terminal && (receipt.phase === 'blocked' || receipt.phase === 'partial')) {
+                const at = Date.parse(event.ts);
+                if (Number.isFinite(at)) recentBlock = { id: receipt.id, at };
+              }
             }
             const message = minecraftCommunicationEvent(normalized);
             if (!message) {
               const observation = minecraftObservation(normalized);
               if (!observation) return;
-              const scope = observedScope(instanceScope, facts(),
+              const currentFacts = facts();
+              const scope = observedScope(instanceScope, currentFacts,
                 transition ? { key: transition.to, source: 'vanilla-respawn' } : undefined);
+              const nowMs = Date.now();
+              const presence = scopedPlayerPresence(normalized, { scope, nowMs, transition: presenceTransition,
+                sampledAtMs: currentFacts?.decisionStability?.sampledAtMs ?? currentFacts?.decision?.sampledAtMs });
+              if (presence === 'drop') return;
+              const greeting = presence && takeNearbyGreeting(presence, scope, nowMs, nearbyGreetingsOffered);
               if (observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
               void worldHost.pushEvent({
                 type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
-                senderKey: observation.senderKey ?? context.id, text: withScopePrefix(scope, observation.text),
+                senderKey: presence?.account ?? observation.senderKey ?? context.id,
+                text: withScopePrefix(scope, `${observation.text}${greeting ? '这是可见的近场相遇，安全时可以主动简短打招呼。' : ''}`),
                 meta: { ...scope, ...observation.meta, ...(transition ? { worldTransition: transition } : {}),
+                  ...(presence ? { playerPresence: { ...presence, ...(greeting ? { greetingOpportunity: true } : {}) } } : {}),
                   nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
               }, { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
               return;
@@ -364,6 +415,7 @@ const definition: WorldDefinition<Options> = {
         }, serverPack);
         const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
         const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
+          combatDriver, noteBodyActivity, holdIdleWake,
           reanchorScene() {
             // Cortico keeps only the last snapshot of a type in the handoff note.
             // Let the next delivery carry a fresh baseline without waking the model.
@@ -371,7 +423,6 @@ const definition: WorldDefinition<Options> = {
             lastScene = undefined;
             if (!pendingScene && !transitionResample) armScene(key);
           },
-          combatDriver, noteBodyActivity,
           ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
         active = instance;
         const pollActivity = () => {
@@ -379,17 +430,30 @@ const definition: WorldDefinition<Options> = {
           const status = body.status();
           rearmTransitionScene(status);
           const now = Date.now();
-          if (status.connection?.ready !== true) {
+          const ready = status.connection?.ready === true;
+          if (!ready) {
             pendingScene = undefined;
             lastScene = undefined;
             transitionResample = undefined;
-            noteBodyActivity();
-            return;
+          } else if (!pendingScene && !transitionResample) {
+            // Entering or leaving water need not emit a game event. Refresh
+            // on the next delivery without waking the model or replaying IDs.
+            const key = observedScope(instanceScope, status.facts).world;
+            const previous = key && lastScene?.key === key ? lastScene.parts.travelOptions : undefined;
+            if (key && (previous || status.facts?.parts?.some(part => part.key === 'travelOptions'))) {
+              const parts = currentSceneParts(status.facts ?? null, now - 1500);
+              if (parts && parts.travelOptions !== previous) armScene(key, undefined, false, true);
+            }
           }
           const native = status.facts?.performanceActivity;
           const sampleAge = native ? now - native.observedAt : Infinity;
-          if (!native || !Number.isFinite(sampleAge) || sampleAge < 0 || sampleAge > 2 * ACTIVITY_POLL_MS) {
-            noteBodyActivity();
+          if (!ready || !native || !Number.isFinite(sampleAge) || sampleAge < 0 || sampleAge > 2 * ACTIVITY_POLL_MS) {
+            idleWake.reset();
+            idleSinceMs = null;
+            if (!ready) {
+              nativeIdleScope = undefined;
+              recentBlock = undefined;
+            }
             return;
           }
           const ts = new Date(native.observedAt).toISOString();
@@ -403,25 +467,37 @@ const definition: WorldDefinition<Options> = {
             }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
           }
           if (!scope.world) {
-            noteBodyActivity();
+            idleWake.reset();
+            idleSinceMs = null;
             return;
           }
-          const busy = native.mode !== 'idle';
+          if (idleHeld) return;
+          if (nativeIdleScope && nativeIdleScope !== native.scopeId) noteBodyActivity();
+          nativeIdleScope = native.scopeId;
+          // "busy" also covers brief presentation movement, read-only
+          // occupancy and safety holds. Suppress cues during that sample,
+          // but require native travel, task admission or a verified effect
+          // before restarting the progress window.
+          const busy = native.mode === 'travel';
+          if (native.mode === 'busy') return;
           if (busy) idleSinceMs = null;
           else idleSinceMs ??= native.observedAt;
-          const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy });
+          const work = currentIdleWork(status.facts, now);
+          const block = recentBlock && recentBlock.at <= native.observedAt
+            && native.observedAt - recentBlock.at <= 10 * 60_000 ? recentBlock : undefined;
+          const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(work?.goal || block) });
           if (cue) {
             const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
             const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
             armScene(scope.world, ts);
-            // Idle samples establish body availability, not an unchanged position or goal.
-            const retryRecovery = cue === 'retry'
-              ? '\n若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动（如绕路到下一处可达点）；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。'
-              : '';
+            const contextLines = describeIdleWork(work);
+            if (block) contextLines.push(`最近未完成的原生动作 ${block.id}。现场条件没有改善时，避免原样重试。`);
+            if (cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
             void worldHost.pushEvent({
               type: OBSERVATION, ts, source: context.id, origin: 'external',
               senderKey: context.id,
-              text: withScopePrefix(scope, `当前无执行中或排队的身体任务，连续采样空闲约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。${retryRecovery}`),
+              text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
+                ...contextLines].join('\n'),
               meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
             }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
           }

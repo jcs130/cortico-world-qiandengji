@@ -1,4 +1,5 @@
 import type { EventEnvelope, WorldRequestFacts } from 'agent-mc-world/client';
+import type { MinecraftScope } from './scope.ts';
 
 export const OBSERVATION = 'mc-task-agent.observation';
 export const SNAPSHOT = 'mc-task-agent.snapshot';
@@ -12,9 +13,69 @@ export const MEMORY = 'mc-task-agent.memory';
 const OBSERVATIONS = new Set([
   'minecraft.event', 'minecraft.world', 'minecraft.enter', 'minecraft.leave', 'minecraft.task', 'minecraft.method',
 ]);
-const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'explorationPulse']);
+const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'explorationPulse', 'travelOptions']);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
+const playerAccount = /^[A-Za-z0-9_]{1,16}$/u;
+const playerPresenceKinds = new Set(['entered', 'visible', 'close', 'moved', 'looking', 'crouch', 'wave', 'arm_swing']);
+const presenceAgeMs = 10_000;
+const sceneAgeMs = 2_500;
+const greetingCooldownMs = 90_000;
+
+interface PresenceScene {
+  scope: MinecraftScope;
+  nowMs: number;
+  sampledAtMs?: number;
+  transition?: { key: string | null; at: number };
+}
+
+interface PlayerPresence {
+  account: string;
+  kind: string;
+  visible: boolean;
+  close: boolean;
+  distance: number | null;
+}
+
+/** Drop invalid/obsolete observations. A missing frame keeps the ordinary native observation. */
+export function scopedPlayerPresence(event: EventEnvelope, scene: PresenceScene): PlayerPresence | 'drop' | null {
+  const account = event.senderKey;
+  const raw = event.meta?.minecraftPlayerObservation;
+  if (event.type !== 'minecraft.event' || raw === undefined) return null;
+  if (event.source !== 'minecraft' || event.origin !== 'external' || event.contextDelivery === 'archive-only'
+    || typeof account !== 'string' || !playerAccount.test(account)
+    || event.meta?.uname !== account || event.meta.socialScope !== 'minecraft-server'
+    || !raw || typeof raw !== 'object' || Array.isArray(raw)) return 'drop';
+  const { schemaVersion, playerName, kind, visible, close, distance, handItemName } = raw as Record<string, unknown>;
+  if (schemaVersion !== 1 || playerName !== account || typeof kind !== 'string' || !playerPresenceKinds.has(kind)
+    || typeof visible !== 'boolean' || typeof close !== 'boolean' || (kind === 'close' && !(visible && close))
+    || (kind === 'wave' && (!visible || typeof distance !== 'number' || distance > 6 || handItemName !== undefined))) return 'drop';
+  if (visible ? typeof distance !== 'number' || !Number.isFinite(distance) || distance < 0 || distance > 24
+    || (close && distance > 6) : distance !== null) return 'drop';
+
+  const { scope, nowMs, sampledAtMs, transition } = scene;
+  const at = Date.parse(event.ts);
+  if (!Number.isFinite(nowMs) || !Number.isFinite(at) || at > nowMs || nowMs - at > presenceAgeMs
+    || (transition && at < transition.at)) return 'drop';
+  if (transition?.key && scope.world && scope.world !== transition.key) return 'drop';
+  if (!scope.world || !worldKey(scope.world)
+    || sampledAtMs === undefined || !Number.isFinite(sampledAtMs) || sampledAtMs > nowMs || nowMs - sampledAtMs > sceneAgeMs
+    || (transition && (sampledAtMs < transition.at || transition.key === null))) return null;
+  return { account, kind, visible, close, distance: typeof distance === 'number' ? distance : null };
+}
+
+/** Prefer one invitation per nearby encounter without suppressing a later explicit wave. */
+export function takeNearbyGreeting(presence: PlayerPresence, scope: MinecraftScope, nowMs: number, offered: Map<string, number>): boolean {
+  if (!presence.visible || presence.distance === null) return false;
+  const reason = presence.kind === 'wave' && presence.distance <= 6 ? 'wave'
+    : (presence.kind === 'entered' || presence.kind === 'close') && presence.close && presence.distance <= 4 ? 'arrival' : null;
+  if (!reason) return false;
+  const key = JSON.stringify([scope.scope, scope.world, presence.account.toLowerCase(), reason]);
+  for (const [candidate, until] of offered) if (until <= nowMs) offered.delete(candidate);
+  if (offered.has(key) || offered.size >= 128) return false;
+  offered.set(key, nowMs + greetingCooldownMs);
+  return true;
+}
 
 interface WorldTransition { from: string | null; to: string | null; dimensionType: string | null }
 
@@ -108,8 +169,17 @@ export function minecraftObservation(event: EventEnvelope): Observation | null {
     const terminal = { id, kind, phase, terminal: true, goalCompleted: false,
       evidence: { steps: stepViews.map(step => step.metadata),
         ...(localId !== undefined ? { localId } : {}), ...(outcome ? { outcome } : {}) } };
+    const speechVisibility = event.meta?.taskSpeechVisibility;
+    const taskSpeech = event.type === 'minecraft.task' && kind === 'task'
+      && (speechVisibility === 'silent' || speechVisibility === 'ambient');
+    const taskSkills = taskSpeech && Array.isArray(event.meta?.taskSkills)
+      ? event.meta.taskSkills.slice(0, 16).filter((skill): skill is string => typeof skill === 'string' && /^[a-z_]{1,40}$/u.test(skill))
+      : [];
     return { type: EVIDENCE, text: JSON.stringify({ id, kind, phase, steps, ...(outcome ? { outcome } : {}) }),
-      meta: { execution: terminal },
+      meta: { execution: terminal,
+        ...(taskSpeech ? { taskPhase: phase, taskSpeechVisibility: speechVisibility,
+          ...(taskSkills.length ? { taskSkills } : {}),
+          ...(event.meta?.internalActionReceipt === true ? { internalActionReceipt: true } : {}) } : {}) },
       trigger: event.trigger ?? (phase === 'cancelled' || phase === 'superseded' ? 'piggyback' : 'flush') };
   }
   if (authenticationCommand.test(event.text)) return null;
@@ -130,7 +200,7 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   const parts = facts?.parts?.filter(part => SCENE_PARTS.has(part.key) && part.text.trim()) ?? [];
   const map: Record<string, string> = {};
   for (const part of parts) {
-    const text = bound(part.text, 240);
+    const text = bound(part.text, part.key === 'travelOptions' ? 420 : 240);
     const prior = map[part.key];
     if (prior !== text) map[part.key] = prior ? bound(prior + '\n' + text, 240) : text;
   }
