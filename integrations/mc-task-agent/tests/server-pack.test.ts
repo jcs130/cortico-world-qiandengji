@@ -91,3 +91,40 @@ test('one event boundary keeps execution identity and emits only a scoped query 
   assert.ok(!projected.text.includes('full native reply'));
   assert.strictEqual(packHostEvent(event, 'none'), event);
 });
+
+test('packHostEvent preserves social chat routing metadata across mymc to minecraft boundary', () => {
+  const routing = {
+    messageId: 'mc-msg-99',
+    replyEligibility: 'eligible',
+    chatRouting: {
+      messageId: 'mc-msg-99',
+      speaker: 'StarFish',
+      speakerUuid: '33333333-3333-4333-8333-333333333333',
+      channel: 'public',
+      serverRealm: 'fixture.realm:25565',
+      worldKey: 'overworld',
+      connectionGeneration: 2,
+      address: 'self',
+      replyEligibility: 'eligible',
+      expiresAt: 1_900_000_000_000,
+    },
+    connectionGeneration: 2,
+    serverRealm: 'fixture.realm:25565',
+    routingExpiresAt: 1_900_000_000_000,
+    senderDisplayName: 'StarFish_Display',
+  };
+  const nativeEvent: EventEnvelope = {
+    type: 'mymc.communication',
+    source: 'mymc',
+    senderKey: 'mymc',
+    cursor: 12,
+    run: 'qa',
+    ts: '2026-12-06T00:00:00Z',
+    origin: 'external',
+    text: '<StarFish> @BotTester 嗨',
+    meta: routing,
+  };
+  const projected = packHostEvent(nativeEvent, 'qiandengji');
+  assert.equal(projected.type, 'minecraft.communication');
+  assert.deepEqual(projected.meta, routing);
+});

@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { wrapMinecraftDraftChat } from '../src/services.ts';
+
+test('wrapMinecraftDraftChat injects host persona summary and verified non-bystander contacts only', async () => {
+  const captured: Array<{ instruction: string; payload: string }> = [];
+  const wrapped = wrapMinecraftDraftChat(async input => {
+    captured.push({ instruction: input.instruction, payload: input.payload });
+    return JSON.stringify({ kind: 'reply', text: '早安呀' });
+  }, {
+    fastChatContext(req) {
+      assert.equal(req.serverRealm, 'fixture.realm:25565');
+      return {
+        persona: { version: 'p-1234', summary: '说话轻快俏皮、自然接地气，不背机械模板。' },
+        contacts: {
+          'msg-1': { name: '星星鱼', aliases: ['小星星'], confirmedAt: '2026-12-06T00:00:00Z' },
+          'msg-bystander': { name: '不应出现', aliases: ['误认'], confirmedAt: '2026-12-06T00:00:00Z' },
+          'msg-unverified': { name: '未核验不能用', confirmedAt: '2026-12-06T00:00:00Z' },
+        },
+      };
+    },
+  })!;
+
+  const basePayload = JSON.stringify({
+    channel: 'public',
+    messages: [
+      { messageId: 'msg-1', speaker: 'StarFish', text: '嗨' },
+      { messageId: 'msg-bystander', speaker: 'PlayerBeta', text: '你们好' },
+      { messageId: 'msg-unverified', speaker: 'Spoofed', text: '嗨' },
+    ],
+  });
+
+  const out = await (wrapped as any)({
+    instruction: '自然回复玩家。',
+    payload: basePayload,
+    context: {
+      channel: 'public',
+      serverRealm: 'fixture.realm:25565',
+      worldKey: 'overworld',
+      connectionGeneration: 1,
+      messages: [
+        { messageId: 'msg-1', speaker: 'StarFish', speakerUuid: '33333333-3333-4333-8333-333333333333', verified: true, address: 'self', replyEligibility: 'eligible' },
+        { messageId: 'msg-bystander', speaker: 'PlayerBeta', speakerUuid: '22222222-2222-4222-8222-222222222222', verified: true, address: 'other', replyEligibility: 'bystander' },
+        { messageId: 'msg-unverified', speaker: 'Spoofed', verified: false, address: 'self', replyEligibility: 'eligible' },
+      ],
+    },
+  }, new AbortController().signal);
+
+  assert.equal(JSON.parse(out).text, '早安呀');
+  assert.equal(captured.length, 1);
+  assert.match(captured[0]!.instruction, /\[人设摘要 p-1234\] 说话轻快俏皮、自然接地气/);
+  const forwarded = JSON.parse(captured[0]!.payload) as { messages: Array<{ messageId: string; contact?: { name?: string } }> };
+  assert.equal(forwarded.messages.find(m => m.messageId === 'msg-1')?.contact?.name, '星星鱼');
+  assert.equal(forwarded.messages.find(m => m.messageId === 'msg-bystander')?.contact, undefined);
+  assert.equal(forwarded.messages.find(m => m.messageId === 'msg-unverified')?.contact, undefined);
+});
+
+test('wrapMinecraftDraftChat degrades cleanly when host fastChatContext throws or omits provider', async () => {
+  const seen: string[] = [];
+  const wrapped = wrapMinecraftDraftChat(async input => {
+    seen.push(input.instruction);
+    return JSON.stringify({ kind: 'reply', text: '好的' });
+  }, {
+    fastChatContext() {
+      throw new Error('simulated host failure');
+    },
+  })!;
+
+  const res = await (wrapped as any)({
+    instruction: '原始指令',
+    payload: JSON.stringify({ channel: 'public', messages: [] }),
+    context: {
+      channel: 'public',
+      serverRealm: 'fixture.realm:25565',
+      worldKey: null,
+      connectionGeneration: 1,
+      messages: [],
+    },
+  }, new AbortController().signal);
+
+  assert.equal(JSON.parse(res).text, '好的');
+  assert.deepEqual(seen, ['原始指令']);
+});
