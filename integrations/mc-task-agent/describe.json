@@ -620,6 +620,9 @@
                 "keepBoat": {
                   "type": "boolean"
                 },
+                "leaveInWater": {
+                  "type": "boolean"
+                },
                 "recover": {
                   "type": "boolean"
                 },
