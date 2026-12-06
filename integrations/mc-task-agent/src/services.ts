@@ -126,26 +126,69 @@ interface HostFastChatPort {
   fastChatContext?(request: FastChatDraftContext): HostFastChatContext | null | Promise<HostFastChatContext | null>;
 }
 
-/** Enrich fast-chat drafts with host-sourced persona summary and verified speaker hints on demand. */
+async function readFastChatContext(
+  host: HostFastChatPort, context: FastChatDraftContext, signal: AbortSignal,
+): Promise<HostFastChatContext | null> {
+  signal.throwIfAborted();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      host.fastChatContext!(context),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 250); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal.throwIfAborted();
+  }
+}
+
+function contactHints(context: FastChatDraftContext, payload: string, resolved: HostFastChatContext): string {
+  if (!resolved.contacts) return payload;
+  try {
+    const parsed = JSON.parse(payload);
+    if (parsed.channel !== context.channel || !Array.isArray(parsed.messages)) return payload;
+    const eligible = new Map(context.messages.map(row => [row.messageId, row]));
+    if (eligible.size !== context.messages.length ||
+      new Set(parsed.messages.map((row: { messageId?: string }) => row.messageId)).size !== parsed.messages.length) return payload;
+    let changed = false;
+    const messages = parsed.messages.map((row: Record<string, unknown>) => {
+      const id = typeof row.messageId === 'string' ? row.messageId : '';
+      const meta = eligible.get(id);
+      const contact = id && Object.hasOwn(resolved.contacts!, id) && resolved.contacts![id];
+      if (!meta || !contact || meta.verified !== true || !meta.speakerUuid || meta.speaker !== row.speaker
+        || meta.replyEligibility !== 'eligible' || !['self', 'none'].includes(meta.address)
+        || (row.replyEligibility !== undefined && row.replyEligibility !== meta.replyEligibility)
+        || (row.address !== undefined && row.address !== meta.address)) return row;
+      changed = true;
+      return {
+        ...row,
+        contact: {
+          ...(contact.name ? { name: contact.name } : {}),
+          ...(contact.aliases?.length ? { aliases: contact.aliases.slice(0, 4) } : {}),
+          confirmedAt: contact.confirmedAt,
+        },
+      };
+    });
+    if (!changed) return payload;
+    const candidate = JSON.stringify({ ...parsed, messages });
+    return candidate.length <= 6000 ? candidate : payload;
+  } catch {
+    return payload;
+  }
+}
+
+/** Recheck the exact hints used by the model before releasing a draft. */
 export function wrapMinecraftDraftChat(
   baseDraft: MinecraftClientOptions['draftChat'],
   host: HostFastChatPort,
 ): MinecraftClientOptions['draftChat'] {
   if (!baseDraft) return undefined;
   return async (input, signal) => {
-    const extended = input as { instruction: string; payload: string; context?: FastChatDraftContext };
-    const ctx = extended.context;
-    const provider = host.fastChatContext;
-    if (!ctx || typeof provider !== 'function') {
-      return baseDraft(input, signal);
-    }
-    let resolved: HostFastChatContext | null = null;
-    try {
-      resolved = await provider(ctx);
-    } catch {
-      return baseDraft(input, signal);
-    }
-    signal.throwIfAborted();
+    const ctx = (input as { context?: FastChatDraftContext }).context;
+    if (!ctx || typeof host.fastChatContext !== 'function') return baseDraft(input, signal);
+    const resolved = await readFastChatContext(host, ctx, signal);
     if (!resolved) return baseDraft(input, signal);
 
     let instruction = input.instruction;
@@ -153,49 +196,18 @@ export function wrapMinecraftDraftChat(
     if (summary) {
       const version = resolved.persona?.version?.trim() || 'v1';
       const prefix = `\n[人设摘要 ${version}] `;
-      const budget = 4000 - instruction.length - prefix.length;
+      const budget = Math.min(240, 4000 - instruction.length - prefix.length);
       if (budget >= 24) {
-        instruction = `${instruction}${prefix}${summary.length <= budget ? summary : `${summary.slice(0, budget - 1)}…`}`;
+        instruction += prefix + (summary.length <= budget ? summary : `${summary.slice(0, budget - 1)}…`);
       }
     }
-
-    let payload = input.payload;
-    if (resolved.contacts && Object.keys(resolved.contacts).length > 0) {
-      try {
-        const parsed = JSON.parse(payload) as { messages?: unknown[] } & Record<string, unknown>;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.messages)) {
-          const eligibilityById = new Map(ctx.messages.map(row => [row.messageId, row] as const));
-          let changed = false;
-          const nextMessages = parsed.messages.map(raw => {
-            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
-            const row = raw as Record<string, unknown>;
-            const id = typeof row.messageId === 'string' ? row.messageId : '';
-            const meta = id ? eligibilityById.get(id) : undefined;
-            const contact = id ? resolved?.contacts?.[id] : undefined;
-            if (!meta || !contact || !meta.verified || meta.replyEligibility === 'bystander' || meta.address === 'other') {
-              return raw;
-            }
-            changed = true;
-            return {
-              ...row,
-              contact: {
-                ...(contact.name ? { name: contact.name } : {}),
-                ...(Array.isArray(contact.aliases) && contact.aliases.length > 0 ? { aliases: contact.aliases.slice(0, 4) } : {}),
-                confirmedAt: contact.confirmedAt,
-              },
-            };
-          });
-          if (changed) {
-            const candidate = JSON.stringify({ ...parsed, messages: nextMessages });
-            if (candidate.length <= 6000) payload = candidate;
-          }
-        }
-      } catch {
-        // Keep base payload untouched if non-JSON or malformed.
-      }
+    const payload = contactHints(ctx, input.payload, resolved);
+    const draft = await baseDraft({ ...input, instruction, payload }, signal);
+    if (payload !== input.payload) {
+      const current = await readFastChatContext(host, ctx, signal);
+      if (!current || contactHints(ctx, input.payload, current) !== payload) return '{"kind":"handoff"}';
     }
-
-    return baseDraft({ ...extended, instruction, payload }, signal);
+    return draft;
   };
 }
 

@@ -81,3 +81,34 @@ test('wrapMinecraftDraftChat degrades cleanly when host fastChatContext throws o
   assert.equal(JSON.parse(res).text, '好的');
   assert.deepEqual(seen, ['原始指令']);
 });
+
+test('revoking a pin while drafting hands the reply back without publishing the stale name', async () => {
+  let pinned = true;
+  const contact = { name: 'Fixture', confirmedAt: '2026-01-01T00:00:00Z' };
+  const wrapped = wrapMinecraftDraftChat(async input => {
+    assert.equal(JSON.parse(input.payload).messages[0].contact.name, contact.name);
+    pinned = false;
+    return '{"kind":"reply","text":"Hi Fixture"}';
+  }, { fastChatContext: () => pinned ? { contacts: { msg: contact } } : null })!;
+  const row = { messageId: 'msg', speaker: 'Alpha', speakerUuid: '33333333-3333-4333-8333-333333333333',
+    verified: true, address: 'self', replyEligibility: 'eligible' };
+  const input = { instruction: '', payload: JSON.stringify({ channel: 'public', messages: [row] }),
+    context: { channel: 'public', serverRealm: 'fixture', worldKey: null, connectionGeneration: 1, messages: [row] } };
+  assert.equal(JSON.parse(await wrapped(input, new AbortController().signal)).kind, 'handoff');
+});
+
+test('contact hints require a matching channel, unique id and eligible verified speaker on both sides', async () => {
+  const row = { messageId: 'msg', speaker: 'Alpha', speakerUuid: '33333333-3333-4333-8333-333333333333',
+    verified: true, address: 'self', replyEligibility: 'eligible' };
+  const wrapped = wrapMinecraftDraftChat(async input => input.payload, {
+    fastChatContext: () => ({ contacts: { msg: { name: 'Fixture', confirmedAt: '2026-01-01T00:00:00Z' } } }),
+  })!;
+  for (const [channel, messages] of [
+    ['private', [row]], ['public', [row, row]], ['public', [{ ...row, speaker: 'Beta' }]],
+    ['public', [{ ...row, replyEligibility: 'ambiguous' }]], ['public', [{ ...row, address: 'other' }]],
+  ]) {
+    const input = { instruction: '', payload: JSON.stringify({ channel, messages }),
+      context: { channel: 'public', serverRealm: 'fixture', worldKey: null, connectionGeneration: 1, messages: [row] } };
+    assert.equal(await wrapped(input, new AbortController().signal), input.payload);
+  }
+});
