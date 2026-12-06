@@ -293,6 +293,24 @@ test('bounded historical lessons reach the decision exactly once per short windo
   assert.equal(JSON.parse(mismatched.text).recoveryLesson.lessonRef,undefined);
 });
 
+test('route review counts distinct recent terminals, respects scope reset and backs off', () => {
+  const seen = new Map<string,number>();
+  const read=(id:string,minute:number,code='noStand')=>JSON.parse(minecraftObservation(event('minecraft.task',{
+    ts:new Date(Date.parse(now)+minute*60000).toISOString(),
+    execution:{kind:'task',id,phase:'blocked',terminal:true,goalCompleted:false,evidence:{receipt:'blocked'}},
+    meta:{routeObstacle:{code,reason:'核对落脚高度'}}
+  }),seen)!.text).routeObstacle.review;
+  assert.equal(read('old',0),undefined);
+  assert.equal(read('a',11),undefined);
+  assert.equal(read('a',11),undefined);
+  assert.equal(read('b',12,'noSupport'),undefined);
+  assert.equal(read('c',13),undefined);
+  assert.match(read('d',14),/distill/u);
+  for (const id of ['e','f','g']) assert.equal(read(id,20),undefined);
+  seen.clear();
+  assert.equal(read('h',21),undefined);
+});
+
 test('native death preserves historical place and cause without trusting stale IDs or echoing the entire event', () => {
   const sample = event('minecraft.event',{execution:{kind:'observation',id:'death1',phase:'completed',terminal:true,goalCompleted:false,evidence:{outcome:'death'}},
     meta:{death:{id:'death1',position:{dimension:'minecraft:custom',x:-1.4,y:20,z:5},cause:{text:'fell'},extra:'secret'}}});

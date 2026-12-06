@@ -149,6 +149,28 @@ function historicalLesson(event: EventEnvelope, seen?: Map<string, number>) {
     ...(ref ? { lessonRef: ref, usage: '仅当确实据此调整行动，才在 mc_do 顶层带 lessonRef。效果看新回执。' } : {}) };
 }
 
+const reviewHint = '先改变方法。需要保留反例时可用 mc_memory {"action":"experience","operation":"distill","input":{"maxLessons":1}}，核对实际归类。';
+
+// Presentation only. Different destinations can produce the same diagnosis without
+// incrementing the body's identical-target retry counter. Never write a lesson here.
+function offerRouteReview(seen: Map<string, number> | undefined, event: EventEnvelope, code: string, id: string) {
+  const now = Date.parse(event.ts);
+  if (!seen || !Number.isFinite(now) || !id) return false;
+  const prefix = 'route:' + JSON.stringify([event.run,code]) + ':';
+  const last = seen.get(prefix + 'offered');
+  if (last !== undefined && now - last < 1_800_000) return false;
+  const task = prefix + 'task:';
+  if (seen.has(task + id)) return false;
+  seen.set(task + id, now);
+  if (seen.size > 64) seen.delete(seen.keys().next().value!);
+  const hits = [...seen].filter(([key,at]) => key.startsWith(task) && at <= now && now - at <= 600_000);
+  if (hits.length < 3) return false;
+  for (const [key] of hits) seen.delete(key);
+  seen.delete(prefix + 'offered');
+  seen.set(prefix + 'offered', now);
+  return true;
+}
+
 export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<string, number>): Observation | null {
   if (event.type === 'minecraft.chat.reply' && event.text.trim()) {
     const archived = event.contextDelivery === 'archive-only';
@@ -215,17 +237,19 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
     const failedTask = event.type === 'minecraft.task' && kind === 'task' && (phase === 'blocked' || phase === 'partial');
     const route = event.meta?.routeObstacle as Record<string, unknown> | undefined;
     const repeat = event.meta?.repeatFailure as Record<string, unknown> | undefined;
+    const validRoute = failedTask && route && ['noStand','noSupport','sealed'].includes(String(route.code))
+      && typeof route.reason === 'string' && !authenticationCommand.test(route.reason);
+    const reviewRoute = validRoute && !event.meta?.recoveryLesson && offerRouteReview(seenLessons,event,String(route.code),id);
     const context = {
       ...(recoveryLesson ? { recoveryLesson } : {}), ...(challenge ? { challenge } : {}),
-      ...(failedTask && route && ['noStand','noSupport','sealed'].includes(String(route.code))
-        && typeof route.reason === 'string' && !authenticationCommand.test(route.reason)
-        ? { routeObstacle: { code: String(route.code), reason: bound(route.reason, 140) } } : {}),
+      ...(validRoute ? { routeObstacle: { code: String(route.code), reason: bound(String(route.reason), 140),
+        ...(reviewRoute ? { review: reviewHint } : {}) } } : {}),
       ...(failedTask && repeat && typeof repeat.attempts === 'number' && Number.isSafeInteger(repeat.attempts)
-        && repeat.attempts > 1 && ['unchanged','changed','unknown'].includes(String(repeat.observation))
+        && repeat.attempts > 1 && ['unchanged','changed','unknown','unavailable'].includes(String(repeat.observation))
         ? { repeatFailure: { attempts: repeat.attempts, sameTarget: repeat.scope === 'target',
           observation: String(repeat.observation),
-          ...(repeat.attempts === 3 && repeat.observation === 'unchanged' && !event.meta?.recoveryLesson
-            ? { review: '先改变方法。需要保留反例时可用 mc_memory {"action":"experience","operation":"distill","input":{"maxLessons":1}}，核对实际归类。' } : {}) } } : {}),
+          ...(repeat.attempts === 3 && repeat.observation === 'unchanged' && !event.meta?.recoveryLesson && !reviewRoute
+            ? { review: reviewHint } : {}) } } : {}),
     };
     return { type: EVIDENCE, text: JSON.stringify({ id, kind, phase, steps, ...(outcome ? { outcome } : {}), ...context }),
       meta: { execution: terminal, ...context,
