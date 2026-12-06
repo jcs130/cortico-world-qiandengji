@@ -612,6 +612,14 @@
                 "off": {
                   "type": "boolean"
                 },
+                "within": {
+                  "type": "number",
+                  "minimum": 0.6,
+                  "maximum": 16
+                },
+                "keepBoat": {
+                  "type": "boolean"
+                },
                 "recover": {
                   "type": "boolean"
                 },
@@ -778,11 +786,6 @@
                 "command": {
                   "type": "string",
                   "maxLength": 256
-                },
-                "within": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 16
                 },
                 "motion": {
                   "type": "string",
