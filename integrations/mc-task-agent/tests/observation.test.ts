@@ -220,6 +220,18 @@ test('formatSceneUpdate emits full anchor initially, skips unchanged snapshots, 
   assert.deepEqual(parts, { place: 'A', queue: 'B' });
 });
 
+test('registered goals survive handoff as bounded intentions, clear on removal and do not repeat per poll', () => {
+  const read = (text:string) => currentSceneParts({ text:'', snapshotTypes:[], decision:{sampledAtMs:1000,state:{}},
+    parts:[{key:'place',text:'camp'},{key:'goals',text}] },1000)!;
+  const parts = read('目标:#1 v4 ' + 'explore '.repeat(100));
+  assert.match(parts.goals,/登记意图.*#1 v4/u);
+  assert.ok(parts.goals.length <= 210);
+  const first = formatSceneUpdate('a',parts,undefined,1000)!;
+  assert.equal(formatSceneUpdate('a',parts,first.next,2000),null);
+  assert.match(formatSceneUpdate('a',read('目标:0 条'),first.next,3000)!.text,/失效.*goals/u);
+  assert.equal(read('/login secret').goals,undefined);
+});
+
 test('fresh missing fields expire once and can reappear, stale samples cannot clear facts', () => {
   const facts = { text: '', snapshotTypes: [], decision: { sampledAtMs: 1000, state: {} }, parts: [] };
   assert.equal(currentSceneParts(facts, 1001), null);
@@ -250,4 +262,44 @@ test('travel options expire when the boat leaves scope, including on a forced ba
     assert.equal(formatSceneUpdate('river', scene(), gone.next, 4), null);
   }
   assert.doesNotMatch(JSON.stringify(formatSceneUpdate('other', scene(), near.next, 5)), /451/);
+});
+
+test('bounded historical lessons reach the decision exactly once per short window and never replace the terminal', () => {
+  const seen = new Map<string,number>();
+  const sample = event('minecraft.task', { execution: { kind:'task', id:'a', phase:'blocked', terminal:true, goalCompleted:false, evidence:{ receipt:'private full receipt' } },
+    meta: { recoveryLesson:{id:'lesson-1',summary:'换一个已核实的出口',private:'secret'} } });
+  const first = minecraftObservation(sample,seen)!;
+  assert.deepEqual(JSON.parse(first.text).recoveryLesson,{id:'lesson-1',summary:'换一个已核实的出口',historical:true});
+  assert.doesNotMatch(first.text,/private|secret/u);
+  assert.equal(JSON.parse(minecraftObservation(sample,seen)!.text).phase,'blocked');
+  assert.equal(minecraftObservation(sample,seen)!.meta?.recoveryLesson,undefined);
+  assert.ok(minecraftObservation({...sample,ts:new Date(Date.parse(now)+120000).toISOString()},seen)!.meta?.recoveryLesson);
+  assert.ok(minecraftObservation({...sample,run:'new'},seen)!.meta?.recoveryLesson);
+  assert.equal(minecraftObservation({...sample,execution:{...sample.execution!,phase:'completed'}})!.meta?.recoveryLesson,undefined);
+  assert.equal(minecraftObservation({...sample,meta:{recoveryLesson:{id:'a',summary:'/login private'}}})!.meta?.recoveryLesson,undefined);
+  const retry = minecraftObservation({...sample,meta:{...sample.meta,
+    routeObstacle:{code:'noStand',reason:'核对落脚高度',private:'secret'},
+    repeatFailure:{attempts:4,scope:'target',observation:'unchanged',previousReceipt:'secret'}}},seen)!;
+  assert.deepEqual(JSON.parse(retry.text).routeObstacle,{code:'noStand',reason:'核对落脚高度'});
+  assert.deepEqual(JSON.parse(retry.text).repeatFailure,{attempts:4,sameTarget:true,observation:'unchanged'});
+  assert.doesNotMatch(retry.text,/secret/u);
+  const third = minecraftObservation({...sample,meta:{repeatFailure:{attempts:3,scope:'target',observation:'unchanged'}}})!;
+  assert.match(JSON.parse(third.text).repeatFailure.review,/distill/u);
+  const id='12345678-1234-4123-8123-123456789abc';
+  const ref='mc-memory:'+id+':2';
+  const cited=minecraftObservation({...sample,meta:{recoveryLesson:{id,ref,summary:'试另一条路'}}},seen)!;
+  assert.equal(JSON.parse(cited.text).recoveryLesson.lessonRef,ref);
+  const mismatched=minecraftObservation({...sample,meta:{recoveryLesson:{id:'other',ref,summary:'old'}}},seen)!;
+  assert.equal(JSON.parse(mismatched.text).recoveryLesson.lessonRef,undefined);
+});
+
+test('native death preserves historical place and cause without trusting stale IDs or echoing the entire event', () => {
+  const sample = event('minecraft.event',{execution:{kind:'observation',id:'death1',phase:'completed',terminal:true,goalCompleted:false,evidence:{outcome:'death'}},
+    meta:{death:{id:'death1',position:{dimension:'minecraft:custom',x:-1.4,y:20,z:5},cause:{text:'fell'},extra:'secret'}}});
+  const body = JSON.parse(minecraftObservation(sample)!.text);
+  assert.deepEqual(body.challenge.position,{dimension:'minecraft:custom',xyz:[-2,20,5]});
+  assert.equal(body.challenge.cause,'fell');
+  assert.equal(body.challenge.historical,true);
+  assert.doesNotMatch(JSON.stringify(body),/secret/u);
+  assert.equal(minecraftObservation({...sample,execution:{...sample.execution!,id:'different'}})!.meta?.challenge,undefined);
 });

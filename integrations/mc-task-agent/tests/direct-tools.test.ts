@@ -19,6 +19,10 @@ test('the World declares the union of direct gameplay and explicit Qiandengji pa
   }
   assert.ok(names.every(name => name.startsWith('mc_')));
   assert.equal(exposed[0]?.name, 'mc_do');
+  const action = exposed.find(tool => tool.name === 'mc_do')!.parameters as {properties?:Record<string,unknown>};
+  const source = MINECRAFT_TOOL_DECLS.find(tool => tool.name === 'mc_do')!.parameters as {properties?:Record<string,unknown>};
+  assert.equal(Boolean(action.properties?.lessonRef), Boolean(source.properties?.lessonRef),
+    'preserve explicit lesson attribution when supported by the installed SDK');
   assert.equal(new Set(exposed.map(tool => tool.name)).size, exposed.length);
 });
 
