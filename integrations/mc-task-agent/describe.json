@@ -2155,6 +2155,9 @@
               },
               "judgment": {
                 "type": "string"
+              },
+              "evidenceId": {
+                "type": "string"
               }
             },
             "required": [
