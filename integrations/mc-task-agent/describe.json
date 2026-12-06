@@ -791,7 +791,10 @@
                     "bow",
                     "nod",
                     "beckon",
-                    "shake_head"
+                    "shake_head",
+                    "jump_cheer",
+                    "crouch_greeting",
+                    "spin"
                   ]
                 },
                 "slot": {
@@ -2864,6 +2867,23 @@
           },
           "reply": {
             "type": "boolean"
+          },
+          "replyToMessageId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "proactive": {
+            "type": "boolean"
+          },
+          "invitationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "taskReceiptVersion": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -3547,6 +3567,10 @@
               },
               "id": {
                 "type": "string"
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": true
               },
               "category": {
                 "type": "string",

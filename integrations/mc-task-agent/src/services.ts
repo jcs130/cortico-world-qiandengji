@@ -93,23 +93,8 @@ export function createSystem1CombatDriver(
   );
 }
 
-interface FastChatDraftContextMessage {
-  messageId: string;
-  speaker: string;
-  speakerUuid?: string;
-  displayName?: string;
-  verified: boolean;
-  address: 'self' | 'other' | 'none';
-  replyEligibility: 'eligible' | 'bystander' | 'ambiguous' | 'system';
-}
-
-interface FastChatDraftContext {
-  channel: 'public' | 'private' | 'nearby';
-  serverRealm: string;
-  worldKey: string | null;
-  connectionGeneration: number;
-  messages: readonly FastChatDraftContextMessage[];
-}
+type FastChatDraft = NonNullable<MinecraftClientOptions['draftChat']>;
+type FastChatDraftContext = NonNullable<Parameters<FastChatDraft>[0]['context']>;
 
 interface HostFastChatContact {
   name?: string;
@@ -186,7 +171,7 @@ export function wrapMinecraftDraftChat(
 ): MinecraftClientOptions['draftChat'] {
   if (!baseDraft) return undefined;
   return async (input, signal) => {
-    const ctx = (input as { context?: FastChatDraftContext }).context;
+    const ctx = input.context;
     if (!ctx || typeof host.fastChatContext !== 'function') return baseDraft(input, signal);
     const resolved = await readFastChatContext(host, ctx, signal);
     if (!resolved) return baseDraft(input, signal);
