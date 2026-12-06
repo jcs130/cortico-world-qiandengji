@@ -93,6 +93,124 @@ export function createSystem1CombatDriver(
   );
 }
 
+interface FastChatDraftContextMessage {
+  messageId: string;
+  speaker: string;
+  speakerUuid?: string;
+  displayName?: string;
+  verified: boolean;
+  address: 'self' | 'other' | 'none';
+  replyEligibility: 'eligible' | 'bystander' | 'ambiguous' | 'system';
+}
+
+interface FastChatDraftContext {
+  channel: 'public' | 'private' | 'nearby';
+  serverRealm: string;
+  worldKey: string | null;
+  connectionGeneration: number;
+  messages: readonly FastChatDraftContextMessage[];
+}
+
+interface HostFastChatContact {
+  name?: string;
+  aliases?: string[];
+  confirmedAt: string;
+}
+
+interface HostFastChatContext {
+  persona?: { version: string; summary: string } | null;
+  contacts?: Readonly<Record<string, HostFastChatContact>>;
+}
+
+interface HostFastChatPort {
+  fastChatContext?(request: FastChatDraftContext): HostFastChatContext | null | Promise<HostFastChatContext | null>;
+}
+
+async function readFastChatContext(
+  host: HostFastChatPort, context: FastChatDraftContext, signal: AbortSignal,
+): Promise<HostFastChatContext | null> {
+  signal.throwIfAborted();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      host.fastChatContext!(context),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 250); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal.throwIfAborted();
+  }
+}
+
+function contactHints(context: FastChatDraftContext, payload: string, resolved: HostFastChatContext): string {
+  if (!resolved.contacts) return payload;
+  try {
+    const parsed = JSON.parse(payload);
+    if (parsed.channel !== context.channel || !Array.isArray(parsed.messages)) return payload;
+    const eligible = new Map(context.messages.map(row => [row.messageId, row]));
+    if (eligible.size !== context.messages.length ||
+      new Set(parsed.messages.map((row: { messageId?: string }) => row.messageId)).size !== parsed.messages.length) return payload;
+    let changed = false;
+    const messages = parsed.messages.map((row: Record<string, unknown>) => {
+      const id = typeof row.messageId === 'string' ? row.messageId : '';
+      const meta = eligible.get(id);
+      const contact = id && Object.hasOwn(resolved.contacts!, id) && resolved.contacts![id];
+      if (!meta || !contact || meta.verified !== true || !meta.speakerUuid || meta.speaker !== row.speaker
+        || meta.replyEligibility !== 'eligible' || !['self', 'none'].includes(meta.address)
+        || (row.replyEligibility !== undefined && row.replyEligibility !== meta.replyEligibility)
+        || (row.address !== undefined && row.address !== meta.address)) return row;
+      changed = true;
+      return {
+        ...row,
+        contact: {
+          ...(contact.name ? { name: contact.name } : {}),
+          ...(contact.aliases?.length ? { aliases: contact.aliases.slice(0, 4) } : {}),
+          confirmedAt: contact.confirmedAt,
+        },
+      };
+    });
+    if (!changed) return payload;
+    const candidate = JSON.stringify({ ...parsed, messages });
+    return candidate.length <= 6000 ? candidate : payload;
+  } catch {
+    return payload;
+  }
+}
+
+/** Recheck the exact hints used by the model before releasing a draft. */
+export function wrapMinecraftDraftChat(
+  baseDraft: MinecraftClientOptions['draftChat'],
+  host: HostFastChatPort,
+): MinecraftClientOptions['draftChat'] {
+  if (!baseDraft) return undefined;
+  return async (input, signal) => {
+    const ctx = (input as { context?: FastChatDraftContext }).context;
+    if (!ctx || typeof host.fastChatContext !== 'function') return baseDraft(input, signal);
+    const resolved = await readFastChatContext(host, ctx, signal);
+    if (!resolved) return baseDraft(input, signal);
+
+    let instruction = input.instruction;
+    const summary = resolved.persona?.summary?.trim();
+    if (summary) {
+      const version = resolved.persona?.version?.trim() || 'v1';
+      const prefix = `\n[人设摘要 ${version}] `;
+      const budget = Math.min(240, 4000 - instruction.length - prefix.length);
+      if (budget >= 24) {
+        instruction += prefix + (summary.length <= budget ? summary : `${summary.slice(0, budget - 1)}…`);
+      }
+    }
+    const payload = contactHints(ctx, input.payload, resolved);
+    const draft = await baseDraft({ ...input, instruction, payload }, signal);
+    if (payload !== input.payload) {
+      const current = await readFastChatContext(host, ctx, signal);
+      if (!current || contactHints(ctx, input.payload, current) !== payload) return '{"kind":"handoff"}';
+    }
+    return draft;
+  };
+}
+
 /** Preserve deployment-selected specialist routes without bringing provider settings into the World prefix. */
 export function minecraftHostServices(host: WorldHost, secret: (name: string) => string):
   Pick<MinecraftClientOptions, 'reviewScene' | 'cognition' | 'draftChat'> {
@@ -134,11 +252,12 @@ export function minecraftHostServices(host: WorldHost, secret: (name: string) =>
   let draftChat: MinecraftClientOptions['draftChat'];
   if (chat) {
     try {
-      draftChat = createMinecraftChatModel({
+      const baseDraft = createMinecraftChatModel({
         ...gateway(get('CORTICO_COMMUNICATION_URL'), get('CORTICO_COMMUNICATION_KEY_ENV')), model: chat,
         reasoningEffort: get('CORTICO_MINECRAFT_COMMUNICATION_REASONING'),
         onUsage: usage => host.reportUsage(usage, { model: chat, label: 'Minecraft 游戏交流' }),
       });
+      draftChat = wrapMinecraftDraftChat(baseDraft, host as unknown as HostFastChatPort);
     } catch (error) {
       reportConfiguration('game chat', error);
     }
