@@ -354,6 +354,8 @@ const definition: WorldDefinition<Options> = {
         };
         const decisions = minecraftSystem1(cfg, worldHost, context.secret);
         const nearbyGreetingsOffered = new Map<string, number>();
+        const recentLessons = new Map<string, number>();
+        let offeredChallenge: string | undefined;
         let presenceTransition: { key: string | null; at: number } | undefined;
         const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 60_000, retryAfterCueMs: 120_000,
           recheckAfterRetryMs: 120_000, maxRechecks: 1 });
@@ -392,6 +394,7 @@ const definition: WorldDefinition<Options> = {
             const normalized = packHostEvent(event, serverPack);
             const transition = nativeWorldTransition(normalized);
             if (transition) {
+              recentLessons.clear();
               const at = Date.parse(event.ts);
               if (Number.isFinite(at) && (!presenceTransition || at >= presenceTransition.at)) {
                 presenceTransition = { key: transition.to, at };
@@ -411,7 +414,7 @@ const definition: WorldDefinition<Options> = {
             }
             const message = minecraftCommunicationEvent(normalized);
             if (!message) {
-              const observation = minecraftObservation(normalized);
+              const observation = minecraftObservation(normalized, recentLessons);
               if (!observation) return;
               const currentFacts = facts();
               const scope = observedScope(instanceScope, currentFacts,
@@ -534,6 +537,12 @@ const definition: WorldDefinition<Options> = {
             const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
             armScene(scope.world, ts);
             const contextLines = describeIdleWork(work);
+            const challenge = status.facts?.options?.options.find(o => o.id === 'core.revisit-challenge');
+            const key = challenge?.source.observedAt;
+            if (!boat && !block && challenge && key && offeredChallenge !== key) {
+              offeredChallenge = key;
+              contextLines.push(`可选的旧挑战（${key}）：${challenge.evidence[0]}。有兴趣时用 mc_options {intent:"explore"} 查历史位置，先想这次要验证什么。已有约定优先。`);
+            }
             if (boat) contextLines.push(`仍在船上（实体 ${boat.id}），船已停稳。按目标判断下一步，先确认能否驾驶及船的归属，不要默认离船或收船。`);
             if (block) contextLines.push(`最近未完成的原生动作 ${block.id}。现场条件没有改善时，避免原样重试。`);
             if (cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
