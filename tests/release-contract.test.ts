@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,11 +14,22 @@ describe('installable World', () => {
     const root = fileURLToPath(new URL('../', import.meta.url));
     const source = JSON.parse(readFileSync(join(root, 'vendor/core-source.json'), 'utf8'));
     const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-    expect(new URL(source.assetUrl).protocol).toBe('https:');
-    expect(manifest.dependencies['agent-mc-world']).toBe(source.assetUrl);
+    const locator = source.channel === 'local-deployment-candidate' ? `file:vendor/${source.file}` : source.assetUrl;
+    if (source.channel === 'local-deployment-candidate') {
+      expect(source.assetUrl).toBe(locator);
+      const tarball = readFileSync(join(root, 'vendor', source.file));
+      expect(createHash('sha256').update(tarball).digest('hex')).toBe(source.sha256);
+      const lockfile = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8');
+      const integrity = `sha512-${createHash('sha512').update(tarball).digest('base64')}`;
+      expect(lockfile).toContain(`tarball: ${locator}`);
+      expect(lockfile).toContain(`integrity: ${integrity}`);
+    } else {
+      expect(new URL(source.assetUrl).protocol).toBe('https:');
+    }
+    expect(manifest.dependencies['agent-mc-world']).toBe(locator);
     const override = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8').split(/\r?\n/)
       .find(line => /^  agent-mc-world:/.test(line))?.trim();
-    expect(override).toBe(`agent-mc-world: ${source.assetUrl}`);
+    expect(override).toBe(`agent-mc-world: ${locator}`);
     const require = createRequire(import.meta.url);
     expect(require('agent-mc-world/package.json').version).toBe(source.version);
   });
