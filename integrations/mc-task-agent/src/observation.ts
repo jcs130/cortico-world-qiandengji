@@ -115,7 +115,64 @@ interface Observation {
   senderKey?: string; deliver?: false; meta?: Record<string, unknown>;
 }
 
-export function minecraftObservation(event: EventEnvelope): Observation | null {
+function deathHistory(event: EventEnvelope) {
+  const d = event.meta?.death as Record<string, unknown> | undefined;
+  if (event.type !== 'minecraft.event' || event.execution?.kind !== 'observation'
+    || event.execution.evidence?.outcome !== 'death' || !d || d.id !== event.execution.id) return;
+  const p = d.position as Record<string, unknown> | null;
+  const position = p && typeof p.dimension === 'string' && /^[\w.:-]{1,96}(?:\/[\w.-]+)*$/u.test(p.dimension)
+    && [p.x,p.y,p.z].every(Number.isFinite)
+    ? { dimension: p.dimension, xyz: [p.x,p.y,p.z].map(n => Math.floor(n as number)) } : undefined;
+  const raw = (d.cause as { text?: unknown } | null)?.text;
+  const cause = typeof raw === 'string' && !authenticationCommand.test(raw) ? bound(raw, 100) : undefined;
+  return { position, cause, historical: true,
+    next: '重生后核实现状。值得再挑战时可用 mc_options explore 回看历史，决定改变什么、怎样算比上次更进一步。' };
+}
+
+function historicalLesson(event: EventEnvelope, seen?: Map<string, number>) {
+  const e = event.execution;
+  if (event.type !== 'minecraft.task' || e?.kind !== 'task' || !['blocked','partial'].includes(e.phase)) return;
+  const raw = event.meta?.recoveryLesson as Record<string, unknown> | undefined;
+  if (!raw || typeof raw.id !== 'string' || !/^[\w.:-]{1,128}$/u.test(raw.id)
+    || typeof raw.summary !== 'string' || !raw.summary.trim() || authenticationCommand.test(raw.summary)) return;
+  const summary = bound(raw.summary.replace(/\s+/gu, ' ').trim(), 180);
+  const ref = typeof raw.ref === 'string' && /^mc-memory:[a-f0-9-]{36}:[1-9]\d{0,13}$/u.test(raw.ref)
+    && raw.ref.split(':')[1] === raw.id ? raw.ref : undefined;
+  const key = JSON.stringify([event.run,raw.id,ref,summary]);
+  const now = Date.parse(event.ts);
+  if (seen && Number.isFinite(now)) {
+    if (now - (seen.get(key) ?? -Infinity) < 120_000) return;
+    seen.delete(key);
+    seen.set(key,now);
+    if (seen.size > 64) seen.delete(seen.keys().next().value!);
+  }
+  return { id: raw.id, summary, historical: true,
+    ...(ref ? { lessonRef: ref, usage: '仅当确实据此调整行动，才在 mc_do 顶层带 lessonRef。效果看新回执。' } : {}) };
+}
+
+const reviewHint = '先改变方法。需要保留反例时可用 mc_memory {"action":"experience","operation":"distill","input":{"maxLessons":1}}，核对实际归类。';
+
+// Presentation only. Different destinations can produce the same diagnosis without
+// incrementing the body's identical-target retry counter. Never write a lesson here.
+function offerRouteReview(seen: Map<string, number> | undefined, event: EventEnvelope, code: string, id: string) {
+  const now = Date.parse(event.ts);
+  if (!seen || !Number.isFinite(now) || !id) return false;
+  const prefix = 'route:' + JSON.stringify([event.run,code]) + ':';
+  const last = seen.get(prefix + 'offered');
+  if (last !== undefined && now - last < 1_800_000) return false;
+  const task = prefix + 'task:';
+  if (seen.has(task + id)) return false;
+  seen.set(task + id, now);
+  if (seen.size > 64) seen.delete(seen.keys().next().value!);
+  const hits = [...seen].filter(([key,at]) => key.startsWith(task) && at <= now && now - at <= 600_000);
+  if (hits.length < 3) return false;
+  for (const [key] of hits) seen.delete(key);
+  seen.delete(prefix + 'offered');
+  seen.set(prefix + 'offered', now);
+  return true;
+}
+
+export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<string, number>): Observation | null {
   if (event.type === 'minecraft.chat.reply' && event.text.trim()) {
     const archived = event.contextDelivery === 'archive-only';
     return { type: CHAT_REPLY, text: bound(event.text, 320), trigger: 'piggyback',
@@ -157,7 +214,7 @@ export function minecraftObservation(event: EventEnvelope): Observation | null {
           ? { reason: step.decision.reason } : {}),
         ...(typeof step.detail?.text === 'string' && !/chat|say|command|voice/u.test(step.skill)
           && !authenticationCommand.test(step.detail.text)
-          ? { detail: bound(step.detail.text, 120) } : {}),
+          ? { detail: bound(step.detail.text, step.skill === 'excavate' && /搬家需|原大箱已拆分|背包净增/u.test(step.detail.text) ? 420 : 120) } : {}),
       };
       const observedEffect = terminalEffect(step.observedEffect);
       return [{ summary, metadata: observedEffect ? { ...summary, observedEffect } : summary }];
@@ -176,8 +233,27 @@ export function minecraftObservation(event: EventEnvelope): Observation | null {
     const taskSkills = taskSpeech && Array.isArray(event.meta?.taskSkills)
       ? event.meta.taskSkills.slice(0, 16).filter((skill): skill is string => typeof skill === 'string' && /^[a-z_]{1,40}$/u.test(skill))
       : [];
-    return { type: EVIDENCE, text: JSON.stringify({ id, kind, phase, steps, ...(outcome ? { outcome } : {}) }),
-      meta: { execution: terminal,
+    const recoveryLesson = historicalLesson(event, seenLessons);
+    const challenge = deathHistory(event);
+    const failedTask = event.type === 'minecraft.task' && kind === 'task' && (phase === 'blocked' || phase === 'partial');
+    const route = event.meta?.routeObstacle as Record<string, unknown> | undefined;
+    const repeat = event.meta?.repeatFailure as Record<string, unknown> | undefined;
+    const validRoute = failedTask && route && ['noStand','noSupport','sealed'].includes(String(route.code))
+      && typeof route.reason === 'string' && !authenticationCommand.test(route.reason);
+    const reviewRoute = validRoute && !event.meta?.recoveryLesson && offerRouteReview(seenLessons,event,String(route.code),id);
+    const context = {
+      ...(recoveryLesson ? { recoveryLesson } : {}), ...(challenge ? { challenge } : {}),
+      ...(validRoute ? { routeObstacle: { code: String(route.code), reason: bound(String(route.reason), 140),
+        ...(reviewRoute ? { review: reviewHint } : {}) } } : {}),
+      ...(failedTask && repeat && typeof repeat.attempts === 'number' && Number.isSafeInteger(repeat.attempts)
+        && repeat.attempts > 1 && ['unchanged','changed','unknown','unavailable'].includes(String(repeat.observation))
+        ? { repeatFailure: { attempts: repeat.attempts, sameTarget: repeat.scope === 'target',
+          observation: String(repeat.observation),
+          ...(repeat.attempts === 3 && repeat.observation === 'unchanged' && !event.meta?.recoveryLesson && !reviewRoute
+            ? { review: reviewHint } : {}) } } : {}),
+    };
+    return { type: EVIDENCE, text: JSON.stringify({ id, kind, phase, steps, ...(outcome ? { outcome } : {}), ...context }),
+      meta: { execution: terminal, ...context,
         ...(taskSpeech ? { taskPhase: phase, taskSpeechVisibility: speechVisibility,
           ...(taskSkills.length ? { taskSkills } : {}),
           ...(event.meta?.internalActionReceipt === true ? { internalActionReceipt: true } : {}) } : {}) },
@@ -201,7 +277,10 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   const parts = facts?.parts?.filter(part => SCENE_PARTS.has(part.key) && part.text.trim()) ?? [];
   const map: Record<string, string> = {};
   for (const part of parts) {
-    const text = bound(part.text, part.key === 'travelOptions' ? 420 : 240);
+    if (part.key === 'goals' && (/^目标:0 条/u.test(part.text) || authenticationCommand.test(part.text))) continue;
+    const text = part.key === 'goals'
+      ? bound('登记意图，进度待核对，变化时用 mc_goal 订正。' + part.text, 210)
+      : bound(part.text, part.key === 'travelOptions' ? 420 : 240);
     const prior = map[part.key];
     if (prior !== text) map[part.key] = prior ? bound(prior + '\n' + text, 240) : text;
   }

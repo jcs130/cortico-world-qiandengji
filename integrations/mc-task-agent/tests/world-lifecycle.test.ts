@@ -694,8 +694,16 @@ test('opt-in parameter outlines retain native scheduling, exact mounted help and
     assert.deepEqual(find('mc_do').parameters, normal.find(t => t.name === 'mc_do')!.parameters);
     const ctx = { role: 'main', round: 2, callId: 'native-7', log: host.log };
     const help = find('mc_tool_help');
-    const detail = await help.handler({ name: scout.name, full: true }, ctx) as { text: string };
-    assert.deepEqual(JSON.parse(detail.text).schema, MINECRAFT_TOOL_DECLS.find(t => t.name === scout.name)!.parameters);
+    const exact = MINECRAFT_TOOL_DECLS.find(t => t.name === scout.name)!.parameters;
+    const detail = await help.handler({ name: scout.name, full: true }, ctx) as { text: string; data?: { schema?: unknown } };
+    assert.equal(JSON.parse(detail.text).exactSchema, 'data.schema');
+    assert.equal(JSON.parse(detail.text).schema, undefined);
+    assert.ok(detail.text.length <= 1_800);
+    assert.deepEqual(detail.data?.schema, exact);
+    const stepName = '/properties/steps/items/properties/skill';
+    const skill = await help.handler({ name: scout.name, path: stepName, full: true }, ctx) as { text: string };
+    const tree = exact as { properties: { steps: { items: { properties: { skill: unknown } } } } };
+    assert.deepEqual(JSON.parse(skill.text).schema, tree.properties.steps.items.properties.skill);
     const names = JSON.parse((await help.handler({}, ctx) as { text: string }).text).tools.map((t: { name: string }) => t.name);
     assert.deepEqual(names, tools.map(t => t.name));
     assert.equal((await help.handler({ name: 'mc_cast', full: true }, ctx) as { failed?: boolean }).failed, true);
