@@ -13,7 +13,8 @@ export const MEMORY = 'mc-task-agent.memory';
 const OBSERVATIONS = new Set([
   'minecraft.event', 'minecraft.world', 'minecraft.enter', 'minecraft.leave', 'minecraft.task', 'minecraft.method',
 ]);
-const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'explorationPulse', 'travelOptions']);
+// The scoped goal board carries current intent across handoffs without replaying tool or task history.
+const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'goals', 'explorationPulse', 'travelOptions']);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
 const playerAccount = /^[A-Za-z0-9_]{1,16}$/u;

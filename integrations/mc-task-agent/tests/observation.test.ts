@@ -237,6 +237,27 @@ test('fresh missing fields expire once and can reappear, stale samples cannot cl
   assert.equal(formatSceneUpdate('a', {}, empty.next, 360002), null);
 });
 
+test('goal intent is a bounded scene partition that only appears in changed deltas or a fresh baseline', () => {
+  const scene = (goal: string, sampledAtMs = 1_000) => currentSceneParts({ text: '', snapshotTypes: [],
+    decision: { sampledAtMs, state: {} }, parts: [
+      { key: 'goals', text: goal }, { key: 'lastTask', text: 'Old acceptance is not progress' },
+    ] }, 1_000);
+  const goal = '目标:#2 v1 找回矿道[里程碑:0/2;下一步:回到入口]';
+  const revised = '目标:#2 v2 找回矿道[里程碑:1/2;下一步:确认旧矿道是否可通行]';
+  const first = formatSceneUpdate('minecraft:world_new', scene(goal)!, undefined, 1000)!;
+  assert.equal(first.text, goal);
+  assert.equal(formatSceneUpdate('minecraft:world_new', scene(goal)!, first.next, 12000), null);
+  const delta = formatSceneUpdate('minecraft:world_new', scene(revised)!, first.next, 13000)!;
+  assert.equal(delta.header, '[当前现场·变化]');
+  assert.equal(delta.text, revised);
+  assert.equal(formatSceneUpdate('minecraft:world_new', scene(revised)!, delta.next, 14000, { forceFull: true })?.text, revised);
+  assert.equal(scene(goal, 999), null);
+  assert.equal(scene('目标:' + '长'.repeat(260))?.goals.length, 240);
+  const other = formatSceneUpdate('minecraft:overworld', scene('目标:0 条(5 格全空,用 mc_goal 挂)')!, delta.next, 15000)!;
+  assert.equal(other.header, '[当前现场]');
+  assert.doesNotMatch(other.text, /找回矿道|里程碑/u);
+});
+
 test('travel options expire when the boat leaves scope, including on a forced baseline', () => {
   const scene = (boat?: string) => currentSceneParts({ text: '', snapshotTypes: [], decision: { sampledAtMs: 1000, state: {} },
     parts: [{ key: 'place', text: 'shore' }, ...(boat ? [{ key: 'travelOptions', text: boat }] : [])] }, 1000)!;
