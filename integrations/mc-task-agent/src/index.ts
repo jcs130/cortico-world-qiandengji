@@ -246,7 +246,12 @@ const definition = {
             }
             const generation = body.executionState();
             const call = packCall(tool.name, args, mountedPack);
-            const reply = await body.call(call.name, call.args, { requestId: ctx.callId, signal: ctx.signal, turnId });
+            const reply = await body.call(call.name, call.args, {
+              requestId: ctx.callId,
+              signal: ctx.signal,
+              turnId,
+              ...(ctx.role === 'dream' ? { callerRole: ctx.role } : {}),
+            });
             if (instance !== active || !sameGeneration(generation, body.executionState())) {
               return { text: 'Minecraft connection changed. Recheck the current scene before acting again.', failed: true };
             }
