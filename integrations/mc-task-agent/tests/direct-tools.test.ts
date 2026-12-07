@@ -19,6 +19,10 @@ test('the World declares the union of direct gameplay and explicit Qiandengji pa
   }
   assert.ok(names.every(name => name.startsWith('mc_')));
   assert.equal(exposed[0]?.name, 'mc_do');
+  const action = exposed.find(tool => tool.name === 'mc_do')!.parameters as {properties?:Record<string,unknown>};
+  const source = MINECRAFT_TOOL_DECLS.find(tool => tool.name === 'mc_do')!.parameters as {properties?:Record<string,unknown>};
+  assert.equal(Boolean(action.properties?.lessonRef), Boolean(source.properties?.lessonRef),
+    'preserve explicit lesson attribution when supported by the installed SDK');
   assert.equal(new Set(exposed.map(tool => tool.name)).size, exposed.length);
 });
 
@@ -81,7 +85,7 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   assert.match(description('mc_goal'), /directly establish its milestone result/);
   assert.match(description('mc_voice'), /Not audience commentary, private chat or shout/);
   assert.match(description('mc_svc'), /No body lease/);
-  assert.match(description('mc_tool_help'), /full:true returns that exact original schema node/);
+  assert.match(description('mc_tool_help'), /full:true returns the exact selected node in structured data/);
   assert.match(description('mc_blueprint_submit'), /mc_tool_help/);
 });
 
@@ -118,7 +122,7 @@ test('the compact construction catalog exposes both blueprint inputs and the exa
   const submitTool = exposed.find(tool => tool.name === 'mc_blueprint_submit')!;
   const viewTool = exposed.find(tool => tool.name === 'mc_review_view')!;
   assert.ok(JSON.stringify(submitTool.parameters).length < 2700);
-  assert.ok(JSON.stringify(viewTool.parameters).length < 275);
+  assert.ok(JSON.stringify(viewTool.parameters).length < 300);
   assert.match(viewTool.description, /overview for seen terrain/i);
   const submit = properties('mc_blueprint_submit');
   assert.equal(submit.ops.type, 'array');
@@ -128,7 +132,7 @@ test('the compact construction catalog exposes both blueprint inputs and the exa
   assert.deepEqual(submit.fill_default.enum, ['air', 'structure_void']);
   const camera = properties('mc_review_view');
   assert.deepEqual(camera.mode.enum, ['first', 'third', 'overview', 'submap']);
-  assert.deepEqual(camera.purpose.enum, ['general', 'build_critique']);
+  assert.deepEqual(camera.purpose.enum, ['general', 'build_critique', 'structure_survey']);
   assert.equal(camera.focus.maxLength, 200);
   assert.equal(camera.force_image.type, 'boolean');
 });
