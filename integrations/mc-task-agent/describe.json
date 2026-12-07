@@ -815,6 +815,9 @@
                     "right"
                   ]
                 },
+                "sellOneQuote": {
+                  "type": "string"
+                },
                 "needs": {
                   "type": "array",
                   "items": {
@@ -836,6 +839,9 @@
               "now",
               "afterCheckpoint"
             ]
+          },
+          "lessonRef": {
+            "type": "string"
           }
         },
         "required": [
@@ -1557,7 +1563,7 @@
     },
     {
       "name": "mc_goal",
-      "description": "Optionally track projects in this world in five slots (#1..#5). Actions can run without a slot. Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, redstone work, survival time, or any other project. A verify condition must directly establish its milestone result. The evaluator only tests the supplied predicate; it does not check its semantic relevance. Use judgment with actual evidence for understood information, conversation and server command results. For observable position, inventory or entity conditions, use verify probes.…（完整说明与参数：mc_tool_help {\"name\":\"mc_goal\"}）",
+      "description": "Optionally track projects in this world in five slots (#1..#5). Operations (one per call): {} lists slots; add:{text,plan:[{do,verify|judgment}],kind?,target?}; revise:{slot,expectedRevision,text,plan,reason}; milestone:{slot,step,judgment,evidenceId?}; reopen:{slot,step,reason}; done:slot; drop:slot. Actions can run without a slot. Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, redstone work, survival time, or any other project. A verify condition must directly establish its milestone result.…（完整说明与参数：mc_tool_help {\"name\":\"mc_goal\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2934,6 +2940,7 @@
             "type": "string",
             "enum": [
               "guide",
+              "activity",
               "food",
               "item",
               "block",
@@ -3727,7 +3734,7 @@
     },
     {
       "name": "mc_tool_help",
-      "description": "Read the actual Minecraft tool catalogue, search by intent query, or inspect one tool description/schema. Omit name/query for a short index. name returns the root constraints and child JSON pointers; path expands a documented subtree. full:true returns that exact original schema node. No tool is executed and no model is called. For supported bot.* or mineflayer_* calls, name returns native argument order and the canonical tool. mc_help reads action/skill manuals; this tool reads tool parameter contracts.",
+      "description": "Read the Minecraft tool catalogue or a parameter schema by JSON pointer. full:true returns the exact selected node in structured data if it is too large to show inline. For one Minecraft action, prefer mc_help with its skill name. For bot.* or mineflayer_* calls, name describes the native arguments and canonical tool. Read-only.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3742,7 +3749,7 @@
           },
           "full": {
             "type": "boolean",
-            "description": "Return the complete selected schema node instead of its progressive summary."
+            "description": "Include the exact node in structured data when too large for text. Expand a smaller child path for inline details."
           },
           "query": {
             "type": "string",
@@ -3764,7 +3771,7 @@
     },
     {
       "name": "mc_review_view",
-      "description": "Review scene visuals. Prefer mode:\"submap\" for static local BEV+6-view (N/E/S/W/Up/Down) orientation (auto-reused until moved >=24m, 0 image when valid); first/third for live view, overview for seen terrain, purpose:build_critique for build…（完整说明与参数：mc_tool_help {\"name\":\"mc_review_view\"}）",
+      "description": "Review scene visuals. Prefer mode:\"submap\" for static local BEV+6-view (N/E/S/W/Up/Down) orientation (auto-reused until moved >=24m, 0 image when valid); first/third for live view, overview for seen terrain.…（完整说明与参数：mc_tool_help {\"name\":\"mc_review_view\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3789,7 +3796,8 @@
             "type": "string",
             "enum": [
               "general",
-              "build_critique"
+              "build_critique",
+              "structure_survey"
             ]
           }
         }
@@ -3847,7 +3855,8 @@
             "type": "string",
             "enum": [
               "general",
-              "build_critique"
+              "build_critique",
+              "structure_survey"
             ]
           },
           "job_id": {
