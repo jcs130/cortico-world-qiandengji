@@ -31,7 +31,7 @@ const discoveryDescriptions: Record<string, string> = {
   mc_map: 'List or mark up to 24 landmarks (set:[{name,pos,kind,note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list with bearing/distance.',
   mc_options: 'Read current options without acting. intent:explore finds frontiers. travel shows vertical access.',
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
-  mc_policy: 'Read policy with {}. Set combat, movement or survival rules immediately without queuing. See mc_tool_help for per-setting defaults and behavior.',
+  mc_policy: 'Read policy with {}. Set posture (auto/walk/sneak/sprint), avoidBlocks, avoidMobs, avoidMobRadius, noFight ([] unlocks warden/boss), fleeHealth, onHurt immediately without queuing.',
 };
 
 const denseCompactNames = new Set([
