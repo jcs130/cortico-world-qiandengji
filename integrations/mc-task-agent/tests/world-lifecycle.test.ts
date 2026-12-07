@@ -30,6 +30,34 @@ function fixture(t: TestContext, presentationActivity = false, settings: Partial
   return { world, host };
 }
 
+test('projects the active SDK scene hint without scanning facts or retaining it on stop', async t => {
+  const { world, host } = fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const prototype = MinecraftAgentClient.prototype;
+  const key = 'disclosureSceneHint';
+  const original = Object.getOwnPropertyDescriptor(prototype, key);
+  t.after(() => {
+    if (original) Object.defineProperty(prototype, key, original);
+    else Reflect.deleteProperty(prototype, key);
+  });
+  Reflect.deleteProperty(prototype, key);
+  assert.equal(world.disclosureSceneHint(), null);
+  await world.start(host);
+  try {
+    assert.equal(world.disclosureSceneHint(), null, 'older SDKs need no adapter shim');
+    let hint: 'mc-building' | null = 'mc-building';
+    Object.defineProperty(prototype, key, { configurable: true, value: () => hint });
+    assert.equal(world.disclosureSceneHint(), 'mc-building');
+    hint = null;
+    assert.equal(world.disclosureSceneHint(), null);
+    hint = 'mc-building';
+  } finally {
+    await world.stop();
+  }
+  assert.equal(world.disclosureSceneHint(), null);
+});
+
 test('the adapter uses one SDK body and speech bypasses a pending main tool', async t => {
   const { world, host } = fixture(t);
   const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});

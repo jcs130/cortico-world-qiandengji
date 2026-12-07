@@ -24,6 +24,8 @@ interface Options extends SetupOptions {
   presentationActivity: boolean;
 }
 type World = ReturnType<WorldDefinition<Options>['create']>;
+type SceneHint = 'mc-building' | null;
+type SceneHintSource = { disclosureSceneHint?(): SceneHint };
 
 const GAME_CHAT = 'mc-task-agent.chat';
 const GAME_COMMUNICATION = 'mc-task-agent.communication';
@@ -89,7 +91,7 @@ function toWorldOutcome(reply: GameReply, body: MinecraftAgentClient, scope?: Mi
   };
 }
 
-const definition: WorldDefinition<Options> = {
+const definition = {
   id: 'mc-task-agent',
   label: '联机版我的世界',
   defaults: () => ({
@@ -125,7 +127,7 @@ const definition: WorldDefinition<Options> = {
       { type: EVIDENCE, description: { zh: '带服务器范围和动作编号的原生终态。', en: 'Scoped native action terminal with the original execution ID.' } },
     ],
   },
-  create(context): World {
+  create(context): World & { disclosureSceneHint(): SceneHint } {
     const { cfg } = context;
     interface ActiveBody {
       reanchorScene(): void;
@@ -157,6 +159,10 @@ const definition: WorldDefinition<Options> = {
     }
     return {
       id: context.id,
+      disclosureSceneHint: () => {
+        const body: (MinecraftAgentClient & SceneHintSource) | undefined = active?.body;
+        return body?.disclosureSceneHint?.() ?? null;
+      },
       envPromptVars: () => ({ scopeLabel: active?.scope.scopeLabel || cfg.scopeLabel || 'Minecraft',
         scope: active?.scope.scope ?? 'not connected', desktopGuide: desktopEnabled() ? desktopGuide : '',
         serverGuide: active?.serverPack === 'qiandengji'
@@ -574,6 +580,6 @@ const definition: WorldDefinition<Options> = {
       },
     };
   },
-};
+} satisfies WorldDefinition<Options>;
 
 export default definition;
