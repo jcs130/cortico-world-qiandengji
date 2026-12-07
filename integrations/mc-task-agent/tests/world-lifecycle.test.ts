@@ -280,12 +280,12 @@ test('a native transition delivers the destination key and retries its fresh sce
   const from = 'minecraft:overworld';
   const to = 'minecraft:world_new';
   const scene = `世界 ${to}（主世界类型，与 minecraft:overworld 坐标不通用）`;
-  const facts = (key: string, text: string, sampledAtMs = Date.now()): WorldRequestFacts => ({
+  const facts = (key: string, text: string, sampledAtMs = Date.now(), goal = '目标:#2 v1 登高[里程碑:0/2]'): WorldRequestFacts => ({
     world: { schema: 'agent-mc-world-identity/v1', key, uuid: null, instanceId: null, dimensionType: 'overworld',
       source: 'vanilla-respawn', revision: 1, observedAt: null },
-    decision: { sampledAtMs, state: {} }, text, snapshotTypes: [], parts: [{ key: 'place', text }],
+    decision: { sampledAtMs, state: {} }, text, snapshotTypes: [], parts: [{ key: 'place', text }, { key: 'goals', text: goal }],
   });
-  let latest = facts(from, 'old world coordinates');
+  let latest = facts(from, 'old world coordinates', Date.now(), '目标:#1 v1 旧世界任务[里程碑:0/1]');
   t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready: true }, facts: latest }));
   const push = t.mock.method(host, 'pushEvent');
   const deferred = t.mock.method(host, 'pushDeferred');
@@ -313,11 +313,19 @@ test('a native transition delivers the destination key and retries its fresh sce
 
     latest = facts(to, scene);
     observe(fresh, () => latest);
-    assert.match(await deferred.mock.calls.at(-1)!.arguments[0].render() as string, /坐标不通用/u);
+    const arrival = await deferred.mock.calls.at(-1)!.arguments[0].render() as string;
+    assert.match(arrival, /坐标不通用/u);
+    assert.match(arrival, /目标:#2 v1 登高\[里程碑:0\/2\]/u);
+    assert.doesNotMatch(arrival, /旧世界任务|old world coordinates/u);
     world.onRunPhase!({ state: 'handoff', running: [], enteredAt: new Date().toISOString() });
-    latest = facts(to, scene);
-    assert.match(await deferred.mock.calls.at(-1)!.arguments[0].render() as string, /\[当前现场\]\n世界 minecraft:world_new/u,
+    const [baseline, scheduling] = deferred.mock.calls.at(-1)!.arguments;
+    assert.equal(scheduling?.trigger, 'piggyback');
+    latest = facts(to, scene, Date.now(), '目标:#2 v2 登高[里程碑:1/2]');
+    const recovered = await baseline.render() as string;
+    assert.match(recovered, /\[当前现场\]\n世界 minecraft:world_new/u,
       'handoff needs a fresh complete baseline even inside the normal debounce interval');
+    assert.match(recovered, /目标:#2 v2 登高\[里程碑:1\/2\]/u);
+    assert.doesNotMatch(recovered, /旧世界任务|旧世界坐标|里程碑:0\/2/u);
     const count = deferred.mock.callCount();
     observe({ ...fresh, cursor: 44 }, () => latest);
     assert.equal(deferred.mock.callCount(), count);
