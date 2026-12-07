@@ -28,6 +28,7 @@ const detailedToolNames = new Set([
 const discoveryDescriptions: Record<string, string> = {
   mc_knowledge: 'Search skills, guides, memories and saved methods. source:all searches every source. Read details by ID.',
   mc_memory: 'Search or edit scoped notes and read experience receipts. Verify past observations in game.',
+  mc_map: 'List or mark up to 24 landmarks (set:[{name,pos,kind,note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list with bearing/distance.',
   mc_options: 'Read current options without acting. intent:explore finds frontiers. travel shows vertical access.',
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
   mc_policy: 'Read policy with {}. Set combat, movement or survival rules immediately without queuing. See mc_tool_help for per-setting defaults and behavior.',
