@@ -839,3 +839,32 @@ test('exposes resolved public join address via viewerServerAddress in envPromptV
     await world.stop();
   }
 });
+
+test('onHandoffEnded re-arms a forced full scene baseline when facts already arrived', async t => {
+  const { world, host } = fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
+    connection: { ready: true },
+    facts: {
+      world: { key: 'minecraft:overworld', source: 'vanilla-login' },
+      decision: { sampledAtMs: Date.now(), state: {} },
+      parts: [{ key: 'place', text: 'pos=(1,64,2) overworld' }],
+    },
+  }));
+  const deferred: Array<{ render: () => unknown }> = [];
+  host.pushDeferred = (entry: { render: () => unknown }) => { deferred.push(entry); };
+  await world.start(host);
+  try {
+    // Drain initial armScene snapshot so the next diff would normally be delta/null
+    const first = deferred.at(-1)?.render();
+    assert.ok(typeof first === 'string' && first.includes('[当前现场]'));
+    deferred.length = 0;
+    world.onHandoffEnded?.();
+    assert.equal(deferred.length, 1);
+    const reanchored = deferred[0]!.render();
+    assert.ok(typeof reanchored === 'string' && reanchored.includes('[当前现场]'));
+  } finally {
+    await world.stop();
+  }
+});

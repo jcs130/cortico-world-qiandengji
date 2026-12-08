@@ -6,7 +6,7 @@ import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
-export const independentNames = new Set([...communicationNames, 'mc_memory', 'mc_options', 'mc_policy', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
+export const independentNames = new Set([...communicationNames, 'mc_memory', 'mc_options', 'mc_policy', 'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
 export const worldChoice = MINECRAFT_CHOICE_DECL;
 
 // Preserve the direct game's names and SDK schemas. The remaining SDK tools
@@ -14,7 +14,7 @@ export const worldChoice = MINECRAFT_CHOICE_DECL;
 const directNames = [
   'mc_do', 'mc_scout', 'mc_policy', 'mc_goal', 'mc_map', 'mc_blueprint', 'mc_check',
   'mc_view_map', 'mc_bag', 'mc_queue', 'mc_blocked', 'mc_stop', 'mc_escape',
-  'mc_svc', 'mc_voice', 'mc_chat', 'mc_knowledge', 'mc_memory', 'mc_options', 'mc_command', 'mc_observe',
+  'mc_svc', 'mc_voice', 'mc_chat', 'mc_knowledge', 'mc_memory', 'mc_social', 'mc_options', 'mc_command', 'mc_observe',
   'mc_script', 'mc_help', 'mc_tool_help', 'mc_review_view', 'mc_analyze', 'mc_blueprint_submit',
 ] as const;
 
@@ -28,6 +28,7 @@ const detailedToolNames = new Set([
 const discoveryDescriptions: Record<string, string> = {
   mc_knowledge: 'Search skills, guides, memories and saved methods. source:all searches every source. Read details by ID.',
   mc_memory: 'Search or edit scoped notes and read experience receipts. Verify past observations in game.',
+  mc_social: 'Query or update known server player roster, aliases, and social notes.',
   mc_map: 'List or mark up to 24 landmarks (set:[{name,pos,kind,note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list with bearing/distance.',
   mc_options: 'Read current options without acting. intent:explore finds frontiers. travel shows vertical access.',
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
@@ -68,7 +69,7 @@ export const worldTools = [
   // keeping required fields, enums, array shapes, and key safety hints inline.
   const limits = detailedToolNames.has(name)
     ? {
-        descriptionChars: 600,
+        descriptionChars: name === 'mc_goal' ? 780 : 600,
         parameterChars: denseCompactNames.has(name) ? 0 : 240,
         ...(['mc_do', 'mc_scout'].includes(name) ? { signatureChars: 800 } : {}),
       }

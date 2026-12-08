@@ -280,10 +280,10 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   for (const part of parts) {
     if (part.key === 'goals' && (/^目标:0 条/u.test(part.text) || authenticationCommand.test(part.text))) continue;
     const text = part.key === 'goals'
-      ? bound('登记意图，进度待核对，变化时用 mc_goal 订正。' + part.text, 210)
+      ? bound('登记意图，进度待核对，变化时用 mc_goal 订正。' + part.text, 520)
       : bound(part.text, part.key === 'travelOptions' ? 420 : 240);
     const prior = map[part.key];
-    if (prior !== text) map[part.key] = prior ? bound(prior + '\n' + text, 240) : text;
+    if (prior !== text) map[part.key] = prior ? bound(prior + '\n' + text, part.key === 'goals' ? 520 : 240) : text;
   }
   return map;
 }

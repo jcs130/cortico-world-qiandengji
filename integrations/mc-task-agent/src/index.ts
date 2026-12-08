@@ -315,6 +315,9 @@ const definition = {
       onTurnEnded() {
         if (active) void closeDecisionTurn(active);
       },
+      onHandoffEnded() {
+        active?.reanchorScene();
+      },
       onRunPhase(phase) {
         if (phase.state === 'handoff') active?.reanchorScene();
         const body = active?.body;
@@ -486,9 +489,13 @@ const definition = {
           reanchorScene() {
             // Cortico keeps only the last snapshot of a type in the handoff note.
             // Let the next delivery carry a fresh baseline without waking the model.
-            const key = lastScene?.key;
+            const key = lastScene?.key ?? observedScope(instanceScope, body.status().facts).world;
             lastScene = undefined;
-            if (!pendingScene && !transitionResample) armScene(key);
+            if (pendingScene) {
+              pendingScene.transition = true;
+            } else if (key && !transitionResample) {
+              armScene(key, undefined, true, true);
+            }
           },
           ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
         active = instance;

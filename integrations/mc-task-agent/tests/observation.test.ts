@@ -225,7 +225,7 @@ test('registered goals survive handoff as bounded intentions, clear on removal a
     parts:[{key:'place',text:'camp'},{key:'goals',text}] },1000)!;
   const parts = read('目标:#1 v4 ' + 'explore '.repeat(100));
   assert.match(parts.goals,/登记意图.*#1 v4/u);
-  assert.ok(parts.goals.length <= 210);
+  assert.ok(parts.goals.length <= 520);
   const first = formatSceneUpdate('a',parts,undefined,1000)!;
   assert.equal(formatSceneUpdate('a',parts,first.next,2000),null);
   assert.match(formatSceneUpdate('a',read('目标:0 条'),first.next,3000)!.text,/失效.*goals/u);
@@ -264,7 +264,7 @@ test('goal intent is a bounded scene partition that only appears in changed delt
   assert.equal(delta.text, '登记意图，进度待核对，变化时用 mc_goal 订正。' + revised);
   assert.equal(formatSceneUpdate('minecraft:world_new', scene(revised)!, delta.next, 14000, { forceFull: true })?.text, delta.text);
   assert.equal(scene(goal, 999), null);
-  assert.equal(scene('目标:' + '长'.repeat(260))?.goals.length, 210);
+  assert.equal(scene('目标:' + '长'.repeat(600))?.goals.length, 520);
   const other = formatSceneUpdate('minecraft:overworld', { place: '主世界', ...scene('目标:0 条(5 格全空,用 mc_goal 挂)') }, delta.next, 15000)!;
   assert.equal(other.header, '[当前现场]');
   assert.doesNotMatch(other.text, /找回矿道|里程碑/u);

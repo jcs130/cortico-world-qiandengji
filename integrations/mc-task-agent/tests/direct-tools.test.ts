@@ -7,7 +7,7 @@ import definition from '../src/index.ts';
 const baseRequired = [
   'mc_analyze', 'mc_bag', 'mc_blocked', 'mc_blueprint', 'mc_blueprint_submit', 'mc_chat', 'mc_check', 'mc_command', 'mc_desktop_result', 'mc_do', 'mc_escape',
   'mc_goal', 'mc_help', 'mc_knowledge', 'mc_life', 'mc_map', 'mc_memory', 'mc_observe', 'mc_options', 'mc_policy', 'mc_queue',
-  'mc_review_view', 'mc_scout', 'mc_script', 'mc_stop', 'mc_svc', 'mc_tool_help', 'mc_view_map', 'mc_voice',
+  'mc_review_view', 'mc_scout', 'mc_script', 'mc_social', 'mc_stop', 'mc_svc', 'mc_tool_help', 'mc_view_map', 'mc_voice',
 ];
 
 test('the World declares the union of direct gameplay and explicit Qiandengji pack tools', () => {
