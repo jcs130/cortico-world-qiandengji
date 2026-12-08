@@ -245,7 +245,8 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
       ...(recoveryLesson ? { recoveryLesson } : {}), ...(challenge ? { challenge } : {}),
       ...(validRoute ? { routeObstacle: { code: String(route.code), reason: bound(String(route.reason), 140),
         ...(reviewRoute ? { review: reviewHint } : {}) } } : {}),
-      ...(failedTask && repeat && typeof repeat.attempts === 'number' && Number.isSafeInteger(repeat.attempts)
+      ...((failedTask || (repeat?.observation === 'unchanged' && repeat?.scope === 'target'))
+        && repeat && typeof repeat.attempts === 'number' && Number.isSafeInteger(repeat.attempts)
         && repeat.attempts > 1 && ['unchanged','changed','unknown','unavailable'].includes(String(repeat.observation))
         ? { repeatFailure: { attempts: repeat.attempts, sameTarget: repeat.scope === 'target',
           observation: String(repeat.observation),

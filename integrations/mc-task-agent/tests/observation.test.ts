@@ -306,6 +306,15 @@ test('bounded historical lessons reach the decision exactly once per short windo
   assert.doesNotMatch(retry.text,/secret/u);
   const third = minecraftObservation({...sample,meta:{repeatFailure:{attempts:3,scope:'target',observation:'unchanged'}}})!;
   assert.match(JSON.parse(third.text).repeatFailure.review,/distill/u);
+  const completedLoop = minecraftObservation({...sample,execution:{...sample.execution!,phase:'completed'},
+    meta:{repeatFailure:{attempts:3,scope:'target',observation:'unchanged'}}})!;
+  assert.match(JSON.parse(completedLoop.text).repeatFailure.review,/distill/u);
+  const completedChanged = minecraftObservation({...sample,execution:{...sample.execution!,phase:'completed'},
+    meta:{repeatFailure:{attempts:3,scope:'target',observation:'changed'}}})!;
+  assert.equal(JSON.parse(completedChanged.text).repeatFailure,undefined);
+  const completedShape = minecraftObservation({...sample,execution:{...sample.execution!,phase:'completed'},
+    meta:{repeatFailure:{attempts:3,scope:'shape',observation:'unchanged'}}})!;
+  assert.equal(JSON.parse(completedShape.text).repeatFailure,undefined);
   const id='12345678-1234-4123-8123-123456789abc';
   const ref='mc-memory:'+id+':2';
   const cited=minecraftObservation({...sample,meta:{recoveryLesson:{id,ref,summary:'试另一条路'}}},seen)!;
