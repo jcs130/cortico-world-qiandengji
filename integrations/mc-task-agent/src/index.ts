@@ -6,7 +6,7 @@ import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
 import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
-  type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
+  resolvedPublicServerAddress, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
@@ -55,7 +55,12 @@ function configured(cfg: Options): boolean {
 function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
   if (cfg.clientConfig.trim()) {
     const options = loadConnectionFile(resolve(botDir, cfg.clientConfig));
-    return { options, scope: minecraftScope(options.cfg, cfg.scopeLabel), serverPack: options.serverPack };
+    return {
+      options,
+      scope: minecraftScope(options.cfg, cfg.scopeLabel),
+      serverPack: options.serverPack,
+      publicServerAddress: resolvedPublicServerAddress(options.cfg).address,
+    };
   }
   const selected = resolvePublicConnection({
     ...cfg,
@@ -65,7 +70,12 @@ function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
   const scope = minecraftScope(selected.cfg, cfg.scopeLabel.trim() || selected.scopeLabel);
   // Keep every account/server combination in its own SDK state and journal directory.
   const options = { cfg: selected.cfg, dataDir: join(dataDir, 'connections', scope.scope.slice(3)) };
-  return { options, scope, serverPack: selected.preset === 'qiandengji' ? 'qiandengji' as const : 'none' as const };
+  return {
+    options,
+    scope,
+    serverPack: selected.preset === 'qiandengji' ? 'qiandengji' as const : 'none' as const,
+    publicServerAddress: resolvedPublicServerAddress(selected.cfg).address,
+  };
 }
 
 function settingsKey(cfg: Options): string {
@@ -134,6 +144,7 @@ const definition = {
       lease: symbol;
       body: MinecraftAgentClient;
       scope: MinecraftScope;
+      publicServerAddress: string | null;
       log: Logger;
       settings: string;
       serverPack: ServerPack;
@@ -163,11 +174,22 @@ const definition = {
         const body: (MinecraftAgentClient & SceneHintSource) | undefined = active?.body;
         return body?.disclosureSceneHint?.() ?? null;
       },
-      envPromptVars: () => ({ scopeLabel: active?.scope.scopeLabel || cfg.scopeLabel || 'Minecraft',
-        scope: active?.scope.scope ?? 'not connected', desktopGuide: desktopEnabled() ? desktopGuide : '',
-        serverGuide: active?.serverPack === 'qiandengji'
-          ? 'Qiandengji RPG: open mc_guide for a topic, mc_query for current server facts, mc_skills for observed skills, and mc_window for native menus. Use each native receipt for its actual result.'
-          : '' }),
+      envPromptVars: () => {
+        const serverAddressLine = !active
+          ? ''
+          : active.publicServerAddress
+            ? ` Public join address: ${active.publicServerAddress}.`
+            : ' Public join address: not public / hidden (do not guess or invent an IP).';
+        return {
+          scopeLabel: active?.scope.scopeLabel || cfg.scopeLabel || 'Minecraft',
+          scope: active?.scope.scope ?? 'not connected',
+          serverAddressLine,
+          desktopGuide: desktopEnabled() ? desktopGuide : '',
+          serverGuide: active?.serverPack === 'qiandengji'
+            ? 'Qiandengji RPG: open mc_guide for a topic, mc_query for current server facts, mc_skills for observed skills, and mc_window for native menus. Use each native receipt for its actual result.'
+            : '',
+        };
+      },
       webUi(language) {
         const status = active?.body.status();
         const preset = !cfg.clientConfig && PUBLIC_SERVER_PRESETS.find(item => item.id === cfg.serverPreset);
@@ -305,7 +327,7 @@ const definition = {
       },
       async start(worldHost) {
         if (active) return;
-        const { options, scope: instanceScope, serverPack } = selectedConnection(context);
+        const { options, scope: instanceScope, serverPack, publicServerAddress } = selectedConnection(context);
         const log = worldHost.log;
         const lease = Symbol(context.id);
         const current = () => active?.lease === lease;
@@ -459,7 +481,7 @@ const definition = {
           }],
         }, serverPack);
         const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
-        const instance: ActiveBody = { lease, body, scope: instanceScope, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
+        const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
           combatDriver, noteBodyActivity, holdIdleWake,
           reanchorScene() {
             // Cortico keeps only the last snapshot of a type in the handoff note.

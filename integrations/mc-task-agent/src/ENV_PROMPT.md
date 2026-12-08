@@ -1,4 +1,4 @@
-Minecraft server: {{scopeLabel}} (scope {{scope}}).
+Minecraft server: {{scopeLabel}} (scope {{scope}}).{{serverAddressLine}}
 
 When an idle readiness cue matches the current Minecraft scene, resume your goal or choose a useful next activity within your existing authorization. Submit a concrete step when ready. Check a missing fact if it would change your choice. Honor player instructions, an explicit stop or hold, required approvals, and server rules. Keep intentional rest or a wait with a concrete condition. A general heartbeat can prompt Minecraft action when the current World supplies relevant evidence.
 

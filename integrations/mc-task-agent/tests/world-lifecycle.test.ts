@@ -800,3 +800,42 @@ test('a stable parked boat can wake the planner without changing performance, dr
     assert.equal(cues().length, 2);
   } finally { await world.stop(); }
 });
+
+test('exposes resolved public join address via viewerServerAddress in envPromptVars', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mc-task-addr-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'client.json'), JSON.stringify({
+    dataDir: './body',
+    world: {
+      host: 'play.simpfun.cn',
+      port: 42539,
+      viewerServerAddress: '9666.uno:42539',
+      username: 'TestPlayer',
+      version: '1.21.11',
+    },
+  }));
+  const cfg = { ...definition.defaults(), enabled: true, clientConfig: 'client.json', scopeLabel: 'TIG' };
+  const context: WorldContext<typeof cfg> = {
+    cfg, id: definition.id, botName: 'Test Persona', timezone: 'UTC', botDir: dataDir,
+    dataDir, packageDir: dataDir, repoRoot: dataDir, secret: () => '', storeSecret() {}, persist() {}, restart: async () => {},
+  };
+  const world = definition.create(context);
+  const host: Parameters<World['start']>[0] = {
+    log: nullLogger(),
+    async pushEvent({ blobs: _blobs, ...event }) { return { ...event, cursor: 1, origin: event.origin ?? 'external' }; },
+    pushDeferred() {}, drainPendingEvents: async () => [], reportUsage() {}, blob: () => null,
+    store: { get: () => undefined, latestCursor: () => 0, range: () => [], around: () => [], grep: () => [] },
+    modelFacts: { model: () => 'fixture', accepts: () => false, contextWindow: () => undefined },
+  };
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+
+  assert.equal((await world.envPromptVars?.() as Record<string, string> | null)?.serverAddressLine, '');
+  await world.start(host);
+  try {
+    const vars = (await world.envPromptVars?.()) as Record<string, string>;
+    assert.equal(vars.serverAddressLine, ' Public join address: 9666.uno:42539.');
+  } finally {
+    await world.stop();
+  }
+});
