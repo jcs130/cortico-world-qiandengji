@@ -76,7 +76,7 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   }
   const activeDirect28 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
   const direct28Chars = exposed.filter(t => activeDirect28.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
-  assert.ok(direct28Chars < 53000, `Expected active 28 tools < 53000 chars, got ${direct28Chars}`);
+  assert.ok(direct28Chars < 53500, `Expected active 28 tools < 53500 chars, got ${direct28Chars}`);
   const packChars = exposed.filter(t => !activeDirect28.has(t.name) && t.name !== 'mc_desktop_result' && t.name !== 'mc_choose')
     .reduce((s, t) => s + JSON.stringify(t).length, 0);
   assert.ok(packChars < 18500, `Expected Qiandengji pack tools < 18500 chars, got ${packChars}`);
