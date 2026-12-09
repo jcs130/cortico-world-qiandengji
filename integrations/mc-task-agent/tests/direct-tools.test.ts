@@ -76,7 +76,7 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   }
   const activeDirect28 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
   const direct28Chars = exposed.filter(t => activeDirect28.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
-  assert.ok(direct28Chars < 52500, `Expected active 28 tools < 52500 chars, got ${direct28Chars}`);
+  assert.ok(direct28Chars < 53000, `Expected active 28 tools < 53000 chars, got ${direct28Chars}`);
   const packChars = exposed.filter(t => !activeDirect28.has(t.name) && t.name !== 'mc_desktop_result' && t.name !== 'mc_choose')
     .reduce((s, t) => s + JSON.stringify(t).length, 0);
   assert.ok(packChars < 18500, `Expected Qiandengji pack tools < 18500 chars, got ${packChars}`);
@@ -122,7 +122,7 @@ test('the compact construction catalog exposes both blueprint inputs and the exa
   const submitTool = exposed.find(tool => tool.name === 'mc_blueprint_submit')!;
   const viewTool = exposed.find(tool => tool.name === 'mc_review_view')!;
   assert.ok(JSON.stringify(submitTool.parameters).length < 2700);
-  assert.ok(JSON.stringify(viewTool.parameters).length < 300);
+  assert.ok(JSON.stringify(viewTool.parameters).length < 350);
   assert.match(viewTool.description, /overview for seen terrain/i);
   const submit = properties('mc_blueprint_submit');
   assert.equal(submit.ops.type, 'array');
@@ -131,8 +131,9 @@ test('the compact construction catalog exposes both blueprint inputs and the exa
   assert.equal(submit.layers.type, 'array');
   assert.deepEqual(submit.fill_default.enum, ['air', 'structure_void']);
   const camera = properties('mc_review_view');
-  assert.deepEqual(camera.mode.enum, ['first', 'third', 'overview', 'submap']);
+  assert.deepEqual(camera.mode.enum, ['first', 'third', 'godview', 'overview', 'submap']);
   assert.deepEqual(camera.purpose.enum, ['general', 'build_critique', 'structure_survey']);
   assert.equal(camera.focus.maxLength, 200);
   assert.equal(camera.force_image.type, 'boolean');
+  assert.equal(camera.godview.type, 'object');
 });

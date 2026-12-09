@@ -1,5 +1,5 @@
 import type { WorldDefinition } from 'cortico/world.ts';
-import { createMinecraftChatModel, createMinecraftSceneModel, type Logger, type MinecraftAgentClient, type MinecraftClientOptions } from 'agent-mc-world/client';
+import { createMinecraftChatModel, createMinecraftSceneModel, createResponsesTaskDecider, type Logger, type MinecraftAgentClient, type MinecraftClientOptions, type MinecraftTaskOptions } from 'agent-mc-world/client';
 import { createDecisionPort, HostCombatDriver, type CombatDecisionConfig, type UnifiedDecisionSettings } from 'agent-mc-world/decisions';
 import type { SetupOptions } from './setup-panel.ts';
 
@@ -21,7 +21,7 @@ export function system1Settings(cfg: SetupOptions): UnifiedDecisionSettings | un
   const apiKeyEnv = cfg.system1ApiKeyEnv.trim();
   if (apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(apiKeyEnv)) throw new Error('Invalid System 1 credential reference.');
   const timeoutMs = cfg.system1TimeoutMs;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 2000) throw new Error('System 1 timeout must be 100–2000 milliseconds.');
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 5000) throw new Error('System 1 timeout must be 100–5000 milliseconds.');
   return { endpoint: url.href, protocol, model: model || undefined, apiKeyEnv: apiKeyEnv || undefined, timeoutMs };
 }
 
@@ -34,12 +34,13 @@ export function minecraftSystem1(cfg: SetupOptions, host: WorldHost, secret: (na
       if (outcome.state !== 'completed') return;
       const usage = outcome.usage;
       const model = outcome.model ?? settings.model ?? 'system1';
-      if (usage && usage.input_tokens !== null && usage.output_tokens !== null && usage.cached_input_tokens !== null) {
+      if (usage && usage.input_tokens !== null && usage.output_tokens !== null) {
+        const cached = usage.cached_input_tokens ?? 0;
         host.reportUsage({
           promptTokens: usage.input_tokens,
           completionTokens: usage.output_tokens,
-          cacheHitTokens: usage.cached_input_tokens,
-          cacheMissTokens: Math.max(0, usage.input_tokens - usage.cached_input_tokens),
+          cacheHitTokens: cached,
+          cacheMissTokens: Math.max(0, usage.input_tokens - cached),
         }, { model, label: 'Minecraft System 1' });
       } else {
         host.log.emit('info', 'System 1 usage has unknown counters', {
@@ -68,7 +69,8 @@ export function createSystem1CombatDriver(
 ): HostCombatDriver | null {
   const mode = validateSystem1CombatMode(cfg);
   if (!decisions || mode === 'off') return null;
-  const timeoutMs = Math.max(100, Math.min(cfg.system1TimeoutMs ?? 1200, 600));
+  const timeoutMs = Math.max(400, Math.min(cfg.system1TimeoutMs ?? 1500, 1500));
+  const maxAgeMs = Math.max(800, Math.min(timeoutMs, 1200));
   return new HostCombatDriver(
     () => ({
       combatOptions,
@@ -79,7 +81,7 @@ export function createSystem1CombatDriver(
           connection: 'host',
           timeoutMs,
           minIntervalMs: 750,
-          maxAgeMs: 500,
+          maxAgeMs,
           minConfidence: 0.55,
           minMargin: 0.1,
         },
@@ -256,4 +258,49 @@ export function minecraftHostServices(host: WorldHost, secret: (name: string) =>
     return result;
   });
   return { reviewScene, cognition, draftChat };
+}
+
+export function createMinecraftWorkerDecider(
+  host: WorldHost,
+  secret: (name: string) => string,
+  env: NodeJS.ProcessEnv = process.env,
+): MinecraftTaskOptions['decide'] | undefined {
+  const get = (name: string) => env[name]?.trim() || undefined;
+  const model = get('CORTICO_MINECRAFT_WORKER_MODEL');
+  const base = get('CORTICO_MINECRAFT_WORKER_URL');
+  if (!model || !base) return undefined;
+  try {
+    const url = new URL(base);
+    if (!/^\/v1\/?$/.test(url.pathname)) throw new Error('Use a Responses gateway /v1 base URL.');
+    url.pathname = '/v1/responses';
+    const keyEnv = get('CORTICO_MINECRAFT_WORKER_KEY_ENV');
+    if (keyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyEnv)) throw new Error('Invalid worker credential reference.');
+    const apiKey = keyEnv ? (get(keyEnv) || secret(keyEnv) || undefined) : undefined;
+    if (keyEnv && !apiKey) throw new Error('Missing worker gateway credential.');
+    const effortRaw = get('CORTICO_MINECRAFT_WORKER_REASONING');
+    const reasoningEffort = (effortRaw === 'none' || effortRaw === 'minimal' || effortRaw === 'low'
+      || effortRaw === 'medium' || effortRaw === 'high' || effortRaw === 'xhigh') ? effortRaw : 'none';
+    return createResponsesTaskDecider({
+      url: url.href,
+      model,
+      apiKey,
+      reasoningEffort,
+      maxOutputTokens: 2200,
+      onUsage: (usage, meta) => {
+        if (typeof usage.inputTokens === 'number' && typeof usage.outputTokens === 'number') {
+          host.reportUsage({
+            promptTokens: usage.inputTokens,
+            completionTokens: usage.outputTokens,
+            cacheHitTokens: 0,
+            cacheMissTokens: usage.inputTokens,
+          }, { model: meta.model, label: 'Minecraft 执行 Worker' });
+        }
+      },
+    });
+  } catch (error) {
+    host.log.warn('Minecraft worker configuration unavailable', {
+      reason: error instanceof Error ? error.message : 'invalid-configuration',
+    });
+    return undefined;
+  }
 }

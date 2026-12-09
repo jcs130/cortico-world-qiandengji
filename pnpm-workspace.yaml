@@ -11,5 +11,5 @@ allowBuilds:
   esbuild: true
 
 overrides:
-  agent-mc-world: file:vendor/agent-mc-world-0.5.7-rc.160-preview.261-2043e983.tgz
+  agent-mc-world: file:vendor/agent-mc-world-0.5.7-rc.160-preview.291-14f32d72.tgz
   vec3: 0.2.0

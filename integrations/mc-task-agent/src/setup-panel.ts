@@ -257,7 +257,7 @@ export function setupConfigGroup(language?: string): ConfigGroup {
         },
         [`${prefix}.system1TimeoutMs`]: {
           type: 'integer', title: zh ? '系统一请求上限（毫秒）' : 'System 1 request deadline (ms)',
-          minimum: 100, maximum: 2000, 'x-hot': false,
+          minimum: 100, maximum: 5000, 'x-hot': false,
         },
         [`${prefix}.system1CombatMode`]: {
           type: 'string', title: zh ? '系统一自动战斗战术模式' : 'System 1 combat autopilot', 'x-hot': false,

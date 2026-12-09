@@ -6,12 +6,12 @@ import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
 import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
-  resolvedPublicServerAddress, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
+  resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { outlines, communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
-import { createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
+import { createMinecraftWorkerDecider, createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
 import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
 import { PUBLIC_SERVER_PRESETS, resolvePublicConnection } from './public-profile.ts';
 import { readSetupAuth, setupAuthPanel, setupServerGuidePanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLabel, setupLamps,
@@ -150,6 +150,8 @@ const definition = {
       serverPack: ServerPack;
       system1: boolean;
       combatDriver?: HostCombatDriver | null;
+      worker?: MinecraftTaskWorker;
+      workerHost?: Parameters<World['start']>[0];
       desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
       noteBodyActivity?: (terminalAtMs?: number, acceptedId?: string) => void;
@@ -258,6 +260,9 @@ const definition = {
             }
             const { body } = instance;
             const communication = communicationNames.has(tool.name);
+            if (instance.worker && (tool.name === 'mc_stop' || (tool.name === 'mc_do' && args.queue === 'now'))) {
+              instance.worker.yieldToForeground(`主脑调用 ${tool.name} 接管身体`);
+            }
             let turnId: string | undefined;
             if (!independentNames.has(tool.name) && ctx.role === 'main' && ctx.round !== undefined) {
               await instance.closingTurn;
@@ -306,6 +311,68 @@ const definition = {
             } : outcome;
           },
         }));
+        if (instance?.worker) {
+          const worker = instance.worker;
+          const workerTool = createMinecraftTaskAgentTool(worker, {
+            name: 'mc_worker',
+            currentRun: () => instance.body.journal.run,
+            onSettled: (id, result) => {
+              if (active !== instance || !instance.workerHost) return;
+              const facts = instance.body.status().facts;
+              const scope = observedScope(instance.scope, facts);
+              const summary = result.summary.replace(/\s+/gu, ' ').slice(0, 420);
+              const rep = result.report;
+              const lines: string[] = [];
+              const stepStat = rep
+                ? `${rep.stepsSucceeded}成功/${rep.stepsFailed}失败，耗时${Math.round(rep.elapsedMs / 1000)}s`
+                : `${result.steps.length} 步`;
+              lines.push(`[MC 执行 Worker 结束] 工单 ${id} 状态:${result.status}（${stepStat}）`);
+              if (rep?.startPos && rep?.endPos) {
+                const fPos = (p: [number, number, number]) => `(${Math.round(p[0])},${Math.round(p[1])},${Math.round(p[2])})`;
+                lines.push(`位移: ${fPos(rep.startPos)} -> ${fPos(rep.endPos)}（移动 ${rep.movedBlocks ?? 0} 格）`);
+              }
+              if (rep?.inventoryDelta) {
+                const gained = Object.entries(rep.inventoryDelta.gained).slice(0, 6).map(([k, v]) => `+${k}×${v}`);
+                const spent = Object.entries(rep.inventoryDelta.spent).slice(0, 6).map(([k, v]) => `-${k}×${v}`);
+                const deltaStr = [...gained, ...spent].join(', ');
+                if (deltaStr) lines.push(`背包净变化: ${deltaStr}`);
+              }
+              lines.push(`摘要: ${summary}`);
+              if (rep?.finalScratchpad && !summary.includes(rep.finalScratchpad.slice(0, 40))) {
+                lines.push(`遗留便签: ${rep.finalScratchpad.slice(0, 220)}`);
+              }
+              if (rep?.lastError && result.status !== 'completed' && result.status !== 'reported') {
+                lines.push(`末次受阻: ${rep.lastError}`);
+              }
+              void instance.workerHost.pushEvent({
+                type: OBSERVATION,
+                ts: new Date().toISOString(),
+                source: context.id,
+                origin: 'external',
+                senderKey: context.id,
+                text: withScopePrefix(scope, lines.join('\n')),
+                meta: {
+                  ...scope,
+                  workerTaskId: id,
+                  workerStatus: result.status,
+                  workerSteps: result.steps.length,
+                  ...(rep ? { workerReport: rep } : {}),
+                },
+              }, { trigger: 'flush' }).catch(error => instance.log.warn('Minecraft worker terminal delivery failed', { id, error: String(error) }));
+            },
+          });
+          tools.push({
+            name: workerTool.name,
+            description: workerTool.description,
+            parameters: workerTool.parameters,
+            tags: ['act'],
+            handler: async (args, ctx) => {
+              if (!instance || active !== instance) return { text: 'Minecraft World is not connected.', failed: true };
+              const res = await workerTool.handler(args, { role: ctx.role, callId: ctx.callId, signal: ctx.signal, log: ctx.log });
+              return typeof res === 'string' ? { text: res } : { text: res.text, ...(res.failed ? { failed: true as const } : {}) };
+            },
+          });
+        }
         if (instance?.desktopStore) {
           tools.push(desktopReceiptQuery(instance.desktopStore, instance.scope.scope, () => active === instance));
         }
@@ -393,8 +460,8 @@ const definition = {
         const recentLessons = new Map<string, number>();
         let offeredChallenge: string | undefined;
         let presenceTransition: { key: string | null; at: number } | undefined;
-        const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 60_000, retryAfterCueMs: 120_000,
-          recheckAfterRetryMs: 120_000, maxRechecks: 1 });
+        const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 15_000, retryAfterCueMs: 35_000,
+          recheckAfterRetryMs: 40_000, maxRechecks: 1 });
         let idleSinceMs: number | null = null;
         let anchor: ReturnType<typeof parkedBoat>;
         const resetIdleClock = () => {
@@ -484,8 +551,37 @@ const definition = {
           }],
         }, serverPack);
         const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
+        const workerDecider = createMinecraftWorkerDecider(worldHost, context.secret);
+        const worker = workerDecider ? new MinecraftTaskWorker(body, {
+          decide: workerDecider,
+          cooperative: true,
+          watchdogLimit: 3,
+          maxTurns: 16,
+          timeoutMs: 240_000,
+          tools: ['mc_do', 'mc_observe', 'mc_bag', 'mc_queue', 'mc_check', 'mc_blueprint', 'mc_script', 'mc_options', 'mc_help', 'mc_tool_help'],
+          onEvent: event => {
+            if (!current() || event.type !== 'minecraft.task_agent.progress') return;
+            const meta = event.meta as { stage?: string; step?: { tool?: string; failed?: boolean; execution?: { phase?: string } }; stepCount?: number; steered?: string };
+            const isMilestone = (meta.stage === 'terminal' || (meta.stage === 'returned' && !meta.step?.execution))
+              && typeof meta.stepCount === 'number' && meta.stepCount > 0 && meta.stepCount % 3 === 0;
+            if (!isMilestone && !meta.steered) return;
+            const scope = observedScope(instanceScope, body.status().facts);
+            const msg = meta.steered
+              ? `[MC 执行 Worker 改单] 工单 ${event.taskId} 已接收中途纠偏：${meta.steered.slice(0, 140)}`
+              : `[MC 执行 Worker 进度] 工单 ${event.taskId} 已完成第 ${meta.stepCount} 步（最近:${meta.step?.tool ?? 'action'}，${meta.step?.failed ? '失败' : (meta.step?.execution?.phase ?? 'ok')}），后台继续推进中。`;
+            void worldHost.pushEvent({
+              type: OBSERVATION,
+              ts: event.ts,
+              source: context.id,
+              origin: 'external',
+              senderKey: context.id,
+              text: withScopePrefix(scope, msg),
+              meta: { ...scope, workerTaskId: event.taskId, workerProgressStep: meta.stepCount },
+            }, { trigger: 'piggyback' }).catch(() => {});
+          },
+        }) : undefined;
         const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
-          combatDriver, noteBodyActivity, holdIdleWake,
+          combatDriver, worker, workerHost: worldHost, noteBodyActivity, holdIdleWake,
           reanchorScene() {
             // Cortico keeps only the last snapshot of a type in the handoff note.
             // Let the next delivery carry a fresh baseline without waking the model.
@@ -557,7 +653,7 @@ const definition = {
           const boat = parkedBoat(native, scope.world);
           if (anchor && (!boat || anchor.id !== boat.id || anchor.world !== boat.world
             || boat.at < anchor.at || boat.at - anchor.at > 2 * ACTIVITY_POLL_MS
-            || Math.hypot(boat.x - anchor.x, boat.y - anchor.y, boat.z - anchor.z) > 0.25)) resetIdleClock();
+            || Math.hypot(boat.x - anchor.x, boat.y - anchor.y, boat.z - anchor.z) > 0.2)) resetIdleClock();
           if (boat) {
             if (!anchor) {
               resetIdleClock();
@@ -571,7 +667,7 @@ const definition = {
           const work = currentIdleWork(status.facts, now);
           const block = recentBlock && recentBlock.at <= native.observedAt
             && native.observedAt - recentBlock.at <= 10 * 60_000 ? recentBlock : undefined;
-          const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(work?.goal || block) });
+          const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(work?.goal || work?.blockedBuild || block) });
           if (cue) {
             const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
             const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
@@ -619,6 +715,7 @@ const definition = {
         active = undefined;
         clearInterval(previous?.activityTimer);
         previous?.combatDriver?.stop();
+        await previous?.worker?.close().catch(() => {});
         await previous?.body.disconnect();
       },
     };
