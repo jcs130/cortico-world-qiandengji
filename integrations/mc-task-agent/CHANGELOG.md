@@ -1,3 +1,12 @@
+## 0.1.0-rc.86
+
+- 固定共享核心 `0.5.7-rc.160-preview.299`：彻底隔离建造模式垫脚、寻路与整平，避免三者相互打架：
+  - 建筑模式（`build` / 蓝图施工 / 屋顶斜角临时桥）寻路全程强制 `canDig=false`，垫脚白名单严格收窄为专用可清理方块（寻路仅用 `dirt`/`coarse_dirt`/`rooted_dirt`/`mud`，斜角屋顶临时参照桥额外支持 `scaffolding` 竹脚手架，绝不拿 `cobblestone`/木板等建材当垫脚）。
+  - 场地整平 `level`（`gradeSiteArea`）全流程锁定 `walkOnlyPath`（禁挖禁垫脚），且每格填平后立即晋升出临时垫脚台账并清掉持久化垫脚记录，杜绝刚填平的地面被寻路挖坑或被 `cleanup` 拆回。
+  - 全链路保护已绑定蓝图及其正下方 `y=minY-1` 地基格：寻路 `safeToBreak`、每步自动回收 `reclaimTemporaryScaffold` 与持久化回收 `reclaimActiveTemporaryScaffolds`、跨蓝图冲突清场 `clearBlueprintConflicts` 以及普通 `excavate`（非 `built:"remove"`）均不再误拆已绑定蓝图及地基。
+  - 新增 `mc_blueprint { design }` 单份蓝图体积上限校验（`<= 2800` 格），拦截 `20×20×20=8000` 这类必然超时耗尽输出的超大请求，直接引导拆分为相邻模块（主堡 + 角塔 + 庭院/城墙）。
+- 更新 `ENV_PROMPT.md` 与 `describe.json`：同步建造模式专用垫脚（自带泥土/竹脚手架）、蓝图与地基自动保护及大型城堡模块化分块设计规范。
+
 ## 0.1.0-rc.85
 
 - 更新 `ENV_PROMPT.md` 与 `describe.json`：增加夜间与床位自主行动规范，禁止天黑时在堡里原地干等天亮（有床时主动取/合床安放并睡觉设重生点；无床或同服玩家未睡时插火把继续施工、整理箱子、合成/冶炼或室内布置）。
