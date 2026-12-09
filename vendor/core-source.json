@@ -1,10 +1,10 @@
 {
-  "version": "0.5.7-rc.160-preview.291",
-  "file": "agent-mc-world-0.5.7-rc.160-preview.291-14f32d72.tgz",
-  "sha256": "14f32d720d83729873432ef3b7039be532eab041f1f5d0081f36e5aea1c329b0",
+  "version": "0.5.7-rc.160-preview.292",
+  "file": "agent-mc-world-0.5.7-rc.160-preview.292-1ec4476a.tgz",
+  "sha256": "1ec4476a86df6a176b55498be945df430e19dab63591ac78b9d98cf9250d08d3",
   "repository": "https://github.com/jcs130/minecraft-ai-friend",
   "sourceDirectory": "packages/agent-mc-world",
-  "sourceCommit": "cf18a4f0b6145893dedd614274d0f6da2c06c759",
+  "sourceCommit": "a2ab1283f317b783e08f066359ca7a9ab71fbf20",
   "integrationBranch": "local",
   "sourcePushed": true,
   "channel": "local-deployment-candidate",
@@ -14,6 +14,6 @@
     "sourceSHA256": "39230991657f0bc33a791eadbcbc01aca53dac8bb73639254ac1bf9da466c310"
   },
   "registryPublished": false,
-  "assetUrl": "file:vendor/agent-mc-world-0.5.7-rc.160-preview.291-14f32d72.tgz",
+  "assetUrl": "file:vendor/agent-mc-world-0.5.7-rc.160-preview.292-1ec4476a.tgz",
   "rebuildNote": "Local integration only."
 }

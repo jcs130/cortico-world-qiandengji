@@ -430,11 +430,21 @@ const definition = {
               // cue can arrive first. Retry a world transition once on an
               // attested fact sample, without refreshing through a tool call.
               const renderNow = Date.now();
-              const parts = status.connection?.ready === true && scope.world === key
+              const rawParts = status.connection?.ready === true && scope.world === key
                 ? currentSceneParts(status.facts, Math.max(ticket.after, renderNow - 1500)) : null;
-              if (!parts || (ticket.transition && !Object.keys(parts).length)) {
+              if (!rawParts || (ticket.transition && !Object.keys(rawParts).length)) {
                 if (ticket.transition) transitionResample = { key, after: ticket.after };
                 return null;
+              }
+              const parts = { ...rawParts };
+              const workerSummary = active?.worker?.activeSummary() ?? null;
+              if (workerSummary) {
+                const goalPreview = workerSummary.goal.length > 90
+                  ? workerSummary.goal.slice(0, 89) + '…' : workerSummary.goal;
+                parts.worker = `[后台任务执行中] 正在推进「${goalPreview}」（已完成 ${workerSummary.stepCount} 步${workerSummary.lastStep ? `，最近：${workerSummary.lastStep}` : ''}）`;
+                if (parts.place && parts.place.includes('我站着没动')) {
+                  parts.place = parts.place.replace('我站着没动', '我正后台作业');
+                }
               }
               const update = formatSceneUpdate(key, parts, lastScene, renderNow, { forceFull: ticket.transition });
               if (!update) return null;
@@ -560,12 +570,30 @@ const definition = {
           timeoutMs: 240_000,
           tools: ['mc_do', 'mc_observe', 'mc_bag', 'mc_queue', 'mc_check', 'mc_blueprint', 'mc_script', 'mc_options', 'mc_help', 'mc_tool_help'],
           onEvent: event => {
-            if (!current() || event.type !== 'minecraft.task_agent.progress') return;
+            if (!current()) return;
+            if (event.type === 'minecraft.task_agent.accepted') {
+              const meta = event.meta as { goal?: string };
+              const goalText = typeof meta.goal === 'string' && meta.goal.trim() ? meta.goal.trim().slice(0, 120) : event.taskId;
+              const scope = observedScope(instanceScope, body.status().facts);
+              armScene(scope.world, event.ts, false, true);
+              void worldHost.pushEvent({
+                type: OBSERVATION,
+                ts: event.ts,
+                source: context.id,
+                origin: 'external',
+                senderKey: context.id,
+                text: withScopePrefix(scope, `[MC 执行 Worker 启动] 已在后台接手推进：${goalText}`),
+                meta: { ...scope, workerTaskId: event.taskId, workerPhase: 'accepted' },
+              }, { trigger: 'piggyback' }).catch(() => {});
+              return;
+            }
+            if (event.type !== 'minecraft.task_agent.progress') return;
             const meta = event.meta as { stage?: string; step?: { tool?: string; failed?: boolean; execution?: { phase?: string } }; stepCount?: number; steered?: string };
             const isMilestone = (meta.stage === 'terminal' || (meta.stage === 'returned' && !meta.step?.execution))
-              && typeof meta.stepCount === 'number' && meta.stepCount > 0 && meta.stepCount % 3 === 0;
+              && typeof meta.stepCount === 'number' && meta.stepCount > 0 && (meta.stepCount === 1 || meta.stepCount % 2 === 0);
             if (!isMilestone && !meta.steered) return;
             const scope = observedScope(instanceScope, body.status().facts);
+            armScene(scope.world, event.ts, false, false);
             const msg = meta.steered
               ? `[MC 执行 Worker 改单] 工单 ${event.taskId} 已接收中途纠偏：${meta.steered.slice(0, 140)}`
               : `[MC 执行 Worker 进度] 工单 ${event.taskId} 已完成第 ${meta.stepCount} 步（最近:${meta.step?.tool ?? 'action'}，${meta.step?.failed ? '失败' : (meta.step?.execution?.phase ?? 'ok')}），后台继续推进中。`;
@@ -606,11 +634,15 @@ const definition = {
             lastScene = undefined;
             transitionResample = undefined;
           } else if (!pendingScene && !transitionResample) {
-            // Entering or leaving water need not emit a game event. Refresh
-            // on the next delivery without waking the model or replaying IDs.
+            // Entering or leaving water (or starting/finishing a background worker) need not emit a game event.
+            // Refresh on the next delivery without waking the model or replaying IDs.
             const key = observedScope(instanceScope, status.facts).world;
             const previous = key && lastScene?.key === key ? lastScene.parts.travelOptions : undefined;
-            if (key && (previous || status.facts?.parts?.some(part => part.key === 'travelOptions'))) {
+            const previousWorker = key && lastScene?.key === key ? lastScene.parts.worker : undefined;
+            const hasWorker = Boolean(worker?.activeSummary());
+            if (key && ((previousWorker !== undefined) !== hasWorker)) {
+              armScene(key, undefined, false, true);
+            } else if (key && (previous || status.facts?.parts?.some(part => part.key === 'travelOptions'))) {
               const parts = currentSceneParts(status.facts ?? null, now - 1500);
               if (parts && parts.travelOptions !== previous) armScene(key, undefined, false, true);
             }
@@ -628,11 +660,13 @@ const definition = {
           const ts = new Date(native.observedAt).toISOString();
           const scope = observedScope(instanceScope, status.facts);
           const dimension = scope.world ? status.facts?.world?.dimensionType : undefined;
+          const workerActive = Boolean(worker?.activeTask());
           if (cfg.presentationActivity) {
             const scopeId = createHash('sha256').update(JSON.stringify([body.journal.run, instanceScope.scope, native.scopeId])).digest('hex');
+            const effectiveMode = workerActive && native.mode === 'idle' ? 'busy' : native.mode;
             void worldHost.pushEvent({ type: GAME_ACTIVITY, ts, source: context.id, origin: 'internal',
               text: '', meta: { ...scope, ...(dimension ? { dimension } : {}),
-                performanceActivity: { ...native, scopeId, source: context.id } },
+                performanceActivity: { ...native, mode: effectiveMode, scopeId, source: context.id } },
             }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
           }
           if (!scope.world) {
@@ -661,7 +695,10 @@ const definition = {
             }
             anchor.at = boat.at;
           }
-          if (native.mode === 'busy' && !boat) return;
+          if ((native.mode === 'busy' || workerActive) && !boat) {
+            if (workerActive) idleSinceMs = null;
+            return;
+          }
           if (busy) idleSinceMs = null;
           else idleSinceMs ??= native.observedAt;
           const work = currentIdleWork(status.facts, now);

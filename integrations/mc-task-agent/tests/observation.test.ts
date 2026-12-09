@@ -351,3 +351,22 @@ test('native death preserves historical place and cause without trusting stale I
   assert.doesNotMatch(JSON.stringify(body),/secret/u);
   assert.equal(minecraftObservation({...sample,execution:{...sample.execution!,id:'different'}})!.meta?.challenge,undefined);
 });
+
+test('ownBase and worker scene parts pass through currentSceneParts and formatSceneUpdate', () => {
+  const scene = {
+    text: '',
+    snapshotTypes: [],
+    decision: { sampledAtMs: 1_000, state: {} },
+    parts: [
+      { key: 'place', text: '脚下是草方块。我正原地作业，面朝西。' },
+      { key: 'ownBase', text: '[自有基地] 12格内有绑定蓝图「chips-house-simple」及2个木箱' },
+      { key: 'worker', text: '[后台任务执行中] 正在推进「拆旧屋重建」（已完成 2 步）' },
+    ],
+  };
+  const parts = currentSceneParts(scene, 1_000)!;
+  assert.match(parts.ownBase ?? '', /自有基地/u);
+  assert.match(parts.worker ?? '', /后台任务执行中/u);
+  const full = formatSceneUpdate('minecraft:overworld', parts, undefined, 1_000)!;
+  assert.match(full.text, /自有基地/u);
+  assert.match(full.text, /后台任务执行中/u);
+});
