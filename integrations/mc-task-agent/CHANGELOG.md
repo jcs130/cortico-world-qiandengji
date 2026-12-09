@@ -1,3 +1,7 @@
+## 0.1.0-rc.84
+
+- 固定共享核心 `0.5.7-rc.160-preview.298`：彻底修复楼梯/门/熔炉等定向方块放置朝向屡屡出错的根因——Mineflayer `bot.look(..., true)` 仅更新本地内存而不立即发包，导致 `block_place` 抢在下一 50ms 物理帧之前送达服务端并按旧朝向落块；现已在 `placeOnce` 发出 `block_place` 前同步刷新精确 Notchian 朝向 `look` 包，并修复 `skillBuild` 将同材质但错朝向方块误判为“本来就是目标块”且在清障前误测被占格遮挡参照面可见性的问题。
+
 ## 0.1.0-rc.83
 
 - 固定共享核心 `0.5.7-rc.160-preview.297`：修复 `retrofit` 蓝图首次施工仅保存初始探测时误报 `phase:"completed" / outcome:"ok"` 导致可米误以为 1 秒瞬间建完房子的 bug（改为 `partial` 并在首行醒目标注「⚠尚未开工，0 格已放，绝对不是施工完成」与下一步 `confirm:true` 指令）；同时在强模型构思提示中明确林地/空地新建房屋用 `site_mode:"new"`。
