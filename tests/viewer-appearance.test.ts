@@ -98,17 +98,24 @@ it.each(['1.21.1', '1.20.6'])('relays verified original appearance assets on Jav
       expect(client.events[assetIndex].value).toEqual({ ...bundle, assetSha256 });
       expect(client.events[boundIndex].value).toMatchObject({ entityId: bot.entity.id,
         playerUuid: uuid, completeEntityParityVerified: false });
-      const avatar = client.events.find(e => e.name === 'avatarState')?.value.entity;
-      expect(avatar).toMatchObject({ id: row.entityId, uuid: row.playerUuid, isSelf: true });
+      await vi.waitFor(() => {
+        const avatar = client.events.find(e => e.name === 'avatarState')?.value.entity;
+        expect(avatar).toMatchObject({ id: row.entityId, uuid: row.playerUuid, isSelf: true });
+      });
+    }
+    for (const [client, event] of [[first, 'playerEntity'], [third, 'entity']] as const) {
+      expect(client.events.find(e => e.name === event && e.value.id === row.entityId)?.value)
+        .toMatchObject({ id: row.entityId, uuid: row.playerUuid, isSelf: true });
     }
     const firstMoveStart = first.events.length;
     const thirdMoveStart = third.events.length;
+    bot.entity.position = bot.entity.position.offset(0.5, 0, 0);
     bot.emit('move');
-    for (const [client, event, start] of [[first, 'playerEntity', firstMoveStart], [third, 'entityMoved', thirdMoveStart]] as const) {
-      await vi.waitFor(() => expect(client.events.slice(start).some(e => e.name === event && e.value.id === row.entityId)).toBe(true));
-      expect(client.events.slice(start).find(e => e.name === event && e.value.id === row.entityId)?.value)
-        .toMatchObject({ id: row.entityId, uuid: row.playerUuid, isSelf: true });
-    }
+    await vi.waitFor(() => expect(first.events.slice(firstMoveStart).find(e => e.name === 'position')?.value)
+      .toMatchObject({ pos: { x: 0.5 } }));
+    await vi.waitFor(() => expect(third.events.slice(thirdMoveStart).find(e => e.name === 'entityMoved' && e.value.id === row.entityId)?.value)
+      .toMatchObject({ id: row.entityId, pos: { x: 0.5 } }));
+    expect(first.events.slice(firstMoveStart).some(e => e.name === 'playerEntity')).toBe(false);
     const health = await (await fetch(viewer.url + '/healthz')).json();
     expect(health.appearance).toEqual({ states: 1 });
     first.socket.disconnect();
