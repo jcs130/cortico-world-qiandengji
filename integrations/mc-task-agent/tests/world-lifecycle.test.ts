@@ -426,23 +426,23 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
   try {
     assert.equal(push.mock.callCount(), 0);
 
-    t.mock.timers.tick(10_000);
+    t.mock.timers.tick(5_000);
     assert.equal(push.mock.callCount(), 0);
 
-    // 15s continuous idle emits 'initial' flush cue
+    // 10s continuous idle emits 'initial' flush cue
     t.mock.timers.tick(5_000);
     assert.equal(push.mock.callCount(), 1);
     const [initialEvent, initialOpts] = push.mock.calls[0].arguments;
     assert.equal(initialEvent.type, 'mc-task-agent.observation');
     assert.deepEqual(initialOpts, { trigger: 'flush' });
     assert.equal(initialEvent.meta?.idleReadinessCue, 'initial');
-    assert.equal(initialEvent.meta?.idleSeconds, 15);
-    assert.match(initialEvent.text, /距首次空闲采样约 15 秒/);
+    assert.equal(initialEvent.meta?.idleSeconds, 10);
+    assert.match(initialEvent.text, /距首次空闲采样约 10 秒/);
     assert.doesNotMatch(initialEvent.text, /原地|重新提交|mc_bag/);
     assert.match(initialEvent.text, /按现有计划和授权继续下一步/);
 
-    // 35s later emits single 'retry' flush cue, then stays quiet
-    t.mock.timers.tick(35_000);
+    // 20s later emits single 'retry' flush cue, then stays quiet
+    t.mock.timers.tick(20_000);
     assert.equal(push.mock.callCount(), 2);
     assert.equal(push.mock.calls[1].arguments[0].meta?.idleReadinessCue, 'retry');
     const retry = push.mock.calls[1].arguments[0].text;
@@ -461,7 +461,7 @@ test('IdleReadinessWakePolicy flushes bounded initial and retry cues during cont
     mode = 'idle';
     t.mock.timers.tick(5_000); // first idle sample initializes idleSinceMs
     assert.equal(push.mock.callCount(), 2);
-    t.mock.timers.tick(15_000);
+    t.mock.timers.tick(10_000);
     assert.equal(push.mock.callCount(), 3);
     assert.equal(push.mock.calls[2].arguments[0].meta?.idleReadinessCue, 'initial');
   } finally {
@@ -494,7 +494,7 @@ test('idle cues require fresh samples and a known current World, and stop with t
     assert.equal(push.mock.callCount(), 0);
     sampleAge = 0;
     t.mock.timers.tick(5_000);
-    t.mock.timers.tick(10_000);
+    t.mock.timers.tick(5_000);
     assert.equal(push.mock.callCount(), 0);
     t.mock.timers.tick(5_000);
     assert.equal(push.mock.callCount(), 1);
@@ -540,18 +540,18 @@ test('idle readiness resets on accepted physical work and verified terminal effe
     const body = connect.mock.calls[0].this as unknown as { journal: { run: string }; options: MinecraftClientOptions };
     const observe = body.options.eventObservers![0];
 
-    // 1) Tick 10s (just before 15s threshold since initial poll at t=0), then dispatch accepted mc_do between 5s polls
-    t.mock.timers.tick(10_000);
+    // 1) Tick 5s (just before 10s threshold since initial poll at t=0), then dispatch accepted mc_do between 5s polls
+    t.mock.timers.tick(5_000);
     assert.equal(push.mock.callCount(), 0);
     const mcDo = world.tools().find(item => item.name === 'mc_do')!;
     await mcDo.handler({ steps: [{ skill: 'goto', at: [1, 64, 1] }] }, { role: 'main', log: host.log });
 
-    // Next 5s poll starts a fresh idle window instead of firing at original 15s
+    // Next 5s poll starts a fresh idle window instead of firing at original 10s
     t.mock.timers.tick(5_000);
     assert.equal(push.mock.callCount(), 0);
 
-    // 2) Tick 10s into fresh window, then emit a verified native effect between polls.
-    t.mock.timers.tick(10_000);
+    // 2) Tick 5s into fresh window, then emit a verified native effect between polls.
+    t.mock.timers.tick(5_000);
     observe({
       source: 'minecraft', protocol: 'agent-mc/v1', ts: new Date().toISOString(), run: body.journal.run, cursor: 101,
       type: 'minecraft.task', text: 'working', origin: 'external', contextDelivery: 'deliver',
@@ -560,14 +560,12 @@ test('idle readiness resets on accepted physical work and verified terminal effe
           observedEffect: { schema: 'agent-mc-observed-effect/v1', changed: { position: true } } }] } },
     } as EventEnvelope, () => facts);
 
-    // First poll at +5s initializes fresh idle window; second +5s poll stays quiet
+    // First poll at +5s initializes fresh idle window; second +5s poll (5s elapsed) stays quiet
     t.mock.timers.tick(5_000);
     t.mock.timers.tick(5_000);
     assert.equal(push.mock.calls.some(call => call.arguments[0].meta?.idleReadinessCue), false);
 
-    // 10s after reset poll is still quiet, 15s after reset poll fires 'initial'
-    t.mock.timers.tick(5_000);
-    assert.equal(push.mock.calls.some(call => call.arguments[0].meta?.idleReadinessCue), false);
+    // 10s after reset poll fires 'initial'
     t.mock.timers.tick(5_000);
     assert.deepEqual(push.mock.calls.flatMap(call => call.arguments[0].meta?.idleReadinessCue ?? []), ['initial']);
   } finally {
@@ -597,7 +595,7 @@ test('retains idle continuation after a read-only response, caps follow-up, and 
   const cue = () => push.mock.calls.map(call => call.arguments[0]).filter(row => row.meta?.idleReadinessCue);
   await world.start(host);
   try {
-    t.mock.timers.tick(15_000);
+    t.mock.timers.tick(10_000);
     assert.deepEqual(cue().map(row => row.meta?.idleReadinessCue), ['initial']);
     assert.match(cue()[0].text, /#2 v3.*补供给/);
     assert.match(cue()[0].text, /后台烧炼.*身体可以同时做别的事/);
@@ -605,14 +603,14 @@ test('retains idle continuation after a read-only response, caps follow-up, and 
     await mcDo.handler({ steps: [{ skill: 'observe', mode: 'voxels', bounds: [-1, 0, -1, 1, 1, 1] }] },
       { role: 'main', log: host.log });
     world.onTurnEnded?.();
-    t.mock.timers.tick(30_000);
+    t.mock.timers.tick(15_000);
     mode = 'busy';
     t.mock.timers.tick(5_000);
     assert.equal(cue().length, 1);
     mode = 'idle';
     t.mock.timers.tick(5_000);
     assert.deepEqual(cue().map(row => row.meta?.idleReadinessCue), ['initial', 'retry']);
-    t.mock.timers.tick(40_000);
+    t.mock.timers.tick(25_000);
     assert.deepEqual(cue().map(row => row.meta?.idleReadinessCue), ['initial', 'retry', 'recheck']);
     t.mock.timers.tick(150_000);
     assert.equal(cue().length, 3);
@@ -627,7 +625,7 @@ test('retains idle continuation after a read-only response, caps follow-up, and 
     assert.equal(cue().length, 3);
     mode = 'idle';
     t.mock.timers.tick(5_000);
-    t.mock.timers.tick(15_000);
+    t.mock.timers.tick(10_000);
     assert.equal(cue().at(-1)?.meta?.idleReadinessCue, 'initial');
   } finally {
     await world.stop();
@@ -658,15 +656,15 @@ test('a same-connection native world change clears the earlier blocked cue', asy
       ts: new Date().toISOString(), run: body.journal.run, cursor: 1,
       execution: { id: 'world-one:22', kind: 'task', terminal: true, phase: 'blocked', goalCompleted: false },
     }, facts);
-    t.mock.timers.tick(15_000);
+    t.mock.timers.tick(10_000);
     assert.match(cues()[0].text, /world-one:22/);
     key = 'minecraft:second';
     t.mock.timers.tick(5_000);
-    t.mock.timers.tick(15_000);
+    t.mock.timers.tick(10_000);
     assert.match(cues().at(-1)!.text, /minecraft:second/);
     assert.doesNotMatch(cues().at(-1)!.text, /world-one:22/);
-    t.mock.timers.tick(35_000);
-    t.mock.timers.tick(40_000);
+    t.mock.timers.tick(20_000);
+    t.mock.timers.tick(25_000);
     assert.deepEqual(cues().map(cue => cue.meta?.idleReadinessCue), ['initial', 'initial', 'retry']);
   } finally {
     await world.stop();
@@ -776,19 +774,19 @@ test('a stable parked boat can wake the planner without changing performance, dr
     id = 7; x = NaN; tick(65_000);
     x = 0; mode = 'travel'; tick(65_000);
     mode = 'busy';
-    for (let i = 0; i < 15; i++) { x += 0.08; tick(5_000); } // cumulative drift
-    x = 5; tick(15_000);
-    id = 8; tick(15_000);
-    key = 'minecraft:world_new'; tick(15_000);
+    for (let i = 0; i < 15; i++) { x += 0.11; tick(5_000); } // cumulative drift
+    x = 5; tick(5_000);
+    id = 8; tick(5_000);
+    key = 'minecraft:world_new'; tick(5_000);
     ready = false; tick(5_000);
-    ready = true; tick(15_000);
+    ready = true; tick(5_000);
     id = undefined; tick(5_000); // busy safety sample interrupts the parked interval
-    id = 8; tick(15_000);
+    id = 8; tick(5_000);
     assert.equal(cues().length, 0);
-    x += 0.01; tick(5_000);
+    x += 0.01; tick(10_000);
     const [event, delivery] = cues()[0].arguments;
     assert.deepEqual(delivery, { trigger: 'flush' });
-    assert.equal(event.meta?.idleSeconds, 15);
+    assert.equal(event.meta?.idleSeconds, 10);
     assert.match(event.text, /仍在船上.*8.*驾驶.*归属/);
     assert.ok(push.mock.calls.some(row => (row.arguments[0].meta?.performanceActivity as { mode?: string })?.mode === 'busy'));
     assert.ok(!push.mock.calls.some(row => (row.arguments[0].meta?.performanceActivity as { mode?: string })?.mode === 'idle'));

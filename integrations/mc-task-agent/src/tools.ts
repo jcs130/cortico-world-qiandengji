@@ -31,7 +31,7 @@ const discoveryDescriptions: Record<string, string> = {
   mc_social: 'Query or update known server player roster, aliases, and social notes.',
   mc_map: 'List or mark up to 24 landmarks (set:[{name,pos,kind(家/床/箱/工作站/危险区/资源点/门户/农田/地标),note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list.',
   mc_analyze: 'Async jobs: view, blueprint, battle, diagnose (deep root-cause), script (deep JS authoring), status, cancel.',
-  mc_options: 'Read current options without acting. intent:explore finds frontiers. travel shows vertical access.',
+  mc_options: 'Read options without acting. intent:inspire draws random server/social/explore ideas; explore finds frontiers; travel shows access.',
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
   mc_policy: 'Read policy with {}. Set posture (auto/walk/sneak/sprint), avoidBlocks, avoidMobs, avoidMobRadius, noFight ([] unlocks warden/boss), fleeHealth, onHurt immediately without queuing.',
 };

@@ -370,3 +370,23 @@ test('ownBase and worker scene parts pass through currentSceneParts and formatSc
   assert.match(full.text, /自有基地/u);
   assert.match(full.text, /后台任务执行中/u);
 });
+
+test('scene allows a bounded exploration pulse and keeps roster details on demand', () => {
+  const pulse = '探索脉冲：' + '探'.repeat(350);
+  const roster = '在线熟人：' + '友'.repeat(300);
+  const scene = {
+    text: '',
+    snapshotTypes: [],
+    decision: { sampledAtMs: 2_000, state: {} },
+    parts: [
+      { key: 'socialRoster', text: roster },
+      { key: 'explorationPulse', text: pulse },
+    ],
+  };
+  const parts = currentSceneParts(scene, 2_000)!;
+  assert.equal(parts.socialRoster, undefined);
+  assert.equal(parts.explorationPulse.length, 355);
+  const full = formatSceneUpdate('minecraft:overworld', parts, undefined, 2_000)!;
+  assert.doesNotMatch(full.text, /在线熟人/u);
+  assert.match(full.text, /探索脉冲/u);
+});
