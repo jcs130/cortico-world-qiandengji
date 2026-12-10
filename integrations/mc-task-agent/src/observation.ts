@@ -14,7 +14,7 @@ const OBSERVATIONS = new Set([
   'minecraft.event', 'minecraft.world', 'minecraft.enter', 'minecraft.leave', 'minecraft.task', 'minecraft.method',
 ]);
 // The scoped goal board carries current intent across handoffs without replaying tool or task history.
-const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'goals', 'explorationPulse', 'travelOptions']);
+const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'socialRoster', 'goals', 'explorationPulse', 'travelOptions']);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
 const playerAccount = /^[A-Za-z0-9_]{1,16}$/u;
@@ -277,13 +277,20 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   if (sampledAt === undefined || !Number.isFinite(sampledAt) || sampledAt < after) return null;
   const parts = facts?.parts?.filter(part => SCENE_PARTS.has(part.key) && part.text.trim()) ?? [];
   const map: Record<string, string> = {};
+  const partLimit = (key: string) =>
+    key === 'goals' ? 520
+      : key === 'travelOptions' ? 420
+        : key === 'explorationPulse' ? 360
+          : key === 'socialRoster' ? 280
+            : 240;
   for (const part of parts) {
     if (part.key === 'goals' && (/^目标:0 条/u.test(part.text) || authenticationCommand.test(part.text))) continue;
+    const limit = partLimit(part.key);
     const text = part.key === 'goals'
-      ? bound('登记意图，进度待核对，变化时用 mc_goal 订正。' + part.text, 520)
-      : bound(part.text, part.key === 'travelOptions' ? 420 : 240);
+      ? bound('登记意图，进度待核对，变化时用 mc_goal 订正。' + part.text, limit)
+      : bound(part.text, limit);
     const prior = map[part.key];
-    if (prior !== text) map[part.key] = prior ? bound(prior + '\n' + text, part.key === 'goals' ? 520 : 240) : text;
+    if (prior !== text) map[part.key] = prior ? bound(prior + '\n' + text, limit) : text;
   }
   return map;
 }
