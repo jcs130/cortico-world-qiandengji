@@ -470,8 +470,8 @@ const definition = {
         const recentLessons = new Map<string, number>();
         let offeredChallenge: string | undefined;
         let presenceTransition: { key: string | null; at: number } | undefined;
-        const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 15_000, retryAfterCueMs: 35_000,
-          recheckAfterRetryMs: 40_000, maxRechecks: 1 });
+        const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 10_000, retryAfterCueMs: 20_000,
+          recheckAfterRetryMs: 25_000, maxRechecks: 1 });
         let idleSinceMs: number | null = null;
         let anchor: ReturnType<typeof parkedBoat>;
         const resetIdleClock = () => {
