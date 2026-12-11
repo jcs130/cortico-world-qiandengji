@@ -233,9 +233,8 @@ const definition = {
         if (!instance && !configured(cfg)) return [];
         const mountedPack = instance?.serverPack ?? 'none';
         const qdj = mountedPack === 'qiandengji';
-        const playReady = qdj && instance?.body.status().connection?.ready === true;
         const catalog = qdj ? worldTools.filter(tool => tool.name !== 'mc_escape') : worldTools;
-        const mounted = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(playReady ? qiandengjiTools : [])];
+        const mounted = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(qdj ? qiandengjiTools : [])];
         const tools: ReturnType<World['tools']> = mounted.map(tool => ({
           ...tool,
           ...(cfg.deferToolParameters && outlines.has(tool.name) ? {
