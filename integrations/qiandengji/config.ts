@@ -95,7 +95,7 @@ export function mymcServerConfig(cfg: MymcConfigSection): MymcConfigSection {
     ...(profile.spectatorMode === 'web' ? { client: { ...resolved.client, enabled: false, autoSpectate: false },
       player: { ...resolved.player, enabled: false } } : {}),
     ...(profile.proximityVoice ? { proximityVoice: structuredClone(profile.proximityVoice) } : {}),
-    ...(profile.simpleVoiceChat ? { simpleVoiceChat: structuredClone(profile.simpleVoiceChat) } : {}) };
+    ...(profile.simpleVoiceChat ? { simpleVoiceChat: { ...structuredClone(resolved.simpleVoiceChat), ...structuredClone(profile.simpleVoiceChat) } } : {}) };
   return new Proxy({ ...resolved, ...overrides }, { get(_target, key, receiver) {
     return Object.hasOwn(overrides, key) ? Reflect.get(overrides, key) : Reflect.get(resolved, key, receiver);
   } });

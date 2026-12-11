@@ -675,12 +675,12 @@ const definition = {
           serverGuide: active?.serverPack === 'qiandengji'
             ? [
                 '千灯纪 RPG 专属玩法与工具入口（以服务端实际回执为准）：',
-                '- 任务中心：mc_query {"query":"journal"}（或 tasks.overview）查当前主线/支线双轴任务；接取/交付/切换/学技能等写操作用 mc_task_action。',
-                '- 职业与法术：mc_query {"query":"status"} 查职业、等级、魔力与技能点；mc_skills 查可用/可学技能；mc_cast 施放法术；mc_combat_tactic 配置战斗法术与规则。',
-                '- 公会与委托：mc_query {"query":"guild.status"} 或 "guild.board" 查公会委托、考试与公共箱，接取并交付委托推进成长。',
-                '- 试炼与副本：mc_query {"query":"trial.status"} / "dungeon.list" 查试炼塔和副本；可用 mc_command "/mycli goto arena" 或 "/mycli goto village" 快捷传送。',
-                '- 女仆与智能 NPC 互动（支持文字与游戏内语音）：对身边东方女仆同伴（如肥鱼）可直接用 mc_maids {"action":"chat","maidId":...,"message":"..."} 或附近公屏/mc_voice 语音喊名字聊日常与分工；对村内智能 NPC（祁岳、老陈、阿莉娅、试炼官等）和附近玩家，可直接靠近用 mc_chat 或游戏内语音 mc_voice {"action":"speak","text":"..."} 主动搭话求助。向智能 NPC/女仆提问后请留 8–12 秒等对方回复，别刚说完就立刻传送离开。',
-                '- 生活与出行：mc_maids 管理东方女仆装备/任务/遗物；mc_query 查随身大背包与个人仓库（storage.*）或金币交易（trade.*）；mc_flight_plan 规划飞行术；mc_railway 规划铁路；mc_window 交互原生菜单。',
+                '- 主线与任务中心：mc_query {"query":"journal"}（或 tasks.overview）查当前五幕主线/支线双轴任务；/mycli world story status|start <章节> 推进五幕主线；mc_task_action 专用于 journal_submit / learn / migrate。',
+                '- 职业与法术：mc_query {"query":"status"} / "skills.status" / "skills.tree" 查职业、等级、魔力、闲置学习点与天赋树；mc_skills 查技能详情；mc_cast 施放法术；mc_combat_tactic 配置战斗自动施法规则。',
+                '- 公会与委托：用 mc_command "/mycli guild status" / "/mycli guild board" 查委托，"/mycli guild accept <id>" / "/mycli guild claim" 接交委托，"/mycli guild shared" 用公共箱，mc_query {"query":"guild.exam.promotion"} 查晋升进度。近战击杀类委托须本人补刀（女仆击杀不计入）。',
+                '- 试炼与副本：mc_query {"query":"trial.status"} / "dungeon.list" 查试炼塔与野外遗迹；mc_command "/mycli goto arena" 或 "/mycli goto village" 快捷传送。开试炼须站在集合平台围墙内，若提示练习无收益用 "/mycli arena difficulty apocalypse" 切高收益难度；背包满时用 "/mycli inventory store" 远程入个人箱。',
+                '- 女仆与智能 NPC 互动（支持文字与游戏内语音）：对东方女仆（如肥鱼）用 mc_maids {"action":"chat","maidId":"<uuid>","text":"...","requestId":"<唯一ID>"} 发工作/对话指令，或用 mc_chat / mc_voice 附近喊名字聊日常；对村内智能 NPC（祁岳、老陈、阿莉娅、阿石等）和在线玩家可直接靠近用 mc_chat 或 mc_voice 主动搭话求助。提问后留 8–12 秒等回复，别刚说完就传送离开。',
+                '- 生活与出行：mc_maids 管理东方女仆装备/任务/遗物；/mycli life status 查六大生活技艺；mc_query 查随身大背包与个人仓库（storage.*）或金币交易（trade.*）；mc_flight_plan 规划飞行术；mc_railway 规划铁路；mc_window 读原生菜单。',
                 '- 玩法手册与专注推进：mc_guide {"topic":"<id>"} 按需查全文（常用：tasks、stories、world、guild、trial、skills、combat、maids、storage、trade、flight、travel、building、protection；省略 topic 查全部 28 篇目录）。正在执行的移动/任务尽量等做完再切下一个目标，非紧急避险少用 queue:"now" 打断自己。',
                 '- 若身处村庄保护区无法破坏方块，优先推进任务/公会委托/女仆互动/副本探索或走出保护区，不要原地反复 mc_observe。',
               ].join('\n')

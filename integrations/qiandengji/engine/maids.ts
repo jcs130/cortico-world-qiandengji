@@ -171,7 +171,9 @@ export class MaidState {
     const speaker = match[1].trim();
     const body = match[2].trim();
     if (!speaker || !body) return;
-    const known = [...this.rows.values()].filter(row => row.name === speaker);
+    const allNamed = [...this.rows.values()].filter(row => row.name === speaker);
+    const presentNamed = allNamed.filter(row => currentEntityUuids.has(row.maidId.toLowerCase()));
+    const known = presentNamed.length > 0 ? presentNamed : allNamed.filter(row => row.lifeState !== 'dead');
     if (known.length !== 1) return;
     const presentOrAlive = currentEntityUuids.has(known[0].maidId.toLowerCase()) || known[0].lifeState !== 'dead';
     if (!presentOrAlive) return;
@@ -236,7 +238,8 @@ export class MaidState {
     for(const row of candidates){
       if(!object(row)||typeof row.maidId!=='string'||!uuid.test(row.maidId)
         ||typeof row.ownerId!=='string'||row.ownerId.toLowerCase()!==reply.recipientUuid.toLowerCase())continue;
-      const previous=this.rows.get(row.maidId);
+      const maidKey=row.maidId.toLowerCase();
+      const previous=this.rows.get(maidKey);
       if(previous&&Date.parse(previous.sampledAt)>Date.parse(reply.sampledAt))continue;
       const reportedDeath=row.lifeState==='dead'?deathEvidence(row.death,row,reply.sampledAt):null;
       const candidateRecovery=ownedEvidence(row.recovery,row);
@@ -277,7 +280,7 @@ export class MaidState {
           addressExample:text(row.conversation.addressExample,140),ownerWorkCommand:text(row.conversation.ownerWorkCommand,256),
         }:null):previous?.conversation??null,
         equipment:equipmentInvalidated?null:previous?.equipment??null,equipmentAt:equipmentInvalidated?null:previous?.equipmentAt??null};
-      this.rows.set(row.maidId,next);
+      this.rows.set(maidKey,next);
       // A list may establish life before context returns the persisted recovery.
       // The recovery's stable ID must still reach the ordinary event path once.
       const changed=previous?.lifeState!==lifeState||previous?.death?.eventId!==death?.eventId
@@ -288,7 +291,7 @@ export class MaidState {
       }
     }
     if(reply.action==='inventory'&&typeof d.maidId==='string'&&object(d.equipment)){
-      const row=this.rows.get(d.maidId);
+      const row=this.rows.get(d.maidId.toLowerCase());
       if(row&&row.ownerId.toLowerCase()===reply.recipientUuid.toLowerCase()
         &&(d.ownerId===undefined||d.ownerId===row.ownerId)
         &&(!row.equipmentAt||Date.parse(reply.sampledAt)>=Date.parse(row.equipmentAt))){row.equipment=d.equipment;row.equipmentAt=reply.sampledAt;}
@@ -298,7 +301,7 @@ export class MaidState {
       text:changes.map(n=>n.text).join('\n'),urgent:changes.some(n=>n.urgent),
       meta:{maidObservations:changes.map(n=>n.meta.maidObservation)}};
     if(reply.action!=='chat-result'||typeof d.maidId!=='string')return null;
-    const row=this.rows.get(d.maidId);
+    const row=this.rows.get(d.maidId.toLowerCase());
     if(!row||row.ownerId.toLowerCase()!==reply.recipientUuid.toLowerCase())return null;
     const key=`${reply.action}:${reply.requestId}:${d.status??d.lifeState??''}`;
     if(this.notices.has(key))return null;

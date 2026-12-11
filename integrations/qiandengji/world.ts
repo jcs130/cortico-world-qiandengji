@@ -587,6 +587,10 @@ export class MymcWorld implements World {
     }
   }
 
+  disclosureSceneHint(): string | null {
+    return (this.engine as { disclosureSceneHint?: () => string | null }).disclosureSceneHint?.() ?? null;
+  }
+
   async stop(): Promise<void> {
     this.fastCombat?.stop(); this.fastCombat = null;
     this.host = null;

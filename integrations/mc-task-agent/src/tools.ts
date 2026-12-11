@@ -10,6 +10,7 @@ export const independentNames = new Set([
   ...communicationNames, 'mc_worker', 'mc_server', 'mc_goal', 'mc_map', 'mc_memory', 'mc_options', 'mc_policy',
   'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt',
   'mc_skills', 'mc_messages', 'mc_cast', 'mc_combat_tactic', 'mc_flight_plan', 'mc_railway', 'mc_photo', 'mc_visual',
+  'mc_window',
 ]);
 export const worldChoice = MINECRAFT_CHOICE_DECL;
 

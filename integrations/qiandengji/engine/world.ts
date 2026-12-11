@@ -379,7 +379,19 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const preparedSkillWithoutRule=this.preparedRuleGap();
     const gatherings=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.adventureGatherings?.current() ?? [];
     const companions=this.maids.decisionSummary(Date.now(),Array.isArray(observations)?observations as IdentityObservation[]:[],facts.decisionBoundary);
-    const present=companions.map(c=>`${c.name}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:''));
+    const nameCounts=new Map<string,number>();
+    const observedNames=new Set<string>();
+    for(const c of companions){
+      nameCounts.set(c.name,(nameCounts.get(c.name)??0)+1);
+      if(c.entityObservation)observedNames.add(c.name);
+    }
+    const present=companions.map(c=>{
+      const label=(nameCounts.get(c.name)??0)>1?`${c.name}#${c.maidId.slice(0,8)}`:c.name;
+      if(!c.entityObservation&&observedNames.has(c.name)){
+        return `${label}: 另一条同名历史登记记录，本次未在现场观察到（勿与在场同名同伴混淆）。`;
+      }
+      return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
+    });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
       parts=[{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
