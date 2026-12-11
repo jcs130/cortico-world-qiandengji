@@ -262,7 +262,9 @@ const definition = {
             const communication = communicationNames.has(tool.name);
             if (instance.worker) {
               if (tool.name === 'mc_stop') {
-                instance.worker.yieldToForeground('主脑调用 mc_stop 显式停手', 'cancel');
+                instance.worker.yieldToForeground('主脑调用 mc_stop 停手（已暂停工单并保留断点，可用 mc_worker resume 续做或 cancel 撤单）', 'pause');
+              } else if (tool.name === 'mc_escape') {
+                instance.worker.yieldToForeground('主脑调用 mc_escape 安全脱困（已暂停工单并保留断点，安全后可用 mc_worker resume 续做）', 'pause');
               } else if (tool.name === 'mc_do' && args.queue === 'now') {
                 instance.worker.yieldToForeground('主脑调用 mc_do(now) 临时接管身体', 'pause');
               }
