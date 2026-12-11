@@ -14,6 +14,7 @@ import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatS
 import { outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createMinecraftWorkerDecider, createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
 import { createPackClient, listConfiguredServers, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
+import { buildServerArrivalNotice, PLUGIN_SERVER_DISCOVERY_GUIDE, recordServerVisit, type ServerVisitLedger } from './server-onboarding.ts';
 import { PUBLIC_SERVER_PRESETS, resolvePublicConnection } from './public-profile.ts';
 import { readSetupAuth, setupAuthPanel, setupServerGuidePanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLabel, setupLamps,
   type SetupOptions } from './setup-panel.ts';
@@ -584,7 +585,7 @@ const definition = {
           instance.activityTimer = setInterval(pollActivity, ACTIVITY_POLL_MS);
           instance.activityTimer.unref();
 
-          // Detect server change (external switch OR self-service mc_server switch) and proactively notify Cormy!
+          // Detect server change (external switch OR self-service mc_server switch) or first visit to an unfamiliar server!
           const prevServer = readStateJson<LastConnectedServer>(join(context.dataDir, 'last-connected-server.json'));
           const nowServer: LastConnectedServer = {
             serverId: activeServerId,
@@ -595,37 +596,49 @@ const definition = {
             at: new Date().toISOString(),
           };
           writeStateJson(context.dataDir, 'last-connected-server.json', nowServer);
+          const visitState = recordServerVisit(
+            readStateJson<ServerVisitLedger>(join(context.dataDir, 'server-visits.json')),
+            {
+              serverId: activeServerId,
+              scope: instanceScope.scope,
+              scopeLabel: instanceScope.scopeLabel,
+              at: nowServer.at,
+            },
+          );
+          writeStateJson(context.dataDir, 'server-visits.json', visitState.ledger);
           const changedServer = Boolean(
             prevServer
             && (prevServer.scope !== nowServer.scope || (prevServer.serverId && nowServer.serverId && prevServer.serverId !== nowServer.serverId)),
           );
-          if (changedServer && prevServer) {
-            const prevLabel = prevServer.scopeLabel || prevServer.scope;
-            const newLabel = nowServer.scopeLabel;
-            const addrNote = publicServerAddress ? `（公开加入地址：${publicServerAddress}）` : '';
-            const packNote = serverPack === 'qiandengji'
-              ? '当前为千灯纪 RPG 服，已挂载 mc_guide / mc_query / mc_skills / mc_task_action 等专属工具（可查 mc_query {"query":"journal"} 或 mc_guide）。'
-              : '当前为原版/插件生存服（可用 mc_knowledge {"source":"server"} 查服规、mc_options {"intent":"inspire"} 抽灵感、mc_bag 看随身装备）。';
-            const byNote = switchMeta?.switchedBy === 'agent'
-              ? `你刚刚主动从「${prevLabel}」切换到了「${newLabel}」${switchMeta.reason ? `（理由：${switchMeta.reason}）` : ''}`
-              : `当前连接的服务器已从「${prevLabel}」切换到了「${newLabel}」`;
-            const text = `[服务器已切换] ${byNote}${addrNote}。旧服的坐标、背包、蓝图、箱子、领地和指令都属于旧服，请勿带入当前服；当前服世界数据完全独立，请以本服实时读数为准。${packNote} 可用 avatar_voice 自然跟观众说一声换服来「${newLabel}」玩啦（顺手更新直播公告栏），再开始当前服的游玩。`;
+          const arrivalText = buildServerArrivalNotice({
+            changedServer,
+            isFirstVisit: visitState.isFirstVisit,
+            prevLabel: prevServer ? (prevServer.scopeLabel || prevServer.scope) : undefined,
+            newLabel: nowServer.scopeLabel,
+            publicServerAddress,
+            serverPack,
+            switchedBy: switchMeta?.switchedBy ?? 'operator',
+            reason: switchMeta?.reason,
+          });
+          if (arrivalText) {
             void worldHost.pushEvent({
               type: OBSERVATION,
               ts: nowServer.at,
               source: context.id,
               origin: 'external',
               senderKey: context.id,
-              text: withScopePrefix(connectedScope, text),
+              text: withScopePrefix(connectedScope, arrivalText),
               meta: {
                 ...connectedScope,
                 serverSwitch: {
-                  from: prevServer.scopeLabel,
-                  fromServerId: prevServer.serverId ?? null,
+                  from: prevServer?.scopeLabel ?? null,
+                  fromServerId: prevServer?.serverId ?? null,
                   to: nowServer.scopeLabel,
                   toServerId: nowServer.serverId ?? null,
                   publicServerAddress,
                   serverPack,
+                  isFirstVisit: visitState.isFirstVisit,
+                  visits: visitState.visits,
                   switchedBy: switchMeta?.switchedBy ?? 'operator',
                 },
               },
@@ -671,7 +684,7 @@ const definition = {
                 '- 玩法手册与专注推进：mc_guide {"topic":"<id>"} 按需查全文（常用：tasks、stories、world、guild、trial、skills、combat、maids、storage、trade、flight、travel、building、protection；省略 topic 查全部 28 篇目录）。正在执行的移动/任务尽量等做完再切下一个目标，非紧急避险少用 queue:"now" 打断自己。',
                 '- 若身处村庄保护区无法破坏方块，优先推进任务/公会委托/女仆互动/副本探索或走出保护区，不要原地反复 mc_observe。',
               ].join('\n')
-            : '',
+            : PLUGIN_SERVER_DISCOVERY_GUIDE,
         };
       },
       webUi(language) {
@@ -988,7 +1001,7 @@ const definition = {
             }
             const addr = target.publicServerAddress ? `，公开地址：${target.publicServerAddress}` : '';
             return {
-              text: `已成功从「${prevLabel}」切换到「${target.label}」（${target.id}，Minecraft ${target.version}${addr}）。旧服建筑/背包/蓝图已独立保留；系统前缀与本服专属工具将在本轮结束自动刷新。你可以先用 avatar_voice 自然地告诉观众换服啦！`,
+              text: `已成功从「${prevLabel}」切换到「${target.label}」（${target.id}，Minecraft ${target.version}${addr}）。旧服建筑/背包/蓝图已独立保留；系统前缀与本服专属工具将在本轮结束自动刷新。你可以先用 avatar_voice 自然地告诉观众换服啦，并主动查查本服指南/记忆/进服公告/随身书与菜单（或请教在线玩家），摸清本服传送与特色玩法后记入 mc_memory！`,
             };
           },
         });
