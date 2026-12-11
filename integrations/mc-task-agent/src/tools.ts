@@ -6,7 +6,7 @@ import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
-export const independentNames = new Set([...communicationNames, 'mc_goal', 'mc_map', 'mc_memory', 'mc_options', 'mc_policy', 'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
+export const independentNames = new Set([...communicationNames, 'mc_worker', 'mc_goal', 'mc_map', 'mc_memory', 'mc_options', 'mc_policy', 'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
 export const worldChoice = MINECRAFT_CHOICE_DECL;
 
 // Preserve the direct game's names and SDK schemas. The remaining SDK tools

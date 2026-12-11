@@ -6,7 +6,7 @@ import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
 import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
-  resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
+  resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, createMinecraftTaskVerifier, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
@@ -260,8 +260,12 @@ const definition = {
             }
             const { body } = instance;
             const communication = communicationNames.has(tool.name);
-            if (instance.worker && (tool.name === 'mc_stop' || (tool.name === 'mc_do' && args.queue === 'now'))) {
-              instance.worker.yieldToForeground(`主脑调用 ${tool.name} 接管身体`);
+            if (instance.worker) {
+              if (tool.name === 'mc_stop') {
+                instance.worker.yieldToForeground('主脑调用 mc_stop 显式停手', 'cancel');
+              } else if (tool.name === 'mc_do' && args.queue === 'now') {
+                instance.worker.yieldToForeground('主脑调用 mc_do(now) 临时接管身体', 'pause');
+              }
             }
             let turnId: string | undefined;
             if (!independentNames.has(tool.name) && ctx.role === 'main' && ctx.round !== undefined) {
@@ -341,8 +345,11 @@ const definition = {
               if (rep?.finalScratchpad && !summary.includes(rep.finalScratchpad.slice(0, 40))) {
                 lines.push(`遗留便签: ${rep.finalScratchpad.slice(0, 220)}`);
               }
-              if (rep?.lastError && result.status !== 'completed' && result.status !== 'reported') {
+              if (rep?.lastError && result.status !== 'completed' && result.status !== 'reported' && result.status !== 'paused' && result.status !== 'waiting_window') {
                 lines.push(`末次受阻: ${rep.lastError}`);
+              }
+              if (result.status === 'paused' || result.status === 'waiting_window' || result.status === 'interrupted') {
+                lines.push(`断点已保留：可调用 mc_worker {"action":"resume","id":"${id}"} 接着推进（无需重开）。`);
               }
               void instance.workerHost.pushEvent({
                 type: OBSERVATION,
@@ -358,7 +365,7 @@ const definition = {
                   workerSteps: result.steps.length,
                   ...(rep ? { workerReport: rep } : {}),
                 },
-              }, { trigger: 'flush' }).catch(error => instance.log.warn('Minecraft worker terminal delivery failed', { id, error: String(error) }));
+              }, { trigger: result.status === 'paused' ? 'piggyback' : 'flush' }).catch(error => instance.log.warn('Minecraft worker terminal delivery failed', { id, error: String(error) }));
             },
           });
           tools.push({
@@ -369,7 +376,20 @@ const definition = {
             handler: async (args, ctx) => {
               if (!instance || active !== instance) return { text: 'Minecraft World is not connected.', failed: true };
               const res = await workerTool.handler(args, { role: ctx.role, callId: ctx.callId, signal: ctx.signal, log: ctx.log });
-              return typeof res === 'string' ? { text: res } : { text: res.text, ...(res.failed ? { failed: true as const } : {}) };
+              const base = typeof res === 'string' ? { text: res } : { text: res.text, ...(res.failed ? { failed: true as const } : {}) };
+              if (ctx.role !== 'main' || base.failed || typeof res === 'string') return base;
+              const snap = res.data as { id?: string; status?: string } | undefined;
+              if (snap?.status === 'running' && typeof snap.id === 'string') {
+                const key = createHash('sha256').update(JSON.stringify([instance.body.journal.run, 'mc_worker', snap.id])).digest('hex');
+                const isPoll = args.action === 'status' || args.action === 'wait';
+                const stepCount = worker.activeSummary()?.stepCount ?? 0;
+                return {
+                  ...base,
+                  pendingEventKey: key,
+                  ...(isPoll ? { backgroundPoll: { key, progress: stepCount } } : {}),
+                };
+              }
+              return base;
             },
           });
         }
@@ -537,15 +557,19 @@ const definition = {
                 sampledAtMs: currentFacts?.decisionStability?.sampledAtMs ?? currentFacts?.decision?.sampledAtMs });
               if (presence === 'drop') return;
               const greeting = presence && takeNearbyGreeting(presence, scope, nowMs, nearbyGreetingsOffered);
-              if (observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
+              const workerOwned = normalized.meta?.workerOwnedExecution === true
+                || Boolean(normalized.execution && active?.worker?.ownsExecution(normalized.execution.kind, normalized.execution.id));
+              const suppressWorkerSubstep = workerOwned && (normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method');
+              if (!suppressWorkerSubstep && observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
               void worldHost.pushEvent({
                 type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
                 senderKey: presence?.account ?? observation.senderKey ?? context.id,
                 text: withScopePrefix(scope, `${observation.text}${greeting ? '这是可见的近场相遇，安全时可以主动简短打招呼。' : ''}`),
                 meta: { ...scope, ...observation.meta, ...(transition ? { worldTransition: transition } : {}),
                   ...(presence ? { playerPresence: { ...presence, ...(greeting ? { greetingOpportunity: true } : {}) } } : {}),
+                  ...(workerOwned ? { workerOwnedExecution: true } : {}),
                   nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
-              }, { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
+              }, suppressWorkerSubstep ? { trigger: 'piggyback', deliver: false } : { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
               return;
             }
             const incoming = message.kind === 'incoming';
@@ -564,15 +588,21 @@ const definition = {
         const workerDecider = createMinecraftWorkerDecider(worldHost, context.secret);
         const worker = workerDecider ? new MinecraftTaskWorker(body, {
           decide: workerDecider,
+          verify: createMinecraftTaskVerifier(body),
           cooperative: true,
+          windowed: true,
           watchdogLimit: 3,
-          maxTurns: 16,
+          maxTurns: 14,
           timeoutMs: 240_000,
-          tools: ['mc_do', 'mc_observe', 'mc_bag', 'mc_queue', 'mc_check', 'mc_blueprint', 'mc_script', 'mc_options', 'mc_help', 'mc_tool_help'],
+          tools: [
+            'mc_do', 'mc_observe', 'mc_bag', 'mc_queue', 'mc_check', 'mc_blueprint',
+            'mc_script', 'mc_options', 'mc_help', 'mc_tool_help',
+            'mc_map', 'mc_memory', 'mc_policy', 'mc_escape', 'mc_review_view',
+          ],
           onEvent: event => {
             if (!current()) return;
             if (event.type === 'minecraft.task_agent.accepted') {
-              const meta = event.meta as { goal?: string };
+              const meta = event.meta as { goal?: string; resumed?: boolean };
               const goalText = typeof meta.goal === 'string' && meta.goal.trim() ? meta.goal.trim().slice(0, 120) : event.taskId;
               const scope = observedScope(instanceScope, body.status().facts);
               armScene(scope.world, event.ts, false, true);
@@ -582,15 +612,15 @@ const definition = {
                 source: context.id,
                 origin: 'external',
                 senderKey: context.id,
-                text: withScopePrefix(scope, `[MC 执行 Worker 启动] 已在后台接手推进：${goalText}`),
-                meta: { ...scope, workerTaskId: event.taskId, workerPhase: 'accepted' },
+                text: withScopePrefix(scope, `[MC 执行 Worker 启动] 已在后台${meta.resumed ? '从断点续推' : '接手推进'}：${goalText}`),
+                meta: { ...scope, workerTaskId: event.taskId, workerPhase: meta.resumed ? 'resumed' : 'accepted' },
               }, { trigger: 'piggyback' }).catch(() => {});
               return;
             }
             if (event.type !== 'minecraft.task_agent.progress') return;
             const meta = event.meta as { stage?: string; step?: { tool?: string; failed?: boolean; execution?: { phase?: string } }; stepCount?: number; steered?: string };
             const isMilestone = (meta.stage === 'terminal' || (meta.stage === 'returned' && !meta.step?.execution))
-              && typeof meta.stepCount === 'number' && meta.stepCount > 0 && (meta.stepCount === 1 || meta.stepCount % 2 === 0);
+              && typeof meta.stepCount === 'number' && meta.stepCount > 0 && meta.stepCount % 4 === 0;
             if (!isMilestone && !meta.steered) return;
             const scope = observedScope(instanceScope, body.status().facts);
             armScene(scope.world, event.ts, false, false);
@@ -605,7 +635,7 @@ const definition = {
               senderKey: context.id,
               text: withScopePrefix(scope, msg),
               meta: { ...scope, workerTaskId: event.taskId, workerProgressStep: meta.stepCount },
-            }, { trigger: 'piggyback' }).catch(() => {});
+            }, meta.steered ? { trigger: 'piggyback' } : { trigger: 'piggyback', deliver: false }).catch(() => {});
           },
         }) : undefined;
         const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),

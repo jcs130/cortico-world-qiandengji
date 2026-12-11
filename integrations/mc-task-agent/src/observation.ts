@@ -191,7 +191,8 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
   }
   if (event.type === 'minecraft.analysis' && event.meta?.analysis && typeof event.meta.analysis === 'object') {
     const receipt = event.meta.analysis as Record<string, unknown>;
-    return { type: ANALYSIS, text: bound(event.text, 1360), trigger: event.trigger ?? 'debounce' as const,
+    const maxChars = receipt.kind === 'script' || receipt.kind === 'diagnose' ? 3600 : 1600;
+    return { type: ANALYSIS, text: bound(event.text, maxChars), trigger: event.trigger ?? 'debounce' as const,
       meta: { analysis: { jobId: receipt.jobId, kind: receipt.kind, status: receipt.status } } };
   }
   if (event.type === 'minecraft.memory') {

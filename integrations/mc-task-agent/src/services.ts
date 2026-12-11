@@ -253,9 +253,19 @@ export function minecraftHostServices(host: WorldHost, secret: (name: string) =>
     signal.throwIfAborted();
     const port = host.cognition;
     if (!port) return { error: '当前人格未启用后台构思。' };
-    const result = await port.request({ brief, tools: [...tools], hint });
-    signal.throwIfAborted();
-    return result;
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason ?? new Error('Cognition request aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      const req = { brief, tools: [...tools], hint, signal } as Parameters<typeof port.request>[0];
+      const result = await Promise.race([port.request(req), aborted]);
+      signal.throwIfAborted();
+      return result;
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
   });
   return { reviewScene, cognition, draftChat };
 }
@@ -285,14 +295,17 @@ export function createMinecraftWorkerDecider(
       model,
       apiKey,
       reasoningEffort,
-      maxOutputTokens: 2200,
+      maxOutputTokens: 3200,
       onUsage: (usage, meta) => {
         if (typeof usage.inputTokens === 'number' && typeof usage.outputTokens === 'number') {
+          const cached = typeof usage.cachedTokens === 'number' && Number.isFinite(usage.cachedTokens)
+            ? Math.max(0, Math.min(usage.inputTokens, usage.cachedTokens))
+            : 0;
           host.reportUsage({
             promptTokens: usage.inputTokens,
             completionTokens: usage.outputTokens,
-            cacheHitTokens: 0,
-            cacheMissTokens: usage.inputTokens,
+            cacheHitTokens: cached,
+            cacheMissTokens: Math.max(0, usage.inputTokens - cached),
           }, { model: meta.model, label: 'Minecraft 执行 Worker' });
         }
       },
