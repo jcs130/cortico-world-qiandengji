@@ -275,7 +275,7 @@ export function createMinecraftWorkerDecider(
   secret: (name: string) => string,
   env: NodeJS.ProcessEnv = process.env,
 ): MinecraftTaskOptions['decide'] | undefined {
-  const get = (name: string) => env[name]?.trim() || undefined;
+  const get = (name: string) => env[name]?.trim() || secret(name)?.trim() || undefined;
   const model = get('CORTICO_MINECRAFT_WORKER_MODEL');
   const base = get('CORTICO_MINECRAFT_WORKER_URL');
   if (!model || !base) return undefined;
