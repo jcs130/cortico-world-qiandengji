@@ -227,8 +227,9 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
       if (reply) handleMaidReply(reply);
       return;
     }
-    // Dedupe public [附近·女仆] caption against chat-result so Web Viewer never shows double lines.
-    const pub = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,400})$/u.exec(raw.trimStart());
+    // Dedupe public [附近·女仆] or <肥鱼> caption against chat-result so Web Viewer never shows double lines.
+    const pub = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,400})$/u.exec(raw.trimStart())
+      ?? /^<([^>\r\n]{1,64})>\s+([^\r\n]{1,400})$/u.exec(raw.trimStart());
     if (pub) recordChatDedupe(pub[1].trim(), pub[2].trim());
   };
 
