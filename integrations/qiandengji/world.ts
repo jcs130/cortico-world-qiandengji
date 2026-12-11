@@ -415,7 +415,7 @@ export class MymcWorld implements World {
       workSubjects: args => activitySubjects(tool.name,args),
       handler: async (args, ctx) => {
         const guidance: string[] = [];
-        if (tool.name === 'mc_options') {
+        if (tool.name === 'mc_options' && args.intent !== 'inspire') {
           ctx.signal?.throwIfAborted();
           try {
             const result = readMinecraftOptions(this.requestFacts()?.options, args);

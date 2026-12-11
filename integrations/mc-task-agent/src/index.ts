@@ -597,10 +597,13 @@ const definition = {
           maxTurns: 14,
           timeoutMs: 240_000,
           tools: [
-            'mc_do', 'mc_observe', 'mc_bag', 'mc_queue', 'mc_check', 'mc_blueprint',
-            'mc_script', 'mc_options', 'mc_help', 'mc_tool_help',
-            'mc_map', 'mc_memory', 'mc_policy', 'mc_escape', 'mc_review_view',
-          ],
+            'do', 'observe', 'bag', 'queue', 'check', 'blueprint',
+            'script', 'options', 'help', 'tool_help',
+            'map', 'memory', 'policy', 'review_view',
+            ...(serverPack === 'qiandengji'
+              ? ['query', 'guide', 'skills', 'window', 'task_action', 'cast']
+              : ['escape']),
+          ].map(suffix => `${body.toolPrefix}_${suffix}`),
           onEvent: event => {
             if (!current()) return;
             if (event.type === 'minecraft.task_agent.accepted') {
