@@ -150,7 +150,7 @@ function historicalLesson(event: EventEnvelope, seen?: Map<string, number>) {
     ...(ref ? { lessonRef: ref, usage: '仅当确实据此调整行动，才在 mc_do 顶层带 lessonRef。效果看新回执。' } : {}) };
 }
 
-const reviewHint = '先改变方法。需要保留反例时可用 mc_memory {"action":"experience","operation":"distill","input":{"maxLessons":1}}，核对实际归类。';
+const reviewHint = '先改变方法：请勿在主循环继续原地重试，多步清障/备料/续建优先交给 mc_worker {"action":"start","role":"builder|gatherer",...} 独立专注推进，或调 mc_analyze {"op":"diagnose"} 查因。需要保留反例时可用 mc_memory {"action":"experience","operation":"distill","input":{"maxLessons":1}}，核对实际归类。';
 
 // Presentation only. Different destinations can produce the same diagnosis without
 // incrementing the body's identical-target retry counter. Never write a lesson here.
