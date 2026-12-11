@@ -1,5 +1,6 @@
 import { travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
@@ -10,9 +11,9 @@ import { readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idle
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
-import { outlines, communicationNames, independentNames, qiandengjiTools, worldChoice, worldTools } from './tools.ts';
+import { outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createMinecraftWorkerDecider, createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
-import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
+import { createPackClient, listConfiguredServers, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
 import { PUBLIC_SERVER_PRESETS, resolvePublicConnection } from './public-profile.ts';
 import { readSetupAuth, setupAuthPanel, setupServerGuidePanel, setupConfigGroup, setupConfigOptions, setupDefaults, setupLabel, setupLamps,
   type SetupOptions } from './setup-panel.ts';
@@ -52,14 +53,62 @@ function configured(cfg: Options): boolean {
   return Boolean(cfg.clientConfig?.trim() || cfg.username?.trim());
 }
 
-function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
+const AGENT_SWITCH_COOLDOWN_MS = 120_000;
+
+interface LastConnectedServer {
+  serverId?: string;
+  scope: string;
+  scopeLabel: string;
+  publicServerAddress: string | null;
+  serverPack: ServerPack;
+  at: string;
+}
+
+interface SelectedServerChoice {
+  clientConfigPath: string;
+  serverId: string;
+  switchedAt: string;
+  reason?: string;
+  switchedBy: 'agent' | 'operator';
+}
+
+function readStateJson<T>(filePath: string): T | null {
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeStateJson(dir: string, filename: string, value: unknown): void {
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, filename), JSON.stringify(value, null, 2) + '\n', 'utf8');
+  } catch { /* best-effort state persistence */ }
+}
+
+function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>, serverOverride?: string) {
   if (cfg.clientConfig.trim()) {
-    const options = loadConnectionFile(resolve(botDir, cfg.clientConfig));
+    const configPath = resolve(botDir, cfg.clientConfig);
+    let effectiveServer = serverOverride;
+    if (effectiveServer === undefined) {
+      const saved = readStateJson<SelectedServerChoice>(join(dataDir, 'selected-server.json'));
+      if (saved && saved.clientConfigPath === configPath && saved.serverId) {
+        const available = listConfiguredServers(configPath);
+        if (available.some(s => s.id === saved.serverId)) {
+          effectiveServer = saved.serverId;
+        }
+      }
+    }
+    const options = loadConnectionFile(configPath, effectiveServer);
+    const resolvedLabel = options.activeServerLabel || cfg.scopeLabel;
     return {
       options,
-      scope: minecraftScope(options.cfg, cfg.scopeLabel),
+      scope: minecraftScope(options.cfg, resolvedLabel),
       serverPack: options.serverPack,
       publicServerAddress: resolvedPublicServerAddress(options.cfg).address,
+      activeServerId: options.activeServerId,
+      configPath,
     };
   }
   const selected = resolvePublicConnection({
@@ -75,6 +124,8 @@ function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>) {
     scope,
     serverPack: selected.preset === 'qiandengji' ? 'qiandengji' as const : 'none' as const,
     publicServerAddress: resolvedPublicServerAddress(selected.cfg).address,
+    activeServerId: selected.preset,
+    configPath: undefined as string | undefined,
   };
 }
 
@@ -122,7 +173,7 @@ const definition = {
     selectedConnection(context);
   },
   describe: {
-    tools: [...worldTools, worldChoice, ...qiandengjiTools, desktopResultTool].map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
+    tools: [...worldTools, worldChoice, serverControlTool, ...qiandengjiTools, desktopResultTool].map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
     events: [
       { type: GAME_CHAT, description: { zh: '同一游戏连接收到的玩家消息。', en: 'Player message from the same game connection.' } },
       { type: CHAT_INTENT, description: { zh: '对当前角色提出、需要进入主循环的游戏行动请求。', en: 'Directed player request for an action in this game connection.' } },
@@ -137,7 +188,7 @@ const definition = {
       { type: EVIDENCE, description: { zh: '带服务器范围和动作编号的原生终态。', en: 'Scoped native action terminal with the original execution ID.' } },
     ],
   },
-  create(context): World & { disclosureSceneHint(): SceneHint } {
+  create(context): World & { disclosureSceneHint(): SceneHint; envPromptRevision(): string } {
     const { cfg } = context;
     interface ActiveBody {
       reanchorScene(): void;
@@ -145,6 +196,8 @@ const definition = {
       body: MinecraftAgentClient;
       scope: MinecraftScope;
       publicServerAddress: string | null;
+      activeServerId?: string;
+      configPath?: string;
       log: Logger;
       settings: string;
       serverPack: ServerPack;
@@ -160,6 +213,9 @@ const definition = {
       closingTurn?: Promise<void>;
     }
     let active: ActiveBody | undefined;
+    let savedHost: Parameters<World['start']>[0] | undefined;
+    let switching: Promise<void> | null = null;
+    let lastAgentSwitchAtMs = 0;
     const desktopEnabled = () => active ? Boolean(active.desktopStore) : cfg.desktopInteraction;
     function closeDecisionTurn(instance: ActiveBody) {
       if (instance.closingTurn || !instance.turnId) return instance.closingTurn;
@@ -170,12 +226,423 @@ const definition = {
         .finally(() => { instance.closingTurn = undefined; });
       return instance.closingTurn;
     }
+    async function disconnectActive() {
+      const previous = active;
+      active = undefined;
+      if (!previous) return;
+      clearInterval(previous.activityTimer);
+      previous.combatDriver?.stop();
+      await previous.worker?.close().catch(() => {});
+      await previous.body.disconnect().catch(() => {});
+    }
+    async function connectServer(
+      worldHost: Parameters<World['start']>[0],
+      serverOverride?: string,
+      switchMeta?: { switchedBy: 'agent' | 'operator'; reason?: string },
+    ) {
+      if (active) return;
+      const { options, scope: instanceScope, serverPack, publicServerAddress, activeServerId, configPath } = selectedConnection(context, serverOverride);
+      const log = worldHost.log;
+      const lease = Symbol(context.id);
+      const current = () => active?.lease === lease;
+      let pendingScene: { key: string; at: number; after: number; transition: boolean } | undefined;
+      let lastScene: SceneAnchor | undefined;
+      let transitionResample: { key: string; after: number } | undefined;
+      const armScene = (key: string | undefined, eventTime?: string, transition = false, travelChanged = false) => {
+        const now = Date.now();
+        if (!key) return;
+        const observedAt = eventTime ? Date.parse(eventTime) : NaN;
+        const after = Number.isFinite(observedAt) ? observedAt : now - 1500;
+        if (pendingScene?.key === key && now - pendingScene.at < 300_000) {
+          pendingScene.after = Math.max(pendingScene.after, after);
+          pendingScene.transition ||= transition;
+          return;
+        }
+        if (!travelChanged && lastScene?.key === key && now - lastScene.at < 10_000) return;
+        const ticket = { key, at: now, after, transition };
+        pendingScene = ticket;
+        const meta: Record<string, unknown> = { ...instanceScope, world: key };
+        worldHost.pushDeferred({
+          type: SNAPSHOT, tags: ['snapshot'], senderKey: context.id, origin: 'external', meta,
+          render: () => {
+            if (pendingScene !== ticket) return null;
+            pendingScene = undefined;
+            if (!current()) return null;
+            const status = body.status();
+            const scope = observedScope(instanceScope, status.facts);
+            const renderNow = Date.now();
+            const rawParts = status.connection?.ready === true && scope.world === key
+              ? currentSceneParts(status.facts, Math.max(ticket.after, renderNow - 1500)) : null;
+            if (!rawParts || (ticket.transition && !Object.keys(rawParts).length)) {
+              if (ticket.transition) transitionResample = { key, after: ticket.after };
+              return null;
+            }
+            const parts = { ...rawParts };
+            const workerSummary = active?.worker?.activeSummary() ?? null;
+            if (workerSummary) {
+              const goalPreview = workerSummary.goal.length > 90
+                ? workerSummary.goal.slice(0, 89) + '…' : workerSummary.goal;
+              parts.worker = `[后台任务执行中] 正在推进「${goalPreview}」（已完成 ${workerSummary.stepCount} 步${workerSummary.lastStep ? `，最近：${workerSummary.lastStep}` : ''}）`;
+              if (parts.place && parts.place.includes('我站着没动')) {
+                parts.place = parts.place.replace('我站着没动', '我正后台作业');
+              }
+            }
+            const update = formatSceneUpdate(key, parts, lastScene, renderNow, { forceFull: ticket.transition });
+            if (!update) return null;
+            lastScene = update.next;
+            Object.assign(meta, scope);
+            return `${scopePrefix(scope)} ${update.header}\n${update.text}`;
+          },
+        }, { trigger: 'piggyback' });
+      };
+      const rearmTransitionScene = (status: ReturnType<MinecraftAgentClient['status']>) => {
+        if (!transitionResample || status.connection?.ready !== true) return;
+        const sample = status.facts;
+        const sampledAt = sample?.decisionStability?.sampledAtMs ?? sample?.decision?.sampledAtMs;
+        if (typeof sampledAt !== 'number' || !Number.isFinite(sampledAt)
+          || sampledAt < Math.max(transitionResample.after, Date.now() - 1500)
+          || observedScope(instanceScope, sample).world !== transitionResample.key) return;
+        const { key, after } = transitionResample;
+        transitionResample = undefined;
+        armScene(key, new Date(after).toISOString());
+      };
+      const decisions = minecraftSystem1(cfg, worldHost, context.secret);
+      const nearbyGreetingsOffered = new Map<string, number>();
+      const recentLessons = new Map<string, number>();
+      let offeredChallenge: string | undefined;
+      let presenceTransition: { key: string | null; at: number } | undefined;
+      const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 10_000, retryAfterCueMs: 20_000,
+        recheckAfterRetryMs: 25_000, maxRechecks: 1 });
+      let idleSinceMs: number | null = null;
+      let anchor: ReturnType<typeof parkedBoat>;
+      const resetIdleClock = () => {
+        idleWake.reset();
+        idleSinceMs = null;
+        anchor = undefined;
+      };
+      let idleHeld = false;
+      let nativeIdleScope: string | undefined;
+      let recentBlock: { id: string; at: number } | undefined;
+      const noteBodyActivity = (terminalAtMs?: number, acceptedId?: string) => {
+        if (acceptedId && acceptedId === recentBlock?.id) return;
+        resetIdleClock();
+        idleSinceMs = terminalAtMs ?? null;
+        if (acceptedId) idleHeld = false;
+        recentBlock = undefined;
+      };
+      const holdIdleWake = () => {
+        resetIdleClock();
+        idleHeld = true;
+        recentBlock = undefined;
+      };
+      const body = createPackClient({
+        ...options, log, agentName: context.botName, timezone: context.timezone,
+        autoAcknowledgeBarriers: true, modelFacts: worldHost.modelFacts,
+        ...minecraftHostServices(worldHost, context.secret),
+        ...(decisions ? { decisions, decisionHistoricalContext: false } : {}),
+        resolveBlob: handle => current() ? worldHost.blob(handle) : null,
+        eventObservers: [(event, facts) => {
+          if (!current() || event.run !== body.journal.run) return;
+          const normalized = packHostEvent(event, serverPack);
+          const transition = nativeWorldTransition(normalized);
+          if (transition) {
+            recentLessons.clear();
+            const at = Date.parse(event.ts);
+            if (Number.isFinite(at) && (!presenceTransition || at >= presenceTransition.at)) {
+              presenceTransition = { key: transition.to, at };
+            }
+            transitionResample = undefined;
+            pendingScene = undefined;
+            lastScene = undefined;
+            noteBodyActivity();
+          } else if (transitionResample) rearmTransitionScene(body.status());
+          if (normalized.type === 'minecraft.task' && !idleHeld) {
+            const receipt = normalized.execution;
+            if (idleTaskEffect(normalized)) noteBodyActivity(Date.now());
+            if (receipt?.terminal && (receipt.phase === 'blocked' || receipt.phase === 'partial')) {
+              const at = Date.parse(event.ts);
+              if (Number.isFinite(at)) recentBlock = { id: receipt.id, at };
+            }
+          }
+          const message = minecraftCommunicationEvent(normalized);
+          if (!message) {
+            const observation = minecraftObservation(normalized, recentLessons);
+            if (!observation) return;
+            const currentFacts = facts();
+            const scope = observedScope(instanceScope, currentFacts,
+              transition ? { key: transition.to, source: 'vanilla-respawn' } : undefined);
+            const nowMs = Date.now();
+            const presence = scopedPlayerPresence(normalized, { scope, nowMs, transition: presenceTransition,
+              sampledAtMs: currentFacts?.decisionStability?.sampledAtMs ?? currentFacts?.decision?.sampledAtMs });
+            if (presence === 'drop') return;
+            const greeting = presence && takeNearbyGreeting(presence, scope, nowMs, nearbyGreetingsOffered);
+            const workerOwned = normalized.meta?.workerOwnedExecution === true
+              || Boolean(normalized.execution && active?.worker?.ownsExecution(normalized.execution.kind, normalized.execution.id));
+            const suppressWorkerSubstep = workerOwned && (normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method');
+            if (!suppressWorkerSubstep && observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
+            void worldHost.pushEvent({
+              type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
+              senderKey: presence?.account ?? observation.senderKey ?? context.id,
+              text: withScopePrefix(scope, `${observation.text}${greeting ? '这是可见的近场相遇，安全时可以主动简短打招呼。' : ''}`),
+              meta: { ...scope, ...observation.meta, ...(transition ? { worldTransition: transition } : {}),
+                ...(presence ? { playerPresence: { ...presence, ...(greeting ? { greetingOpportunity: true } : {}) } } : {}),
+                ...(workerOwned ? { workerOwnedExecution: true } : {}),
+                nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
+            }, suppressWorkerSubstep ? { trigger: 'piggyback', deliver: false } : { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
+            return;
+          }
+          const incoming = message.kind === 'incoming';
+          const scope = observedScope(instanceScope, facts(), message.meta.deliveryWorld);
+          if (incoming) armScene(scope.world, message.ts);
+          void worldHost.pushEvent({
+            type: incoming ? GAME_CHAT : GAME_COMMUNICATION, ts: message.ts, source: context.id, origin: message.origin,
+            senderKey: message.senderKey, text: withScopePrefix(scope, message.text),
+            meta: { ...message.meta, ...scope, nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor,
+              communicationKind: message.kind },
+          }, incoming ? { trigger: message.trigger } : { deliver: false })
+            .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
+        }],
+      }, serverPack);
+      const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
+      const workerDecider = createMinecraftWorkerDecider(worldHost, context.secret);
+      const worker = workerDecider ? new MinecraftTaskWorker(body, {
+        decide: workerDecider,
+        verify: createMinecraftTaskVerifier(body),
+        cooperative: true,
+        windowed: true,
+        watchdogLimit: 3,
+        maxTurns: 14,
+        timeoutMs: 240_000,
+        tools: [
+          'do', 'observe', 'bag', 'queue', 'check', 'blueprint',
+          'script', 'options', 'help', 'tool_help',
+          'map', 'memory', 'policy', 'review_view',
+          ...(serverPack === 'qiandengji'
+            ? ['query', 'guide', 'skills', 'window', 'task_action', 'cast']
+            : ['escape']),
+        ].map(suffix => `${body.toolPrefix}_${suffix}`),
+        onEvent: event => {
+          if (!current()) return;
+          if (event.type === 'minecraft.task_agent.accepted') {
+            const meta = event.meta as { goal?: string; resumed?: boolean };
+            const goalText = typeof meta.goal === 'string' && meta.goal.trim() ? meta.goal.trim().slice(0, 120) : event.taskId;
+            const scope = observedScope(instanceScope, body.status().facts);
+            armScene(scope.world, event.ts, false, true);
+            void worldHost.pushEvent({
+              type: OBSERVATION,
+              ts: event.ts,
+              source: context.id,
+              origin: 'external',
+              senderKey: context.id,
+              text: withScopePrefix(scope, `[MC 执行 Worker 启动] 已在后台${meta.resumed ? '从断点续推' : '接手推进'}：${goalText}`),
+              meta: { ...scope, workerTaskId: event.taskId, workerPhase: meta.resumed ? 'resumed' : 'accepted' },
+            }, { trigger: 'piggyback' }).catch(() => {});
+            return;
+          }
+          if (event.type !== 'minecraft.task_agent.progress') return;
+          const meta = event.meta as { stage?: string; step?: { tool?: string; failed?: boolean; execution?: { phase?: string } }; stepCount?: number; steered?: string };
+          const isMilestone = (meta.stage === 'terminal' || (meta.stage === 'returned' && !meta.step?.execution))
+            && typeof meta.stepCount === 'number' && meta.stepCount > 0 && meta.stepCount % 4 === 0;
+          if (!isMilestone && !meta.steered) return;
+          const scope = observedScope(instanceScope, body.status().facts);
+          armScene(scope.world, event.ts, false, false);
+          const msg = meta.steered
+            ? `[MC 执行 Worker 改单] 工单 ${event.taskId} 已接收中途纠偏：${meta.steered.slice(0, 140)}`
+            : `[MC 执行 Worker 进度] 工单 ${event.taskId} 已完成第 ${meta.stepCount} 步（最近:${meta.step?.tool ?? 'action'}，${meta.step?.failed ? '失败' : (meta.step?.execution?.phase ?? 'ok')}），后台继续推进中。`;
+          void worldHost.pushEvent({
+            type: OBSERVATION,
+            ts: event.ts,
+            source: context.id,
+            origin: 'external',
+            senderKey: context.id,
+            text: withScopePrefix(scope, msg),
+            meta: { ...scope, workerTaskId: event.taskId, workerProgressStep: meta.stepCount },
+          }, meta.steered ? { trigger: 'piggyback' } : { trigger: 'piggyback', deliver: false }).catch(() => {});
+        },
+      }) : undefined;
+      const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, activeServerId, configPath, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
+        combatDriver, worker, workerHost: worldHost, noteBodyActivity, holdIdleWake,
+        reanchorScene() {
+          const key = lastScene?.key ?? observedScope(instanceScope, body.status().facts).world;
+          lastScene = undefined;
+          if (pendingScene) {
+            pendingScene.transition = true;
+          } else if (key && !transitionResample) {
+            armScene(key, undefined, true, true);
+          }
+        },
+        ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
+      active = instance;
+      const pollActivity = () => {
+        if (!current()) return;
+        const status = body.status();
+        rearmTransitionScene(status);
+        const now = Date.now();
+        const ready = status.connection?.ready === true;
+        if (!ready) {
+          pendingScene = undefined;
+          lastScene = undefined;
+          transitionResample = undefined;
+        } else if (!pendingScene && !transitionResample) {
+          const key = observedScope(instanceScope, status.facts).world;
+          const previous = key && lastScene?.key === key ? lastScene.parts.travelOptions : undefined;
+          const previousWorker = key && lastScene?.key === key ? lastScene.parts.worker : undefined;
+          const hasWorker = Boolean(worker?.activeSummary());
+          if (key && ((previousWorker !== undefined) !== hasWorker)) {
+            armScene(key, undefined, false, true);
+          } else if (key && (previous || status.facts?.parts?.some(part => part.key === 'travelOptions'))) {
+            const parts = currentSceneParts(status.facts ?? null, now - 1500);
+            if (parts && parts.travelOptions !== previous) armScene(key, undefined, false, true);
+          }
+        }
+        const native = status.facts?.performanceActivity;
+        const sampleAge = native ? now - native.observedAt : Infinity;
+        if (!ready || !native || !Number.isFinite(sampleAge) || sampleAge < 0 || sampleAge > 2 * ACTIVITY_POLL_MS) {
+          resetIdleClock();
+          if (!ready) {
+            nativeIdleScope = undefined;
+            recentBlock = undefined;
+          }
+          return;
+        }
+        const ts = new Date(native.observedAt).toISOString();
+        const scope = observedScope(instanceScope, status.facts);
+        const dimension = scope.world ? status.facts?.world?.dimensionType : undefined;
+        const workerActive = Boolean(worker?.activeTask());
+        if (cfg.presentationActivity) {
+          const scopeId = createHash('sha256').update(JSON.stringify([body.journal.run, instanceScope.scope, native.scopeId])).digest('hex');
+          const effectiveMode = workerActive && native.mode === 'idle' ? 'busy' : native.mode;
+          void worldHost.pushEvent({ type: GAME_ACTIVITY, ts, source: context.id, origin: 'internal',
+            text: '', meta: { ...scope, ...(dimension ? { dimension } : {}),
+              performanceActivity: { ...native, mode: effectiveMode, scopeId, source: context.id } },
+          }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
+        }
+        if (!scope.world) {
+          resetIdleClock();
+          return;
+        }
+        if (idleHeld) return;
+        if (nativeIdleScope && nativeIdleScope !== native.scopeId) noteBodyActivity();
+        nativeIdleScope = native.scopeId;
+        const busy = native.mode === 'travel';
+        const boat = parkedBoat(native, scope.world);
+        if (anchor && (!boat || anchor.id !== boat.id || anchor.world !== boat.world
+          || boat.at < anchor.at || boat.at - anchor.at > 2 * ACTIVITY_POLL_MS
+          || Math.hypot(boat.x - anchor.x, boat.y - anchor.y, boat.z - anchor.z) > 0.2)) resetIdleClock();
+        if (boat) {
+          if (!anchor) {
+            resetIdleClock();
+            anchor = boat;
+          }
+          anchor.at = boat.at;
+        }
+        if ((native.mode === 'busy' || workerActive) && !boat) {
+          if (workerActive) idleSinceMs = null;
+          return;
+        }
+        if (busy) idleSinceMs = null;
+        else idleSinceMs ??= native.observedAt;
+        const work = currentIdleWork(status.facts, now);
+        const block = recentBlock && recentBlock.at <= native.observedAt
+          && native.observedAt - recentBlock.at <= 10 * 60_000 ? recentBlock : undefined;
+        const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(work?.goal || work?.blockedBuild || block) });
+        if (cue) {
+          const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
+          const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
+          armScene(scope.world, ts);
+          const contextLines = describeIdleWork(work);
+          const challenge = status.facts?.options?.options.find(o => o.id === 'core.revisit-challenge');
+          const key = challenge?.source.observedAt;
+          if (!boat && !block && challenge && key && offeredChallenge !== key) {
+            offeredChallenge = key;
+            contextLines.push(`可选的旧挑战（${key}）：${challenge.evidence[0]}。有兴趣时用 mc_options {intent:"explore"} 查历史位置，先想这次要验证什么。已有约定优先。`);
+          }
+          if (boat) contextLines.push(`仍在船上（实体 ${boat.id}），船已停稳。按目标判断下一步，先确认能否驾驶及船的归属，不要默认离船或收船。`);
+          if (block) contextLines.push(`最近未完成的原生动作 ${block.id}。现场条件没有改善时，避免原样重试。`);
+          if (cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
+          void worldHost.pushEvent({
+            type: OBSERVATION, ts, source: context.id, origin: 'external',
+            senderKey: context.id,
+            text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
+              ...contextLines].join('\n'),
+            meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
+          }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
+        }
+      };
+      try {
+        await body.connect();
+        if (current()) {
+          combatDriver?.start();
+          const connectedScope = observedScope(instanceScope, body.status().facts);
+          armScene(connectedScope.world);
+          pollActivity();
+          instance.activityTimer = setInterval(pollActivity, ACTIVITY_POLL_MS);
+          instance.activityTimer.unref();
+
+          // Detect server change (external switch OR self-service mc_server switch) and proactively notify Cormy!
+          const prevServer = readStateJson<LastConnectedServer>(join(context.dataDir, 'last-connected-server.json'));
+          const nowServer: LastConnectedServer = {
+            serverId: activeServerId,
+            scope: instanceScope.scope,
+            scopeLabel: instanceScope.scopeLabel,
+            publicServerAddress,
+            serverPack,
+            at: new Date().toISOString(),
+          };
+          writeStateJson(context.dataDir, 'last-connected-server.json', nowServer);
+          const changedServer = Boolean(
+            prevServer
+            && (prevServer.scope !== nowServer.scope || (prevServer.serverId && nowServer.serverId && prevServer.serverId !== nowServer.serverId)),
+          );
+          if (changedServer && prevServer) {
+            const prevLabel = prevServer.scopeLabel || prevServer.scope;
+            const newLabel = nowServer.scopeLabel;
+            const addrNote = publicServerAddress ? `（公开加入地址：${publicServerAddress}）` : '';
+            const packNote = serverPack === 'qiandengji'
+              ? '当前为千灯纪 RPG 服，已挂载 mc_guide / mc_query / mc_skills / mc_task_action 等专属工具（可查 mc_query {"query":"journal"} 或 mc_guide）。'
+              : '当前为原版/插件生存服（可用 mc_knowledge {"source":"server"} 查服规、mc_options {"intent":"inspire"} 抽灵感、mc_bag 看随身装备）。';
+            const byNote = switchMeta?.switchedBy === 'agent'
+              ? `你刚刚主动从「${prevLabel}」切换到了「${newLabel}」${switchMeta.reason ? `（理由：${switchMeta.reason}）` : ''}`
+              : `当前连接的服务器已从「${prevLabel}」切换到了「${newLabel}」`;
+            const text = `[服务器已切换] ${byNote}${addrNote}。旧服的坐标、背包、蓝图、箱子、领地和指令都属于旧服，请勿带入当前服；当前服世界数据完全独立，请以本服实时读数为准。${packNote} 可用 avatar_voice 自然跟观众说一声换服来「${newLabel}」玩啦（顺手更新直播公告栏），再开始当前服的游玩。`;
+            void worldHost.pushEvent({
+              type: OBSERVATION,
+              ts: nowServer.at,
+              source: context.id,
+              origin: 'external',
+              senderKey: context.id,
+              text: withScopePrefix(connectedScope, text),
+              meta: {
+                ...connectedScope,
+                serverSwitch: {
+                  from: prevServer.scopeLabel,
+                  fromServerId: prevServer.serverId ?? null,
+                  to: nowServer.scopeLabel,
+                  toServerId: nowServer.serverId ?? null,
+                  publicServerAddress,
+                  serverPack,
+                  switchedBy: switchMeta?.switchedBy ?? 'operator',
+                },
+              },
+            }, { trigger: 'flush' }).catch(error => log.warn('Minecraft server-switch notice delivery failed', { error: String(error) }));
+          }
+        }
+      } catch (error) {
+        combatDriver?.stop();
+        if (current()) {
+          active = undefined;
+          await body.disconnect().catch(cleanup => log.warn('Minecraft startup cleanup failed', { error: String(cleanup) }));
+        }
+        throw error;
+      }
+    }
     return {
       id: context.id,
       disclosureSceneHint: () => {
         const body: (MinecraftAgentClient & SceneHintSource) | undefined = active?.body;
         return body?.disclosureSceneHint?.() ?? null;
       },
+      envPromptRevision: () => `${active?.scope.scope ?? ''}|${active?.scope.scopeLabel ?? ''}|${active?.serverPack ?? ''}|${active?.publicServerAddress ?? ''}`,
       envPromptVars: () => {
         const serverAddressLine = !active
           ? ''
@@ -394,6 +861,122 @@ const definition = {
             },
           });
         }
+        tools.push({
+          ...serverControlTool,
+          handler: async (args) => {
+            const action = typeof args.action === 'string' ? args.action : '';
+            const configPath = active?.configPath ?? (cfg.clientConfig.trim() ? resolve(context.botDir, cfg.clientConfig) : undefined);
+            const configuredList = configPath ? listConfiguredServers(configPath) : [];
+            if (action === 'list') {
+              const nowMs = Date.now();
+              const cooldownRemainingSec = lastAgentSwitchAtMs > 0
+                ? Math.max(0, Math.ceil((AGENT_SWITCH_COOLDOWN_MS - (nowMs - lastAgentSwitchAtMs)) / 1000))
+                : 0;
+              return {
+                text: JSON.stringify({
+                  current: active ? {
+                    serverId: active.activeServerId ?? null,
+                    label: active.scope.scopeLabel,
+                    scope: active.scope.scope,
+                    serverPack: active.serverPack,
+                    publicServerAddress: active.publicServerAddress,
+                    connected: active.body.status().connection?.ready === true,
+                  } : null,
+                  servers: configuredList.map(s => ({
+                    id: s.id,
+                    label: s.label,
+                    version: s.version,
+                    mode: s.serverPack === 'qiandengji' ? 'RPG (千灯纪)' : '生存/原版插件服',
+                    publicServerAddress: s.publicServerAddress,
+                    current: active?.activeServerId === s.id,
+                    ...(s.notes ? { notes: s.notes } : {}),
+                  })),
+                  canSwitch: Boolean(configPath && configuredList.length >= 2 && savedHost),
+                  cooldownRemainingSec,
+                }),
+              };
+            }
+            if (action !== 'switch') {
+              return { failed: true, text: 'mc_server 的 action 仅支持 "list" 或 "switch"。' };
+            }
+            const targetId = typeof args.server === 'string' ? args.server.trim() : '';
+            const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 160) : undefined;
+            if (!targetId) {
+              return { failed: true, text: '切换服务器需传 server（先用 mc_server {"action":"list"} 查可选服务器 ID）。' };
+            }
+            if (!configPath || !savedHost) {
+              return { failed: true, text: '当前连接方式未配置多服务器列表，暂不支持自主热切。' };
+            }
+            const target = configuredList.find(s => s.id === targetId);
+            if (!target) {
+              return { failed: true, text: `未找到可切换的服务器「${targetId}」；可选：${configuredList.map(s => `${s.id}(${s.label})`).join('、') || '无'}。` };
+            }
+            if (active?.activeServerId === target.id) {
+              return { text: `你当前已经连在「${target.label}」（${target.id}），无需重复切换。` };
+            }
+            if (switching) {
+              return { failed: true, text: '正在切换服务器，请等待当前切换完成。' };
+            }
+            const elapsed = Date.now() - lastAgentSwitchAtMs;
+            if (lastAgentSwitchAtMs > 0 && elapsed < AGENT_SWITCH_COOLDOWN_MS) {
+              const waitSec = Math.ceil((AGENT_SWITCH_COOLDOWN_MS - elapsed) / 1000);
+              return { failed: true, text: `刚切换过服务器，冷却还剩 ${waitSec} 秒；先在当前服玩一会儿再换服吧。` };
+            }
+            const prevServerId = active?.activeServerId;
+            const prevLabel = active?.scope.scopeLabel ?? '旧服务器';
+            const prevChoice = readStateJson<SelectedServerChoice>(join(context.dataDir, 'selected-server.json'));
+            let switchError: unknown = null;
+            switching = (async () => {
+              try {
+                await disconnectActive();
+                writeStateJson(context.dataDir, 'selected-server.json', {
+                  clientConfigPath: configPath,
+                  serverId: target.id,
+                  switchedAt: new Date().toISOString(),
+                  ...(reason ? { reason } : {}),
+                  switchedBy: 'agent',
+                } satisfies SelectedServerChoice);
+                await connectServer(savedHost, target.id, { switchedBy: 'agent', reason });
+                lastAgentSwitchAtMs = Date.now();
+              } catch (err) {
+                switchError = err;
+                savedHost.log.warn('Agent server switch failed, rolling back to previous server', {
+                  target: target.id, prevServerId, error: String(err),
+                });
+                if (prevChoice) writeStateJson(context.dataDir, 'selected-server.json', prevChoice);
+                else if (prevServerId) {
+                  writeStateJson(context.dataDir, 'selected-server.json', {
+                    clientConfigPath: configPath,
+                    serverId: prevServerId,
+                    switchedAt: new Date().toISOString(),
+                    switchedBy: 'operator',
+                  } satisfies SelectedServerChoice);
+                }
+                if (prevServerId) {
+                  try { await connectServer(savedHost, prevServerId); } catch (rbErr) {
+                    savedHost.log.error('Rollback reconnect failed', { prevServerId, error: String(rbErr) });
+                  }
+                }
+              }
+            })();
+            try {
+              await switching;
+            } finally {
+              switching = null;
+            }
+            if (switchError) {
+              const msg = switchError instanceof Error ? switchError.message : String(switchError);
+              return {
+                failed: true,
+                text: `切换到「${target.label}」失败（${msg.slice(0, 160)}），已自动切回「${prevLabel}」。`,
+              };
+            }
+            const addr = target.publicServerAddress ? `，公开地址：${target.publicServerAddress}` : '';
+            return {
+              text: `已成功从「${prevLabel}」切换到「${target.label}」（${target.id}，Minecraft ${target.version}${addr}）。旧服建筑/背包/蓝图已独立保留；系统前缀与本服专属工具将在本轮结束自动刷新。你可以先用 avatar_voice 自然地告诉观众换服啦！`,
+            };
+          },
+        });
         if (instance?.desktopStore) {
           tools.push(desktopReceiptQuery(instance.desktopStore, instance.scope.scope, () => active === instance));
         }
@@ -417,377 +1000,13 @@ const definition = {
         });
       },
       async start(worldHost) {
-        if (active) return;
-        const { options, scope: instanceScope, serverPack, publicServerAddress } = selectedConnection(context);
-        const log = worldHost.log;
-        const lease = Symbol(context.id);
-        const current = () => active?.lease === lease;
-        let pendingScene: { key: string; at: number; after: number; transition: boolean } | undefined;
-        let lastScene: SceneAnchor | undefined;
-        let transitionResample: { key: string; after: number } | undefined;
-        const armScene = (key: string | undefined, eventTime?: string, transition = false, travelChanged = false) => {
-          const now = Date.now();
-          if (!key) return;
-          const observedAt = eventTime ? Date.parse(eventTime) : NaN;
-          const after = Number.isFinite(observedAt) ? observedAt : now - 1500;
-          if (pendingScene?.key === key && now - pendingScene.at < 300_000) {
-            pendingScene.after = Math.max(pendingScene.after, after);
-            pendingScene.transition ||= transition;
-            return;
-          }
-          if (!travelChanged && lastScene?.key === key && now - lastScene.at < 10_000) return;
-          const ticket = { key, at: now, after, transition };
-          pendingScene = ticket;
-          const meta: Record<string, unknown> = { ...instanceScope, world: key };
-          worldHost.pushDeferred({
-            type: SNAPSHOT, tags: ['snapshot'], senderKey: context.id, origin: 'external', meta,
-            render: () => {
-              if (pendingScene !== ticket) return null;
-              pendingScene = undefined;
-              if (!current()) return null;
-              const status = body.status();
-              const scope = observedScope(instanceScope, status.facts);
-              // The native engine refreshes its own facts cache. An immediate
-              // cue can arrive first. Retry a world transition once on an
-              // attested fact sample, without refreshing through a tool call.
-              const renderNow = Date.now();
-              const rawParts = status.connection?.ready === true && scope.world === key
-                ? currentSceneParts(status.facts, Math.max(ticket.after, renderNow - 1500)) : null;
-              if (!rawParts || (ticket.transition && !Object.keys(rawParts).length)) {
-                if (ticket.transition) transitionResample = { key, after: ticket.after };
-                return null;
-              }
-              const parts = { ...rawParts };
-              const workerSummary = active?.worker?.activeSummary() ?? null;
-              if (workerSummary) {
-                const goalPreview = workerSummary.goal.length > 90
-                  ? workerSummary.goal.slice(0, 89) + '…' : workerSummary.goal;
-                parts.worker = `[后台任务执行中] 正在推进「${goalPreview}」（已完成 ${workerSummary.stepCount} 步${workerSummary.lastStep ? `，最近：${workerSummary.lastStep}` : ''}）`;
-                if (parts.place && parts.place.includes('我站着没动')) {
-                  parts.place = parts.place.replace('我站着没动', '我正后台作业');
-                }
-              }
-              const update = formatSceneUpdate(key, parts, lastScene, renderNow, { forceFull: ticket.transition });
-              if (!update) return null;
-              lastScene = update.next;
-              Object.assign(meta, scope);
-              return `${scopePrefix(scope)} ${update.header}\n${update.text}`;
-            },
-          }, { trigger: 'piggyback' });
-        };
-        const rearmTransitionScene = (status: ReturnType<MinecraftAgentClient['status']>) => {
-          if (!transitionResample || status.connection?.ready !== true) return;
-          const sample = status.facts;
-          const sampledAt = sample?.decisionStability?.sampledAtMs ?? sample?.decision?.sampledAtMs;
-          if (typeof sampledAt !== 'number' || !Number.isFinite(sampledAt)
-            || sampledAt < Math.max(transitionResample.after, Date.now() - 1500)
-            || observedScope(instanceScope, sample).world !== transitionResample.key) return;
-          const { key, after } = transitionResample;
-          transitionResample = undefined;
-          armScene(key, new Date(after).toISOString());
-        };
-        const decisions = minecraftSystem1(cfg, worldHost, context.secret);
-        const nearbyGreetingsOffered = new Map<string, number>();
-        const recentLessons = new Map<string, number>();
-        let offeredChallenge: string | undefined;
-        let presenceTransition: { key: string | null; at: number } | undefined;
-        const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 10_000, retryAfterCueMs: 20_000,
-          recheckAfterRetryMs: 25_000, maxRechecks: 1 });
-        let idleSinceMs: number | null = null;
-        let anchor: ReturnType<typeof parkedBoat>;
-        const resetIdleClock = () => {
-          idleWake.reset();
-          idleSinceMs = null;
-          anchor = undefined;
-        };
-        let idleHeld = false;
-        let nativeIdleScope: string | undefined;
-        let recentBlock: { id: string; at: number } | undefined;
-        const noteBodyActivity = (terminalAtMs?: number, acceptedId?: string) => {
-          // A quick terminal can reach the event observer before its tool
-          // admission reply. Do not erase that same task's blocked outcome.
-          if (acceptedId && acceptedId === recentBlock?.id) return;
-          resetIdleClock();
-          idleSinceMs = terminalAtMs ?? null;
-          if (acceptedId) idleHeld = false;
-          recentBlock = undefined;
-        };
-        const holdIdleWake = () => {
-          resetIdleClock();
-          idleHeld = true;
-          recentBlock = undefined;
-        };
-        const body = createPackClient({
-          ...options, log, agentName: context.botName, timezone: context.timezone,
-          autoAcknowledgeBarriers: true, modelFacts: worldHost.modelFacts,
-          ...minecraftHostServices(worldHost, context.secret),
-          ...(decisions ? { decisions, decisionHistoricalContext: false } : {}),
-          resolveBlob: handle => current() ? worldHost.blob(handle) : null,
-          eventObservers: [(event, facts) => {
-            if (!current() || event.run !== body.journal.run) return;
-            const normalized = packHostEvent(event, serverPack);
-            const transition = nativeWorldTransition(normalized);
-            if (transition) {
-              recentLessons.clear();
-              const at = Date.parse(event.ts);
-              if (Number.isFinite(at) && (!presenceTransition || at >= presenceTransition.at)) {
-                presenceTransition = { key: transition.to, at };
-              }
-              transitionResample = undefined;
-              pendingScene = undefined;
-              lastScene = undefined;
-              noteBodyActivity();
-            } else if (transitionResample) rearmTransitionScene(body.status());
-            if (normalized.type === 'minecraft.task' && !idleHeld) {
-              const receipt = normalized.execution;
-              if (idleTaskEffect(normalized)) noteBodyActivity(Date.now());
-              if (receipt?.terminal && (receipt.phase === 'blocked' || receipt.phase === 'partial')) {
-                const at = Date.parse(event.ts);
-                if (Number.isFinite(at)) recentBlock = { id: receipt.id, at };
-              }
-            }
-            const message = minecraftCommunicationEvent(normalized);
-            if (!message) {
-              const observation = minecraftObservation(normalized, recentLessons);
-              if (!observation) return;
-              const currentFacts = facts();
-              const scope = observedScope(instanceScope, currentFacts,
-                transition ? { key: transition.to, source: 'vanilla-respawn' } : undefined);
-              const nowMs = Date.now();
-              const presence = scopedPlayerPresence(normalized, { scope, nowMs, transition: presenceTransition,
-                sampledAtMs: currentFacts?.decisionStability?.sampledAtMs ?? currentFacts?.decision?.sampledAtMs });
-              if (presence === 'drop') return;
-              const greeting = presence && takeNearbyGreeting(presence, scope, nowMs, nearbyGreetingsOffered);
-              const workerOwned = normalized.meta?.workerOwnedExecution === true
-                || Boolean(normalized.execution && active?.worker?.ownsExecution(normalized.execution.kind, normalized.execution.id));
-              const suppressWorkerSubstep = workerOwned && (normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method');
-              if (!suppressWorkerSubstep && observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
-              void worldHost.pushEvent({
-                type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
-                senderKey: presence?.account ?? observation.senderKey ?? context.id,
-                text: withScopePrefix(scope, `${observation.text}${greeting ? '这是可见的近场相遇，安全时可以主动简短打招呼。' : ''}`),
-                meta: { ...scope, ...observation.meta, ...(transition ? { worldTransition: transition } : {}),
-                  ...(presence ? { playerPresence: { ...presence, ...(greeting ? { greetingOpportunity: true } : {}) } } : {}),
-                  ...(workerOwned ? { workerOwnedExecution: true } : {}),
-                  nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
-              }, suppressWorkerSubstep ? { trigger: 'piggyback', deliver: false } : { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
-              return;
-            }
-            const incoming = message.kind === 'incoming';
-            const scope = observedScope(instanceScope, facts(), message.meta.deliveryWorld);
-            if (incoming) armScene(scope.world, message.ts);
-            void worldHost.pushEvent({
-              type: incoming ? GAME_CHAT : GAME_COMMUNICATION, ts: message.ts, source: context.id, origin: message.origin,
-              senderKey: message.senderKey, text: withScopePrefix(scope, message.text),
-              meta: { ...message.meta, ...scope, nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor,
-                communicationKind: message.kind },
-            }, incoming ? { trigger: message.trigger } : { deliver: false })
-              .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
-          }],
-        }, serverPack);
-        const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
-        const workerDecider = createMinecraftWorkerDecider(worldHost, context.secret);
-        const worker = workerDecider ? new MinecraftTaskWorker(body, {
-          decide: workerDecider,
-          verify: createMinecraftTaskVerifier(body),
-          cooperative: true,
-          windowed: true,
-          watchdogLimit: 3,
-          maxTurns: 14,
-          timeoutMs: 240_000,
-          tools: [
-            'do', 'observe', 'bag', 'queue', 'check', 'blueprint',
-            'script', 'options', 'help', 'tool_help',
-            'map', 'memory', 'policy', 'review_view',
-            ...(serverPack === 'qiandengji'
-              ? ['query', 'guide', 'skills', 'window', 'task_action', 'cast']
-              : ['escape']),
-          ].map(suffix => `${body.toolPrefix}_${suffix}`),
-          onEvent: event => {
-            if (!current()) return;
-            if (event.type === 'minecraft.task_agent.accepted') {
-              const meta = event.meta as { goal?: string; resumed?: boolean };
-              const goalText = typeof meta.goal === 'string' && meta.goal.trim() ? meta.goal.trim().slice(0, 120) : event.taskId;
-              const scope = observedScope(instanceScope, body.status().facts);
-              armScene(scope.world, event.ts, false, true);
-              void worldHost.pushEvent({
-                type: OBSERVATION,
-                ts: event.ts,
-                source: context.id,
-                origin: 'external',
-                senderKey: context.id,
-                text: withScopePrefix(scope, `[MC 执行 Worker 启动] 已在后台${meta.resumed ? '从断点续推' : '接手推进'}：${goalText}`),
-                meta: { ...scope, workerTaskId: event.taskId, workerPhase: meta.resumed ? 'resumed' : 'accepted' },
-              }, { trigger: 'piggyback' }).catch(() => {});
-              return;
-            }
-            if (event.type !== 'minecraft.task_agent.progress') return;
-            const meta = event.meta as { stage?: string; step?: { tool?: string; failed?: boolean; execution?: { phase?: string } }; stepCount?: number; steered?: string };
-            const isMilestone = (meta.stage === 'terminal' || (meta.stage === 'returned' && !meta.step?.execution))
-              && typeof meta.stepCount === 'number' && meta.stepCount > 0 && meta.stepCount % 4 === 0;
-            if (!isMilestone && !meta.steered) return;
-            const scope = observedScope(instanceScope, body.status().facts);
-            armScene(scope.world, event.ts, false, false);
-            const msg = meta.steered
-              ? `[MC 执行 Worker 改单] 工单 ${event.taskId} 已接收中途纠偏：${meta.steered.slice(0, 140)}`
-              : `[MC 执行 Worker 进度] 工单 ${event.taskId} 已完成第 ${meta.stepCount} 步（最近:${meta.step?.tool ?? 'action'}，${meta.step?.failed ? '失败' : (meta.step?.execution?.phase ?? 'ok')}），后台继续推进中。`;
-            void worldHost.pushEvent({
-              type: OBSERVATION,
-              ts: event.ts,
-              source: context.id,
-              origin: 'external',
-              senderKey: context.id,
-              text: withScopePrefix(scope, msg),
-              meta: { ...scope, workerTaskId: event.taskId, workerProgressStep: meta.stepCount },
-            }, meta.steered ? { trigger: 'piggyback' } : { trigger: 'piggyback', deliver: false }).catch(() => {});
-          },
-        }) : undefined;
-        const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
-          combatDriver, worker, workerHost: worldHost, noteBodyActivity, holdIdleWake,
-          reanchorScene() {
-            // Cortico keeps only the last snapshot of a type in the handoff note.
-            // Let the next delivery carry a fresh baseline without waking the model.
-            const key = lastScene?.key ?? observedScope(instanceScope, body.status().facts).world;
-            lastScene = undefined;
-            if (pendingScene) {
-              pendingScene.transition = true;
-            } else if (key && !transitionResample) {
-              armScene(key, undefined, true, true);
-            }
-          },
-          ...(cfg.desktopInteraction ? { desktopStore: worldHost.store } : {}) };
-        active = instance;
-        const pollActivity = () => {
-          if (!current()) return;
-          const status = body.status();
-          rearmTransitionScene(status);
-          const now = Date.now();
-          const ready = status.connection?.ready === true;
-          if (!ready) {
-            pendingScene = undefined;
-            lastScene = undefined;
-            transitionResample = undefined;
-          } else if (!pendingScene && !transitionResample) {
-            // Entering or leaving water (or starting/finishing a background worker) need not emit a game event.
-            // Refresh on the next delivery without waking the model or replaying IDs.
-            const key = observedScope(instanceScope, status.facts).world;
-            const previous = key && lastScene?.key === key ? lastScene.parts.travelOptions : undefined;
-            const previousWorker = key && lastScene?.key === key ? lastScene.parts.worker : undefined;
-            const hasWorker = Boolean(worker?.activeSummary());
-            if (key && ((previousWorker !== undefined) !== hasWorker)) {
-              armScene(key, undefined, false, true);
-            } else if (key && (previous || status.facts?.parts?.some(part => part.key === 'travelOptions'))) {
-              const parts = currentSceneParts(status.facts ?? null, now - 1500);
-              if (parts && parts.travelOptions !== previous) armScene(key, undefined, false, true);
-            }
-          }
-          const native = status.facts?.performanceActivity;
-          const sampleAge = native ? now - native.observedAt : Infinity;
-          if (!ready || !native || !Number.isFinite(sampleAge) || sampleAge < 0 || sampleAge > 2 * ACTIVITY_POLL_MS) {
-            resetIdleClock();
-            if (!ready) {
-              nativeIdleScope = undefined;
-              recentBlock = undefined;
-            }
-            return;
-          }
-          const ts = new Date(native.observedAt).toISOString();
-          const scope = observedScope(instanceScope, status.facts);
-          const dimension = scope.world ? status.facts?.world?.dimensionType : undefined;
-          const workerActive = Boolean(worker?.activeTask());
-          if (cfg.presentationActivity) {
-            const scopeId = createHash('sha256').update(JSON.stringify([body.journal.run, instanceScope.scope, native.scopeId])).digest('hex');
-            const effectiveMode = workerActive && native.mode === 'idle' ? 'busy' : native.mode;
-            void worldHost.pushEvent({ type: GAME_ACTIVITY, ts, source: context.id, origin: 'internal',
-              text: '', meta: { ...scope, ...(dimension ? { dimension } : {}),
-                performanceActivity: { ...native, mode: effectiveMode, scopeId, source: context.id } },
-            }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
-          }
-          if (!scope.world) {
-            resetIdleClock();
-            return;
-          }
-          if (idleHeld) return;
-          if (nativeIdleScope && nativeIdleScope !== native.scopeId) noteBodyActivity();
-          nativeIdleScope = native.scopeId;
-          // "busy" also covers brief presentation movement, read-only
-          // occupancy and safety holds. Suppress cues during that sample,
-          // but require native travel, task admission or a verified effect
-          // before restarting the progress window.
-          const busy = native.mode === 'travel';
-          // A safely parked boat can receive a decision without becoming idle
-          // for presentation. Compare with the original anchor so slow drift
-          // cannot accumulate a minute of stationary time across samples.
-          const boat = parkedBoat(native, scope.world);
-          if (anchor && (!boat || anchor.id !== boat.id || anchor.world !== boat.world
-            || boat.at < anchor.at || boat.at - anchor.at > 2 * ACTIVITY_POLL_MS
-            || Math.hypot(boat.x - anchor.x, boat.y - anchor.y, boat.z - anchor.z) > 0.2)) resetIdleClock();
-          if (boat) {
-            if (!anchor) {
-              resetIdleClock();
-              anchor = boat;
-            }
-            anchor.at = boat.at;
-          }
-          if ((native.mode === 'busy' || workerActive) && !boat) {
-            if (workerActive) idleSinceMs = null;
-            return;
-          }
-          if (busy) idleSinceMs = null;
-          else idleSinceMs ??= native.observedAt;
-          const work = currentIdleWork(status.facts, now);
-          const block = recentBlock && recentBlock.at <= native.observedAt
-            && native.observedAt - recentBlock.at <= 10 * 60_000 ? recentBlock : undefined;
-          const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(work?.goal || work?.blockedBuild || block) });
-          if (cue) {
-            const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
-            const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
-            armScene(scope.world, ts);
-            const contextLines = describeIdleWork(work);
-            const challenge = status.facts?.options?.options.find(o => o.id === 'core.revisit-challenge');
-            const key = challenge?.source.observedAt;
-            if (!boat && !block && challenge && key && offeredChallenge !== key) {
-              offeredChallenge = key;
-              contextLines.push(`可选的旧挑战（${key}）：${challenge.evidence[0]}。有兴趣时用 mc_options {intent:"explore"} 查历史位置，先想这次要验证什么。已有约定优先。`);
-            }
-            if (boat) contextLines.push(`仍在船上（实体 ${boat.id}），船已停稳。按目标判断下一步，先确认能否驾驶及船的归属，不要默认离船或收船。`);
-            if (block) contextLines.push(`最近未完成的原生动作 ${block.id}。现场条件没有改善时，避免原样重试。`);
-            if (cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
-            void worldHost.pushEvent({
-              type: OBSERVATION, ts, source: context.id, origin: 'external',
-              senderKey: context.id,
-              text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
-                ...contextLines].join('\n'),
-              meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
-            }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
-          }
-        };
-        try {
-          await body.connect();
-          if (current()) {
-            combatDriver?.start();
-            armScene(observedScope(instanceScope, body.status().facts).world);
-            pollActivity();
-            instance.activityTimer = setInterval(pollActivity, ACTIVITY_POLL_MS);
-            instance.activityTimer.unref();
-          }
-        }
-        catch (error) {
-          combatDriver?.stop();
-          if (current()) {
-            active = undefined;
-            await body.disconnect().catch(cleanup => log.warn('Minecraft startup cleanup failed', { error: String(cleanup) }));
-          }
-          throw error;
-        }
+        savedHost = worldHost;
+        await connectServer(worldHost);
       },
       async stop() {
-        const previous = active;
-        active = undefined;
-        clearInterval(previous?.activityTimer);
-        previous?.combatDriver?.stop();
-        await previous?.worker?.close().catch(() => {});
-        await previous?.body.disconnect();
+        savedHost = undefined;
+        if (switching) await switching.catch(() => {});
+        await disconnectActive();
       },
     };
   },

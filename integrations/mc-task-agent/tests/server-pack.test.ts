@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve, basename } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { EventEnvelope } from 'agent-mc-world/contracts';
-import { createPackClient, loadConnectionFile, packCall, packHostEvent, presentPackOutcome } from '../src/server-pack.ts';
+import { createPackClient, listConfiguredServers, loadConnectionFile, packCall, packHostEvent, presentPackOutcome } from '../src/server-pack.ts';
 import { qiandengjiTools, worldTools } from '../src/tools.ts';
 
 function setupFile(t: TestContext, extra: Record<string, unknown>) {
@@ -127,4 +127,51 @@ test('packHostEvent preserves social chat routing metadata across mymc to minecr
   const projected = packHostEvent(nativeEvent, 'qiandengji');
   assert.equal(projected.type, 'minecraft.communication');
   assert.deepEqual(projected.meta, routing);
+});
+
+test('listConfiguredServers and loadConnectionFile(path, serverOverride) isolate dataDir and pack per server', t => {
+  const file = setupFile(t, {
+    server: 'qiandengji',
+    servers: {
+      qiandengji: {
+        label: '千灯纪（1.21.1 RPG）',
+        host: '192.168.3.163',
+        port: 25565,
+        version: '1.21.1',
+        username: 'ag_CorMy',
+        serverPack: 'qiandengji',
+        viewerServerAddress: 'micro.kangqiang.site:25702',
+        dataDir: 'data-qdj',
+      },
+      tig: {
+        label: '小鱼的 TIG',
+        host: 'play.simpfun.cn',
+        port: 42539,
+        version: 'auto',
+        username: 'ag_cormy',
+        serverPack: 'none',
+        viewerServerAddress: 'fish.xyz.ci',
+        dataDir: 'data-tig',
+      },
+      disabled: {
+        label: '不可选测试服',
+        host: '127.0.0.1',
+        selectable: false,
+      },
+    },
+  });
+  const list = listConfiguredServers(file);
+  assert.deepEqual(list.map(s => s.id), ['qiandengji', 'tig']);
+  assert.equal(list[0]?.publicServerAddress, 'micro.kangqiang.site:25702');
+  assert.equal(list[1]?.publicServerAddress, 'fish.xyz.ci');
+
+  const qdj = loadConnectionFile(file, 'qiandengji');
+  const tig = loadConnectionFile(file, 'tig');
+  assert.equal(qdj.serverPack, 'qiandengji');
+  assert.equal(tig.serverPack, 'none');
+  assert.equal(qdj.activeServerId, 'qiandengji');
+  assert.equal(tig.activeServerId, 'tig');
+  assert.ok(qdj.dataDir.endsWith('data-qdj'));
+  assert.ok(tig.dataDir.endsWith('data-tig'));
+  assert.notEqual(qdj.dataDir, tig.dataDir);
 });

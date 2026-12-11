@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import {
   assertMinecraftReady, MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS,
-  type MinecraftClientOptions,
+  resolvedPublicServerAddress, type MinecraftClientOptions,
 } from 'agent-mc-world/client';
 import {
   loadPrivateClientConfig, mapToolRecovery, mapWorldEventNamespace,
@@ -13,27 +15,122 @@ import { MymcWorld, MYMC_DEFAULTS } from '#qiandengji';
 
 export type ServerPack = 'none' | 'qiandengji';
 
+export interface ConfiguredServerSummary {
+  id: string;
+  label: string;
+  host: string;
+  port: number;
+  version: string;
+  serverPack: ServerPack;
+  publicServerAddress: string | null;
+  notes?: string;
+  dataDir?: string;
+}
+
 function readPack(value: unknown): ServerPack {
   if (value === undefined || value === 'none') return 'none';
   if (value === 'qiandengji') return value;
   throw new Error('serverPack must be none or qiandengji.');
 }
 
-export function loadConnectionFile(path: string) {
+interface RawClientConfigFile {
+  dataDir?: string;
+  world?: {
+    server?: string;
+    servers?: Record<string, Record<string, unknown>>;
+    serverPack?: unknown;
+  };
+}
+
+function readRawClientConfig(path: string): RawClientConfigFile {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as RawClientConfigFile;
+  } catch {
+    return {};
+  }
+}
+
+export function listConfiguredServers(path: string): ConfiguredServerSummary[] {
+  const fullPath = resolve(path);
+  const raw = readRawClientConfig(fullPath);
+  const servers = raw.world?.servers;
+  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return [];
+  const baseDir = dirname(fullPath);
+  const out: ConfiguredServerSummary[] = [];
+  for (const [id, entry] of Object.entries(servers)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (entry.selectable === false) continue;
+    const host = typeof entry.host === 'string' ? entry.host.trim() : '';
+    if (!host) continue;
+    const port = typeof entry.port === 'number' && Number.isInteger(entry.port) ? entry.port : 25565;
+    const version = typeof entry.version === 'string' && entry.version.trim() ? entry.version.trim() : 'auto';
+    const label = typeof entry.label === 'string' && entry.label.trim() ? entry.label.trim() : id;
+    const serverPack = readPack(entry.serverPack);
+    const publicServerAddress = resolvedPublicServerAddress({
+      host,
+      port,
+      viewerServerAddress: typeof entry.viewerServerAddress === 'string' ? entry.viewerServerAddress : '',
+    }).address;
+    out.push({
+      id,
+      label,
+      host,
+      port,
+      version,
+      serverPack,
+      publicServerAddress,
+      ...(typeof entry.notes === 'string' && entry.notes.trim() ? { notes: entry.notes.trim() } : {}),
+      ...(typeof entry.dataDir === 'string' && entry.dataDir.trim() ? { dataDir: resolve(baseDir, entry.dataDir.trim()) } : {}),
+    });
+  }
+  return out;
+}
+
+export function loadConnectionFile(path: string, serverOverride?: string) {
+  const fullPath = resolve(path);
+  const raw = readRawClientConfig(fullPath);
   const defaults = { ...MINECRAFT_CLIENT_DEFAULTS, serverPack: 'none' as ServerPack };
-  const options = loadPrivateClientConfig<typeof defaults>(path, {
-    defaults,
-    schemaPrefix: 'worlds.minecraft.',
-    validate: assertMinecraftReady,
-    groups: [MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP],
-  });
+  const prevEnv = process.env.AGENT_MC_SERVER;
+  if (serverOverride !== undefined) process.env.AGENT_MC_SERVER = serverOverride;
+  let options: ReturnType<typeof loadPrivateClientConfig<typeof defaults>>;
+  try {
+    options = loadPrivateClientConfig<typeof defaults>(fullPath, {
+      defaults,
+      schemaPrefix: 'worlds.minecraft.',
+      validate: assertMinecraftReady,
+      groups: [MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP],
+    });
+  } finally {
+    if (serverOverride !== undefined) {
+      if (prevEnv === undefined) delete process.env.AGENT_MC_SERVER;
+      else process.env.AGENT_MC_SERVER = prevEnv;
+    }
+  }
   const cfg = options.cfg;
   // A named profile opts in separately. An omitted pack never inherits the
   // enclosing file's choice, even if the resolved hosts happen to be equal.
-  const selected = cfg.activeServer ? cfg.servers?.[cfg.activeServer] : undefined;
+  const activeServerId = cfg.activeServer;
+  const selected = activeServerId ? cfg.servers?.[activeServerId] : undefined;
+  const rawSelected = activeServerId ? raw.world?.servers?.[activeServerId] : undefined;
   const explicitPack = selected && 'serverPack' in selected ? selected.serverPack : undefined;
-  const serverPack = readPack(cfg.activeServer ? explicitPack : cfg.serverPack);
-  return { ...options, cfg: cfg.activeServer ? { ...cfg, server: cfg.activeServer, servers: undefined } : cfg, serverPack };
+  const serverPack = readPack(activeServerId ? explicitPack : cfg.serverPack);
+
+  // Per-server isolated dataDir: explicit profile dataDir wins; otherwise isolate secondary profiles cleanly.
+  let dataDir = options.dataDir;
+  if (typeof rawSelected?.dataDir === 'string' && rawSelected.dataDir.trim()) {
+    dataDir = resolve(dirname(fullPath), rawSelected.dataDir.trim());
+  } else if (activeServerId && raw.world?.servers && Object.keys(raw.world.servers).length > 1 && raw.world.server && activeServerId !== raw.world.server) {
+    dataDir = `${options.dataDir}-${activeServerId}`;
+  }
+  const activeServerLabel = typeof rawSelected?.label === 'string' && rawSelected.label.trim() ? rawSelected.label.trim() : undefined;
+  return {
+    ...options,
+    dataDir,
+    cfg: activeServerId ? { ...cfg, server: activeServerId, servers: undefined } : cfg,
+    serverPack,
+    activeServerId,
+    activeServerLabel,
+  };
 }
 
 export function createPackClient(options: MinecraftClientOptions, serverPack: ServerPack): MinecraftAgentClient {

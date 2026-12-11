@@ -6,8 +6,24 @@ import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
-export const independentNames = new Set([...communicationNames, 'mc_worker', 'mc_goal', 'mc_map', 'mc_memory', 'mc_options', 'mc_policy', 'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
+export const independentNames = new Set([...communicationNames, 'mc_worker', 'mc_server', 'mc_goal', 'mc_map', 'mc_memory', 'mc_options', 'mc_policy', 'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
 export const worldChoice = MINECRAFT_CHOICE_DECL;
+
+export const serverControlTool = {
+  name: 'mc_server',
+  tags: ['act'] as string[],
+  description: 'List configured Minecraft servers or switch to another configured server on your own (each server keeps isolated world state, inventory, blueprints, and viewer). Use action:"list" to view available servers, or action:"switch" with server:"<id>" and a brief reason.',
+  parameters: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['list', 'switch'], description: 'list = inspect configured servers; switch = disconnect current server and connect target server.' },
+      server: { type: 'string', description: 'Target server profile ID from action:"list" (required when action:"switch").' },
+      reason: { type: 'string', description: 'Brief first-person reason for switching servers (e.g. 想换去千灯纪玩副本 / 想回小鱼服继续盖城堡).' },
+    },
+    required: ['action'],
+  },
+};
 
 // Preserve the direct game's names and SDK schemas. The remaining SDK tools
 // are available to SDK and MCP consumers without filling this World prefix.
