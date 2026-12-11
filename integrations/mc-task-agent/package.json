@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-mc-task-agent",
-  "version": "0.1.0-rc.127",
+  "version": "0.1.0-rc.128",
   "type": "module",
   "description": "Multiplayer Minecraft Java World for Cortico with server presets and custom connections",
   "license": "MIT",

@@ -10,6 +10,21 @@ const DEFAULT_TLM_MODEL_IDS = ['touhou_little_maid:hakurei_reimu', 'authors_and_
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const cleanText = (v, max = 160) => typeof v === 'string' ? v.replace(/[\r\n\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
+const stripSectionCodes = v => cleanText(v, 160).replace(/§[0-9a-fk-or]/gi, '').trim();
+
+/**
+ * Extracts companion name from Qiandengji player-projected maid entities
+ * (e.g. `§b[伙伴] §f肥鱼` -> `肥鱼`).
+ */
+function companionPlayerEntityName(entity) {
+  if (!entity || entity.isValid === false || entity.type !== 'player') return '';
+  const raw = typeof entity.username === 'string' && entity.username
+    ? entity.username
+    : (typeof entity.displayName === 'string' ? entity.displayName : '');
+  const stripped = stripSectionCodes(raw);
+  const match = /^\[伙伴\]\s*(.{1,64})$/u.exec(stripped);
+  return match ? match[1].trim() : '';
+}
 
 function extractModelCandidates(row) {
   const candidates = [];
@@ -92,7 +107,7 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
               && parsed?.jarSha256 === TLM_JAR_SHA256 && isObj(parsed.models)) {
             catalog = parsed;
             if (!disposed) {
-              for (const row of records.values()) emitBound(row);
+              for (const payload of snapshot()) emit('maidAppearanceState', payload);
             }
           }
           return catalog;
@@ -110,20 +125,20 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     }
   };
 
-  const findEntity = uuid => {
+  const findEntity = row => {
+    let companionMatch = null;
     for (const entity of Object.values(bot.entities ?? {})) {
-      if (entity && entity.isValid !== false && typeof entity.uuid === 'string'
-          && entity.uuid.toLowerCase() === uuid) {
-        return entity;
+      if (!entity || entity.isValid === false || typeof entity.uuid !== 'string') continue;
+      if (entity.uuid.toLowerCase() === row.uuid) return entity;
+      if (!companionMatch && row.name && companionPlayerEntityName(entity) === row.name) {
+        companionMatch = entity;
       }
     }
-    return null;
+    return companionMatch;
   };
 
-  const buildPayload = row => {
-    if (!row || row.lifeState === 'dead') return null;
-    const entity = findEntity(row.uuid);
-    if (!entity) return null;
+  const buildPayloadForEntity = (row, entity) => {
+    if (!row || row.lifeState === 'dead' || !entity || typeof entity.uuid !== 'string') return null;
     const entry = resolveCatalogEntry(catalog, row.modelCandidates);
     const asset = entry ? {
       available: true,
@@ -139,13 +154,39 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     return {
       schemaVersion: 1,
       epoch,
-      uuid: row.uuid,
+      uuid: entity.uuid.toLowerCase(),
+      maidId: row.uuid,
       entityId: entity.id,
       name: row.name,
       modelId: entry?.modelId ?? row.modelCandidates[0] ?? null,
       sitting: row.sitting === true,
       taskId: row.taskId ?? null,
       asset,
+    };
+  };
+
+  const buildPayload = row => {
+    if (!row || row.lifeState === 'dead') return null;
+    const entity = findEntity(row);
+    return entity ? buildPayloadForEntity(row, entity) : null;
+  };
+
+  const findRecordForEntity = entity => {
+    const uuid = typeof entity?.uuid === 'string' ? entity.uuid.toLowerCase() : '';
+    if (uuid && records.has(uuid)) return records.get(uuid);
+    const compName = companionPlayerEntityName(entity);
+    if (!compName) return null;
+    for (const row of records.values()) {
+      if (row.name === compName) return row;
+    }
+    return {
+      uuid,
+      name: compName,
+      modelCandidates: [],
+      sitting: false,
+      taskId: null,
+      lifeState: 'alive',
+      updatedAt: now(),
     };
   };
 
@@ -234,21 +275,25 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
   };
 
   const onEntitySpawn = entity => {
-    const uuid = typeof entity?.uuid === 'string' ? entity.uuid.toLowerCase() : '';
-    if (!uuid) return;
-    const row = records.get(uuid);
-    if (row) emitBound(row);
+    const row = findRecordForEntity(entity);
+    if (!row) return;
+    void loadCatalog();
+    const bound = buildPayloadForEntity(row, entity);
+    if (bound) emit('maidAppearanceState', bound);
   };
 
   const onEntityGone = entity => {
     const uuid = typeof entity?.uuid === 'string' ? entity.uuid.toLowerCase() : '';
-    if (uuid && records.has(uuid)) emit('maidAppearanceRemove', { schemaVersion: 1, uuid });
+    if (!uuid) return;
+    if (records.has(uuid) || companionPlayerEntityName(entity)) {
+      emit('maidAppearanceRemove', { schemaVersion: 1, uuid });
+    }
   };
 
   const reset = () => {
     epoch = randomUUID();
     emit('maidAppearanceReset', { schemaVersion: 1 });
-    for (const row of records.values()) emitBound(row);
+    for (const payload of snapshot()) emit('maidAppearanceState', payload);
   };
 
   bot._client?.on('custom_payload', onPayload);
@@ -259,7 +304,23 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
   activeBridges.set(bot, handleMaidReply);
   for (const seeded of seededReplies.get(bot) ?? []) handleMaidReply(seeded);
 
-  const snapshot = () => [...records.values()].map(buildPayload).filter(Boolean);
+  const snapshot = () => {
+    const byEntityUuid = new Map();
+    for (const row of records.values()) {
+      const bound = buildPayload(row);
+      if (bound) byEntityUuid.set(bound.uuid, bound);
+    }
+    for (const entity of Object.values(bot.entities ?? {})) {
+      if (!entity || entity.isValid === false || typeof entity.uuid !== 'string') continue;
+      const eUuid = entity.uuid.toLowerCase();
+      if (byEntityUuid.has(eUuid)) continue;
+      const compName = companionPlayerEntityName(entity);
+      if (!compName) continue;
+      const bound = buildPayloadForEntity(findRecordForEntity(entity), entity);
+      if (bound) byEntityUuid.set(eUuid, bound);
+    }
+    return [...byEntityUuid.values()];
+  };
 
   return {
     snapshot,

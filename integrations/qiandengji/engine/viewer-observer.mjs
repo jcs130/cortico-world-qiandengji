@@ -15,14 +15,14 @@ export function createViewerObserverBridge(bot, { now = Date.now, staleMs = 12_0
     windowChanged();
   }
   let current = null, pending = null, cameraId = null, at = 0, closed = false;
-  let lastSessionSig = '', lastSkillsSig = '', lastObserverSig = '';
+  let lastSessionSig = '', lastSessionAt = 0, lastSkillsSig = '', lastObserverSig = '';
   const key = state => state?.viewerSession?.attached ? [state.viewerSession.playerUuid,
     state.viewerSession.entityId, state.viewerSession.worldUuid].join(':') : '';
   const emit = (event, value) => { for (const socket of subscribers) socket.emit(event, value); };
   function reset(reason) {
     openWindow(null);
     current = null; pending = null; at = 0;
-    lastSessionSig = ''; lastSkillsSig = ''; lastObserverSig = '';
+    lastSessionSig = ''; lastSessionAt = 0; lastSkillsSig = ''; lastObserverSig = '';
     emit('viewerSession', { mode: 'observer', attached: false, reason });
     emit('containerState', null);
     emit('skillsState', { schemaVersion: 1, mana: null, skills: [], abilities: [] });
@@ -34,7 +34,9 @@ export function createViewerObserverBridge(bot, { now = Date.now, staleMs = 12_0
     if (key(current) !== key(state)) emit('containerState', null);
     current = state; pending = null; at = now();
     const sessionSig = JSON.stringify(session);
-    if (sessionSig !== lastSessionSig) { lastSessionSig = sessionSig; emit('viewerSession', session); }
+    if (sessionSig !== lastSessionSig || (session.attached && at - lastSessionAt >= 5_000)) {
+      lastSessionSig = sessionSig; lastSessionAt = at; emit('viewerSession', session);
+    }
     if (!session.attached || !session.windowOpen) emit('containerState', null);
     const skillsSig = JSON.stringify(state);
     if (skillsSig !== lastSkillsSig) { lastSkillsSig = skillsSig; emit('skillsState', state); }

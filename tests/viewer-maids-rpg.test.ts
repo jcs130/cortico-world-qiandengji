@@ -132,4 +132,34 @@ describe('Qiandengji Web Viewer maid bridge & RPG skills state', () => {
       bridge.dispose();
     }
   });
+
+  it('binds Qiandengji player-projected companion NPCs (§b[伙伴] §f肥鱼) by live entity UUID even before maid list arrives', async () => {
+    const owner = '822d173a-7181-3b9b-be60-804f29b24ecc';
+    const npcUuid = 'e1f6f2b0-5944-3801-8aab-34d5870d6876';
+    const bot = Object.assign(new EventEmitter(), {
+      player: { uuid: owner },
+      _client: Object.assign(new EventEmitter(), { uuid: owner }),
+      entities: {
+        89300: { id: 89300, type: 'player', name: 'player', username: '§b[伙伴] §f肥鱼', uuid: npcUuid, isValid: true },
+      },
+    });
+    const assetsDir = 'I:\\Cormy\\assets\\live-viewer\\1.21.1';
+    const hasCatalog = existsSync(`${assetsDir}\\tlm-bedrock-catalog\\catalog.json`);
+    const bridge = createViewerMaidBridge(bot as never, { assetsDir: hasCatalog ? assetsDir : '' });
+    try {
+      const emitted: Array<[string, any]> = [];
+      const socket = { emit: (name: string, payload: unknown) => emitted.push([name, payload]) };
+      const unsub = bridge.subscribeSocket(socket as never);
+      await new Promise(r => setTimeout(r, 30));
+      const states = emitted.filter(([n]) => n === 'maidAppearanceState').map(([, p]) => p);
+      expect(states.length).toBeGreaterThanOrEqual(1);
+      expect(states.at(-1)).toMatchObject({ uuid: npcUuid, entityId: 89300, name: '肥鱼' });
+      if (hasCatalog) {
+        expect(states.at(-1).asset).toMatchObject({ available: true, format: 'tlm-bedrock-original' });
+      }
+      unsub();
+    } finally {
+      bridge.dispose();
+    }
+  });
 });
