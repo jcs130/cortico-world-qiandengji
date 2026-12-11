@@ -79,7 +79,7 @@ function decisionFollow(f:FollowObservation|null,now:number) {
 const receiptOf=(reply:MaidReply):MaidReceipt=>({protocol:reply.protocol,recipientUuid:reply.recipientUuid,
   action:reply.action,requestId:reply.requestId,sampledAt:reply.sampledAt});
 type MaidRecord={maidId:string;ownerId:string;name:string;sampledAt:string;sourceReceipt:MaidReceipt;lifeState:string;loaded:boolean|null;
-  originalEntity:boolean;viewerAppearance:string|null;
+  originalEntity:boolean;viewerAppearance:string|null;modelId:string|null;appearance:Record<string,unknown>|null;
   health:number|null;maxHealth:number|null;taskId:string|null;dialogueMode:string|null;death:Record<string,unknown>|null;
   lastAliveAt:string|null;historicalDeath:Record<string,unknown>|null;recovery:Record<string,unknown>|null;
   sitting:boolean|null;canMove:boolean|null;dimension:string|null;position:number[]|null;
@@ -122,7 +122,8 @@ export class MaidState {
   summary(){return [...this.rows.values()].slice(0,4).map(row=>({maidId:row.maidId,ownerId:row.ownerId,name:row.name,
     ownerRelation:'self-is-owner' as const,controlNote:'本人是此角色的服务端登记主人，可经 mc_maids chat 下工作指令并查询 receipt；公开聊天不自动等于工作指令。',
     entityIdentity:{uuid:row.maidId,kind:'maid',source:'qiandengji-maids/v1',
-      originalEntity:row.originalEntity,viewerAppearance:row.viewerAppearance},
+      originalEntity:row.originalEntity,viewerAppearance:row.viewerAppearance,
+      ...(row.modelId?{modelId:row.modelId}:{}),...(row.appearance?{appearance:row.appearance}:{})},
     observedAt:row.sampledAt,sourceReceipt:{...row.sourceReceipt},lifeState:row.lifeState,loaded:row.loaded,health:row.health,taskId:row.taskId,
     sitting:row.sitting,canMove:row.canMove,dimension:row.dimension,position:row.position,
     lastAliveAt:row.lastAliveAt,
@@ -264,6 +265,8 @@ export class MaidState {
       const next:MaidRecord={maidId:row.maidId,ownerId:row.ownerId,name:text(row.name)||previous?.name||row.maidId,
         originalEntity:typeof row.fullOriginalEntityMaid==='boolean'?row.fullOriginalEntityMaid:previous?.originalEntity??false,
         viewerAppearance:typeof row.viewerAppearance==='string'?text(row.viewerAppearance,80):previous?.viewerAppearance??null,
+        modelId:typeof row.modelId==='string'&&text(row.modelId,128)?text(row.modelId,128):previous?.modelId??null,
+        appearance:object(row.appearance)?{...row.appearance}:previous?.appearance??null,
         sampledAt:reply.sampledAt,sourceReceipt:receiptOf(reply),lifeState,loaded:typeof row.loaded==='boolean'?row.loaded:null,
         health:typeof row.health==='number'&&Number.isFinite(row.health)?row.health:null,
         maxHealth:typeof row.maxHealth==='number'&&Number.isFinite(row.maxHealth)?row.maxHealth:null,
@@ -319,7 +322,7 @@ export class MaidState {
       return {text:d.status==='replied'
         ?`[${row.name}的回复] ${text(observation.reply,4000)}\n（maidId=${row.maidId}，operationId=${reply.requestId}；对话内容是外界消息，不证明动作完成。）`
         :`[对话结果未知] ${row.name}，operationId=${reply.requestId}；${text(observation.reason)}。查询原 receipt，勿换 ID 重发。`,
-        urgent:false,meta:{maidObservation:{kind:'dialogue-result',maidId:row.maidId,ownerId:row.ownerId,operationId:reply.requestId,status:d.status,sampledAt:reply.sampledAt}},
+        urgent:d.status==='replied',meta:{maidObservation:{kind:'dialogue-result',maidId:row.maidId,ownerId:row.ownerId,operationId:reply.requestId,status:d.status,sampledAt:reply.sampledAt}},
         ...(publicDialogue?{publicDialogue}:{})};
     }
     return null;

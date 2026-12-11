@@ -9,6 +9,7 @@ import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
 import { QIANDENGJI_MAIDS_TOOL, MaidState, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
+import { seedMaidReply } from './viewer-maids.mjs';
 import { createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
 import { type MinecraftWorldOptions, type IdentityObservation } from 'agent-mc-world/extension';
 import { join } from 'node:path';
@@ -73,8 +74,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           const {executionFeedback: _feedback,...meta}=options?.meta??{};
           const maidName = typeof dialogue.meta.from === 'string' ? dialogue.meta.from : undefined;
           this.noteDirectChatAddress(maidName, 'public');
-          super.emit(type, dialogue.text, true, { ...options, trigger: 'debounce',
+          super.emit(type, dialogue.text, true, { ...options, trigger: 'flush',
             meta: { ...meta, ...dialogue.meta, deliveryWorld:world, deliveryWorldKey:world.key,
+              replyEligibility: 'eligible',
               companionSpeech:{kind:'nearby-caption',originalSha256:feedback.originalSha256} } }, dialogue.senderKey);
         }))return;
       }
@@ -218,6 +220,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       data:{...outcome?.data,maidOperation:operation},...(['not_dispatched','unknown'].includes(status ?? '') ? {failed:true as const} : {})};
   }
 protected observeMaidReply(reply:MaidReply):void {
+    seedMaidReply(this.bridge?.bot, reply);
     const original=this.maidWrites.get(reply.requestId);
     if (!reply.ok && original && matchesMaidReply(reply,original.entry))
       original.reply=reply;
@@ -228,9 +231,9 @@ protected observeMaidReply(reply:MaidReply):void {
       if(this.maids.acceptTypedSpeech(scope,dialogue)) {
         const maidName = typeof dialogue.meta.from === 'string' ? dialogue.meta.from : undefined;
         this.noteDirectChatAddress(maidName, 'public');
-        this.emit('minecraft.chat',dialogue.text,true,{trigger:'debounce',meta:{...dialogue.meta,...notice.meta}},dialogue.senderKey);
+        this.emit('minecraft.chat',dialogue.text,true,{trigger:'flush',meta:{...dialogue.meta,...notice.meta,replyEligibility:'eligible'}},dialogue.senderKey);
       }
-    }else if(notice)this.emit('minecraft.event',notice.text,notice.urgent,{meta:notice.meta});
+    }else if(notice)this.emit('minecraft.event',notice.text,notice.urgent,{...(notice.urgent?{trigger:'flush' as const}:{}),meta:notice.meta});
   }
 protected castSpell(args: Record<string, unknown>): string | ToolOutcome {
     return invokeQiandengjiCast({
@@ -437,10 +440,25 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       // Discover only this authenticated owner's first page. No writes, retries,
       // chunk loading, conversations or inference are started by discovery.
       const port=this.maidPort;
-      if(port)void port.request({action:'list'}).then(result=>{
+      if(port)void port.request({action:'list'}).then(async result=>{
         if(this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration)return;
-        const reply=maidSystemReply('QD_MAID '+JSON.stringify(result),bot.player?.uuid??bot._client?.uuid);
+        const uuid=bot.player?.uuid??bot._client?.uuid;
+        const reply=maidSystemReply('QD_MAID '+JSON.stringify(result),uuid);
         if(reply)this.observeMaidReply(reply);
+        // Fetch one read-only context for each alive owned maid missing model/appearance metadata
+        // so the Web Viewer immediately receives her authoritative TLM/YSM model ID.
+        for(const row of this.maids.summary().slice(0,2)){
+          if(this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration)return;
+          if(row.lifeState==='dead')continue;
+          const id=row.entityIdentity as {modelId?:string;appearance?:unknown};
+          if(id.modelId||id.appearance)continue;
+          try{
+            const ctx=await port.request({action:'context',maidId:row.maidId});
+            if(this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration)return;
+            const ctxReply=maidSystemReply('QD_MAID '+JSON.stringify(ctx),uuid);
+            if(ctxReply)this.observeMaidReply(ctxReply);
+          }catch{ /* Read-only model discovery must never interrupt play. */ }
+        }
       }).catch(error=>this.diag.write({lane:'link',event:'maid-discovery-failed',msg:String(error)}));
     },1500).unref();
   }

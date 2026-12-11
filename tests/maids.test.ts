@@ -93,15 +93,20 @@ it('does not promote an untrusted or unloaded speaker caption, or forward one af
   try{
     f.emit(undefined,executionFeedbackContext('another original'));
     f.bot.entities[2].isValid=false;
+    // Mark maid dead so an unloaded/dead speaker caption is not promoted.
+    (f.engine as any).observeMaidReply(reply('context',{...context,lifeState:'dead',death:{maidId:id,ownerId:owner,eventId:'d-1',diedAt:at,evidence:'original_tlm_death_event'}}));
+    f.pushEvent.mockClear();
     f.emit();
-    expect(f.pushEvent.mock.calls).toEqual(Array.from({length:2},()=>[expect.objectContaining({
+    expect(f.pushEvent.mock.calls).toEqual([[expect.objectContaining({
       senderKey:'minecraft',meta:expect.objectContaining({channel:'system'}),
-    }),expect.anything()]));
+    }),expect.anything()]]);
+    (f.engine as any).observeMaidReply(reply('context',{...context,lifeState:'alive'},'query-alive',new Date(Date.parse(at)+1000).toISOString()));
+    f.pushEvent.mockClear();
     f.bot.entities[2].isValid=true;
     f.emit();
     f.bot._client.emit('respawn',{worldState:{name:'trial:desert'}});
     await vi.advanceTimersByTimeAsync(500);
-    expect(f.pushEvent).toHaveBeenCalledTimes(2);
+    expect(f.pushEvent).toHaveBeenCalledTimes(0);
   }finally{f.dispose();vi.useRealTimers();}
 });
 it('joins current companion perception by UUID and invalidates pre-teleport geometry without inferring absence',()=>{
@@ -159,9 +164,9 @@ it('delivers only authenticated public companion replies as replyable chat, reta
     observation:{maidId:id,conversation:'nearby_visitor',reply:'我很好，可以一起走走。'}},'near-1');
   (engine as any).observeMaidReply(publicReply);
   expect(emit).toHaveBeenCalledTimes(1);
-  expect(emit.mock.calls[0]).toEqual(['minecraft.chat','[MC 同伴] 同行者: 我很好，可以一起走走。',false,
-    {meta:expect.objectContaining({from:'同行者',body:'我很好，可以一起走走。',senderUuid:id,senderKind:'companion',channel:'public',
-      identityEvidence:'qiandengji-maids/v1',chatChannel:'nearby',maidOperationId:'near-1'})},`maid:${id}`]);
+  expect(emit.mock.calls[0]).toEqual(['minecraft.chat','[MC 同伴] 同行者: 我很好，可以一起走走。',true,
+    {trigger:'flush',meta:expect.objectContaining({from:'同行者',body:'我很好，可以一起走走。',senderUuid:id,senderKind:'companion',channel:'public',
+      identityEvidence:'qiandengji-maids/v1',chatChannel:'nearby',maidOperationId:'near-1',replyEligibility:'eligible'})},`maid:${id}`]);
   expect((emit.mock.calls[0][3] as any).meta).not.toHaveProperty('uname');
   (engine as any).observeMaidReply(publicReply);expect(emit).toHaveBeenCalledTimes(1);
   (engine as any).observeMaidReply(reply('chat-result',{maidId:id,operationId:'owner-1',status:'replied',observation:{reply:'主人的私聊内容'}},'owner-1'));

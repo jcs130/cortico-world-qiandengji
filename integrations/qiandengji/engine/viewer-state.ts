@@ -1,4 +1,5 @@
 import { createViewerAppearanceBridge } from './viewer-appearance.mjs';
+import { createViewerMaidBridge } from './viewer-maids.mjs';
 import { createViewerObserverBridge } from './viewer-observer.mjs';
 import { viewerCastCommand, viewerCastResult } from './viewer-cast.ts';
 import type { ViewerSkills } from 'agent-mc-world/extension';
@@ -95,9 +96,35 @@ export function parseSkillsPayload(channel: unknown, data: unknown): ViewerSkill
         ? { icon: icon.replace(/^minecraft:/, '') } : {}) };
   });
   if (abilities.some((entry) => !entry)) return null;
+  const rawRpg = (input.rpg && typeof input.rpg === 'object' && !Array.isArray(input.rpg))
+    ? input.rpg as Record<string, unknown>
+    : (profession && typeof profession === 'object' && !Array.isArray(profession) ? profession : null);
+  const rpg = rawRpg ? (() => {
+    const className = readName(rawRpg.className ?? rawRpg.displayName ?? rawRpg.combat ?? rawRpg.class, 64);
+    const combat = readName(rawRpg.combat ?? rawRpg.class, 48);
+    const level = bounded(rawRpg.level, 0, 100_000);
+    const xpProgress = bounded(rawRpg.xpProgress, 0, 1_000_000_000);
+    const xpRequired = bounded(rawRpg.xpRequired, 0, 1_000_000_000);
+    const skillPoints = bounded(rawRpg.skillPoints, 0, 100_000);
+    const activeSkill = readName(rawRpg.activeSkill ?? rawRpg.activeSpell, 64);
+    const econ = rawRpg.economy && typeof rawRpg.economy === 'object' ? rawRpg.economy as Record<string, unknown> : null;
+    const balance = bounded(econ?.balance ?? rawRpg.balance, 0, 1_000_000_000);
+    if (!className && level === null) return null;
+    return {
+      ...(className ? { className } : {}),
+      ...(combat ? { combat } : {}),
+      ...(level !== null ? { level } : {}),
+      ...(xpProgress !== null ? { xpProgress } : {}),
+      ...(xpRequired !== null ? { xpRequired } : {}),
+      ...(skillPoints !== null ? { skillPoints } : {}),
+      ...(activeSkill ? { activeSkill } : {}),
+      ...(balance !== null ? { balance } : {}),
+    };
+  })() : null;
   return { schemaVersion: 1, mana: current !== null && max !== null && max > 0 && current <= max ? { current, max } : null,
     skills: skills as ViewerSkills['skills'],
-    abilities: [...new Map((abilities as ViewerSkills['abilities']).map(a => [a.id, a])).values()] };
+    abilities: [...new Map((abilities as ViewerSkills['abilities']).map(a => [a.id, a])).values()],
+    ...(rpg ? { rpg } : {}) };
 }
 function matchingAbility(abilities: ViewerSkills['abilities'], id: string) {
   const exact = abilities.find((entry) => entry.id === id);
@@ -117,6 +144,7 @@ export function mergeViewerSkillState(previous: ViewerSkills | null, next: Viewe
   return { ...next,
     mana: authoritative || !agentStateSeen ? next.mana : previous?.mana ?? null,
     skills: next.skills.length ? next.skills : previous?.skills ?? [],
+    rpg: next.rpg ?? previous?.rpg ?? null,
     abilities, source: 'plugin', observedAt: Date.now() };
 }
 export function mergeViewerSpellCatalogue(previous: ViewerSkills | null,
@@ -160,6 +188,6 @@ export function parseViewerCustomEvent(channel: unknown, data: unknown): ViewerC
     body: row.body, tone: tones.has(String(row.tone)) ? row.tone as ViewerCustomEvent['tone'] : 'arcane',
     ...(position ? { position } : {}) };
 }
-export const serverViewerProtocol: ViewerServerProtocol = { createAppearance: createViewerAppearanceBridge, createObserver: createViewerObserverBridge, castCommand:viewerCastCommand,castResult:viewerCastResult,stateChannel: VIEWER_STATE_CHANNEL, parseSkillsPayload, manaSnapshotFromText, spellCatalogueFromText, mergeViewerSkillState, mergeViewerSpellCatalogue, parseViewerCustomEvent };
+export const serverViewerProtocol: ViewerServerProtocol = { createAppearance: createViewerAppearanceBridge, createMaids: createViewerMaidBridge, createObserver: createViewerObserverBridge, castCommand:viewerCastCommand,castResult:viewerCastResult,stateChannel: VIEWER_STATE_CHANNEL, parseSkillsPayload, manaSnapshotFromText, spellCatalogueFromText, mergeViewerSkillState, mergeViewerSpellCatalogue, parseViewerCustomEvent };
 
 const point = (x:unknown,y:unknown,z:unknown) => finite(x) && finite(y) && finite(z) ? {x,y,z} : null;
