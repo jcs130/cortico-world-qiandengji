@@ -102,7 +102,7 @@ function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>, ser
       }
     }
     const options = loadConnectionFile(configPath, effectiveServer);
-    const resolvedLabel = options.activeServerLabel || cfg.scopeLabel;
+    const resolvedLabel = options.activeServerLabel || options.activeServerId || cfg.scopeLabel;
     return {
       options,
       scope: minecraftScope(options.cfg, resolvedLabel),
@@ -420,11 +420,11 @@ const definition = {
         maxTurns: 14,
         timeoutMs: 240_000,
         tools: [
-          'do', 'observe', 'bag', 'queue', 'check', 'blueprint',
+          'do', 'observe', 'bag', 'window', 'queue', 'check', 'blueprint',
           'script', 'options', 'help', 'tool_help',
           'map', 'memory', 'policy', 'review_view',
           ...(serverPack === 'qiandengji'
-            ? ['query', 'query_receipt', 'guide', 'skills', 'window', 'task_action', 'cast', 'maids', 'combat_tactic', 'flight_plan', 'railway']
+            ? ['query', 'query_receipt', 'guide', 'skills', 'task_action', 'cast', 'maids', 'combat_tactic', 'flight_plan', 'railway']
             : ['escape']),
         ].map(suffix => `${body.toolPrefix}_${suffix}`),
         onEvent: event => {

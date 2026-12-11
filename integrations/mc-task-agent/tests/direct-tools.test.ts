@@ -4,11 +4,23 @@ import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
 import { compactToolSchema } from 'agent-mc-world/client';
 import definition from '../src/index.ts';
 
+import { worldTools, qiandengjiTools } from '../src/tools.ts';
+
 const baseRequired = [
   'mc_analyze', 'mc_bag', 'mc_blocked', 'mc_blueprint', 'mc_blueprint_submit', 'mc_chat', 'mc_check', 'mc_command', 'mc_desktop_result', 'mc_do', 'mc_escape',
-  'mc_goal', 'mc_help', 'mc_knowledge', 'mc_life', 'mc_map', 'mc_memory', 'mc_observe', 'mc_options', 'mc_policy', 'mc_queue',
-  'mc_review_view', 'mc_scout', 'mc_script', 'mc_social', 'mc_stop', 'mc_svc', 'mc_tool_help', 'mc_view_map', 'mc_voice',
+  'mc_goal', 'mc_help', 'mc_knowledge', 'mc_life', 'mc_map', 'mc_memory', 'mc_messages', 'mc_observe', 'mc_options', 'mc_policy', 'mc_queue',
+  'mc_review_view', 'mc_scout', 'mc_script', 'mc_social', 'mc_stop', 'mc_svc', 'mc_tool_help', 'mc_view_map', 'mc_voice', 'mc_window',
 ];
+
+test('non-Qiandengji worldTools include generic mc_messages/mc_window and exclude all Qiandengji-only RPG tools', () => {
+  const genericNames = new Set(worldTools.map(t => t.name));
+  assert.ok(genericNames.has('mc_messages'));
+  assert.ok(genericNames.has('mc_window'));
+  for (const rpgOnly of ['mc_cast', 'mc_combat_tactic', 'mc_guide', 'mc_maids', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_task_action']) {
+    assert.ok(!genericNames.has(rpgOnly), `${rpgOnly} must NOT leak into generic non-Qiandengji worldTools`);
+    assert.ok(qiandengjiTools.some(t => t.name === rpgOnly), `${rpgOnly} must remain in qiandengjiTools`);
+  }
+});
 
 test('the World declares the union of direct gameplay and explicit Qiandengji pack tools', () => {
   const exposed = definition.describe?.tools ?? [];

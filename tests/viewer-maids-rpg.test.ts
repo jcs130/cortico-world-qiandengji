@@ -157,6 +157,17 @@ describe('Qiandengji Web Viewer maid bridge & RPG skills state', () => {
       if (hasCatalog) {
         expect(states.at(-1).asset).toMatchObject({ available: true, format: 'tlm-bedrock-original' });
       }
+      // Scoped system-chat classifier: suppresses QD_*, promotes known maid <肥鱼>, NEVER mislabels <Server> or real players
+      expect(bridge.classifySystemChat?.('QD_MAID {"schemaVersion":1}')).toBe('suppress');
+      expect(bridge.classifySystemChat?.('<肥鱼> 欢迎回来！')).toEqual({
+        kind: 'chat',
+        sender: '肥鱼',
+        body: '欢迎回来！',
+        text: '[伙伴] 肥鱼: 欢迎回来！',
+        senderKind: 'companion',
+      });
+      expect(bridge.classifySystemChat?.('<Server> Restarting soon')).toBeNull();
+      expect(bridge.classifySystemChat?.('<[VIP] Alice> hi')).toBeNull();
       unsub();
     } finally {
       bridge.dispose();

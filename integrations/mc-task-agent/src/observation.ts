@@ -21,7 +21,7 @@ const SCENE_PARTS = new Set([
 ]);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
-const playerAccount = /^[A-Za-z0-9_]{1,16}$/u;
+const playerAccount = /^[.*]?[\p{L}\p{N}_.-]{1,16}$/u;
 const playerPresenceKinds = new Set(['entered', 'visible', 'close', 'moved', 'looking', 'crouch', 'wave', 'arm_swing']);
 const presenceAgeMs = 10_000;
 const sceneAgeMs = 2_500;

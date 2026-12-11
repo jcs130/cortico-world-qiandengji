@@ -322,8 +322,56 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     return [...byEntityUuid.values()];
   };
 
+  const isKnownPlayerName = name => {
+    const lower = name.toLowerCase();
+    for (const key of Object.keys(bot.players ?? {})) {
+      if (key.toLowerCase() === lower) return true;
+    }
+    return false;
+  };
+
+  const isKnownCompanionName = name => {
+    for (const row of records.values()) {
+      if (row.name === name) return true;
+    }
+    for (const entity of Object.values(bot.entities ?? {})) {
+      if (companionPlayerEntityName(entity) === name) return true;
+    }
+    return false;
+  };
+
+  /**
+   * Qiandengji-scoped system chat classifier passed into modern-viewer's viewerChatPacket:
+   * - suppresses raw QD_* protocol lines
+   * - promotes `[附近·女仆] Name: body` to companion chat
+   * - promotes `<Name> body` ONLY when Name matches a known observed maid/companion (never real players or <Server>)
+   */
+  const classifySystemChat = rawText => {
+    if (disposed || typeof rawText !== 'string') return null;
+    const trimmed = rawText.trimStart();
+    if (/^QD_[A-Z0-9_]+(?:\s|$)/.test(trimmed)) return 'suppress';
+    const maidMatch = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,500})$/u.exec(trimmed);
+    if (maidMatch) {
+      const sender = maidMatch[1].trim();
+      const body = maidMatch[2].trim();
+      if (sender && body) {
+        return { kind: 'chat', sender, body, text: `[伙伴] ${sender}: ${body}`, senderKind: 'companion' };
+      }
+    }
+    const angleMatch = /^<([^>\r\n]{1,64})>\s+([^\r\n]{1,500})$/u.exec(trimmed);
+    if (angleMatch) {
+      const sender = angleMatch[1].trim();
+      const body = angleMatch[2].trim();
+      if (sender && body && !isKnownPlayerName(sender) && isKnownCompanionName(sender)) {
+        return { kind: 'chat', sender, body, text: `[伙伴] ${sender}: ${body}`, senderKind: 'companion' };
+      }
+    }
+    return null;
+  };
+
   return {
     snapshot,
+    classifySystemChat,
     async resolveAsset(hash) {
       if (disposed || !catalogDir || !SHA256.test(hash ?? '')) return null;
       await loadCatalog();

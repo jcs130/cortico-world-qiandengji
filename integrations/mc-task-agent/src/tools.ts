@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { MINECRAFT_TOOL_DECLS, minecraftLifeTool } from 'agent-mc-world/extension';
+import { MESSAGE_TOOL, MINECRAFT_TOOL_DECLS, minecraftLifeTool } from 'agent-mc-world/extension';
 import { deferToolParameters, compactToolSchema, MINECRAFT_CHOICE_DECL, type CompactCatalogOptions } from 'agent-mc-world/client';
 import { MYMC_TOOL_DECLS } from '#qiandengji';
 import { SERVER_TOOLS } from '#qiandengji/engine';
@@ -24,7 +24,7 @@ export const serverControlTool = {
     properties: {
       action: { type: 'string', enum: ['list', 'switch'], description: 'list = inspect configured servers; switch = disconnect current server and connect target server.' },
       server: { type: 'string', description: 'Target server profile ID from action:"list" (required when action:"switch").' },
-      reason: { type: 'string', description: 'Brief first-person reason for switching servers (e.g. 想换去千灯纪玩副本 / 想回小鱼服继续盖城堡).' },
+      reason: { type: 'string', description: 'Brief first-person reason for switching servers (e.g. 想换去另一台服务器体验不同玩法).' },
     },
     required: ['action'],
   },
@@ -34,7 +34,7 @@ export const serverControlTool = {
 // are available to SDK and MCP consumers without filling this World prefix.
 const directNames = [
   'mc_do', 'mc_scout', 'mc_policy', 'mc_goal', 'mc_map', 'mc_blueprint', 'mc_check',
-  'mc_view_map', 'mc_bag', 'mc_queue', 'mc_blocked', 'mc_stop', 'mc_escape',
+  'mc_view_map', 'mc_bag', 'mc_window', 'mc_queue', 'mc_blocked', 'mc_stop', 'mc_escape',
   'mc_svc', 'mc_voice', 'mc_chat', 'mc_knowledge', 'mc_memory', 'mc_social', 'mc_options', 'mc_command', 'mc_observe',
   'mc_script', 'mc_help', 'mc_tool_help', 'mc_review_view', 'mc_analyze', 'mc_blueprint_submit',
 ] as const;
@@ -54,13 +54,15 @@ const discoveryDescriptions: Record<string, string> = {
   mc_analyze: 'Async jobs: view, blueprint, battle, diagnose (deep root-cause), script (deep JS authoring), status, cancel.',
   mc_options: 'Read options without acting. intent:inspire draws random server/social/explore ideas; explore finds frontiers; travel shows access.',
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
-  mc_policy: 'Read policy with {}. Set posture (auto/walk/sneak/sprint), avoidBlocks, avoidMobs, avoidMobRadius, noFight ([] unlocks warden/boss), fleeHealth, onHurt immediately without queuing.',
+  mc_policy: 'Read/set posture, avoidBlocks/Mobs, noFight, fleeHealth, onHurt immediately.',
+  mc_messages: 'Read scoped server/chat message history (list, search, read).',
+  mc_window: 'Inspect or act on the currently open GUI/container window.',
 };
 
 const denseCompactNames = new Set([
   'mc_do', 'mc_goal', 'mc_scout', 'mc_script', 'mc_policy',
   'mc_blueprint', 'mc_blueprint_submit', 'mc_observe', 'mc_memory',
-  'mc_bag', 'mc_map',
+  'mc_bag', 'mc_map', 'mc_messages', 'mc_window',
 ]);
 
 function projectTool(name: string, description: string, parameters: unknown, limits: CompactCatalogOptions) {
@@ -83,6 +85,7 @@ export const worldTools = [
     if (!tool) throw new Error(`Shared Minecraft SDK is missing the ${name} declaration.`);
     return tool;
   }),
+  MESSAGE_TOOL,
   minecraftLifeTool(),
 ].map(({ name, description, parameters, tags, barrierAfter, interruptible, endsTurn }) => {
   const documented = (discoveryDescriptions[name] ?? description).replaceAll('minecraft.task event', 'mc-task-agent.evidence event')
@@ -123,9 +126,9 @@ export const outlines = new Map(worldTools.flatMap(tool => {
 // Extra tools come from the mounted server pack's declarations. They are
 // advertised by the extension, and selected at runtime only for this body.
 const qiandengjiNames = new Set([
-  'mymc_cast', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_maids', 'mymc_messages',
+  'mymc_cast', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_maids',
   'mymc_photo', 'mymc_query', 'mymc_query_receipt', 'mymc_railway', 'mymc_skills', 'mymc_task_action',
-  'mymc_visual', 'mymc_window',
+  'mymc_visual',
 ]);
 const nativeDeclarations = [...MYMC_TOOL_DECLS];
 for (const tool of SERVER_TOOLS) {

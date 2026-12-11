@@ -55,6 +55,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private lastNearbyRelay?: { text: string; worldRevision: number; connectionGeneration: number; at: number };
   constructor(options: MinecraftWorldOptions) { const tactics = new CombatSpells(new CombatTacticBook(options.dataDir ? join(options.dataDir,'minecraft-combat-tactics.json') : null)); super(options, tactics); this.combatSpells = tactics; }
   protected override battlefieldChannel() { return BATTLEFIELD_CHANNEL; }
+  protected override isExtensionNpcPlayer(username: string): boolean {
+    // Qiandengji stationary village NPCs use plain CJK names (e.g. 诺蕾 / 珂萝 / 杉影 / 麦岚) while real players use ASCII/ag_ accounts.
+    return /[^\x21-\x7e]/.test(username);
+  }
   protected override extensionInventoryArrival(command: string) { return stashTakeArrival(command); }
   protected override emit(...args: Parameters<TacticalMinecraftWorld['emit']>): void {
     const [type, text, urgent, options] = args;

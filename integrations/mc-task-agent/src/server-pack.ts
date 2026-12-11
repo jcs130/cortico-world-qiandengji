@@ -119,7 +119,7 @@ export function loadConnectionFile(path: string, serverOverride?: string) {
   let dataDir = options.dataDir;
   if (typeof rawSelected?.dataDir === 'string' && rawSelected.dataDir.trim()) {
     dataDir = resolve(dirname(fullPath), rawSelected.dataDir.trim());
-  } else if (activeServerId && raw.world?.servers && Object.keys(raw.world.servers).length > 1 && raw.world.server && activeServerId !== raw.world.server) {
+  } else if (activeServerId && raw.world?.servers && Object.keys(raw.world.servers).length > 1 && activeServerId !== raw.world.server) {
     dataDir = `${options.dataDir}-${activeServerId}`;
   }
   const activeServerLabel = typeof rawSelected?.label === 'string' && rawSelected.label.trim() ? rawSelected.label.trim() : undefined;
@@ -167,7 +167,7 @@ export function packCall(name: string, args: Record<string, unknown>, serverPack
 export function presentPackOutcome(outcome: ToolOutcome, name: string, serverPack: ServerPack): ToolOutcome {
   if (serverPack === 'none') return outcome;
   const mapped = mapToolRecovery(outcome, publicPackName, publicGuideText);
-  if (name === 'mc_guide' || name === 'mc_help' || name === 'mc_tool_help') {
+  if (name === 'mc_guide' || name === 'mc_help' || name === 'mc_tool_help' || name === 'mc_maids') {
     return { ...mapped, text: publicGuideText(outcome.text) };
   }
   if (name === 'mc_query' || name === 'mc_query_receipt') {
