@@ -7,7 +7,7 @@ export function decodeYsmBundle(compressed,hash) {
   if(compressed.length>MAX_BYTES || sha(compressed)!==hash)throw Error('YSM_ASSET_HASH_MISMATCH');
   const raw=gunzipSync(compressed,{maxOutputLength:MAX_RAW});
   const bundle=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
-  if(bundle.schemaVersion!==1 || bundle.ysmVersion!=='2.4.1' || bundle.format!=='ysm-bedrock-original'
+  if(bundle.schemaVersion!==1 || typeof bundle.ysmVersion!=='string' || !/^2\.\d{1,3}(?:\.\d{1,3})?$/.test(bundle.ysmVersion) || bundle.format!=='ysm-bedrock-original'
     || typeof bundle.modelId!=='string' || bundle.modelId.length>96 || !bundle.files || Object.keys(bundle.files).length>32)throw Error('YSM_ASSET_FORMAT_UNSUPPORTED');
   let total=0;
   for(const [path,file] of Object.entries(bundle.files)) {

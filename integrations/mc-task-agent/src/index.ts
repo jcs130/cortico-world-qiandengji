@@ -418,7 +418,7 @@ const definition = {
           'script', 'options', 'help', 'tool_help',
           'map', 'memory', 'policy', 'review_view',
           ...(serverPack === 'qiandengji'
-            ? ['query', 'guide', 'skills', 'window', 'task_action', 'cast']
+            ? ['query', 'query_receipt', 'guide', 'skills', 'window', 'task_action', 'cast', 'maids', 'combat_tactic', 'flight_plan', 'railway']
             : ['escape']),
         ].map(suffix => `${body.toolPrefix}_${suffix}`),
         onEvent: event => {
@@ -655,7 +655,16 @@ const definition = {
           serverAddressLine,
           desktopGuide: desktopEnabled() ? desktopGuide : '',
           serverGuide: active?.serverPack === 'qiandengji'
-            ? 'Qiandengji RPG: open mc_guide for a topic, mc_query for current server facts, mc_skills for observed skills, and mc_window for native menus. Use each native receipt for its actual result.'
+            ? [
+                '千灯纪 RPG 专属玩法与工具入口（以服务端实际回执为准）：',
+                '- 任务中心：mc_query {"query":"journal"}（或 tasks.overview）查当前主线/支线双轴任务；接取/交付/切换/学技能等写操作用 mc_task_action。',
+                '- 职业与法术：mc_query {"query":"status"} 查职业、等级、魔力与技能点；mc_skills 查可用/可学技能；mc_cast 施放法术；mc_combat_tactic 配置战斗法术与规则。',
+                '- 公会与委托：mc_query {"query":"guild.status"} 或 "guild.board" 查公会委托、考试与公共箱，接取并交付委托推进成长。',
+                '- 试炼与副本：mc_query {"query":"trial.status"} / "dungeon.list" 查试炼塔和副本；可用 mc_command "/mycli goto arena" 或 "/mycli goto village" 快捷传送。',
+                '- 女仆与生活：mc_maids 管理东方女仆同伴（对话/装备/遗物）；mc_query 查随身大背包与个人仓库（storage.*）或金币交易（trade.*）；mc_flight_plan 规划飞行术；mc_railway 规划铁路；mc_window 交互原生菜单。',
+                '- 玩法手册：mc_guide {"topic":"<id>"} 按需查全文（常用：tasks、stories、world、guild、trial、skills、combat、maids、storage、trade、flight、travel、building、protection；省略 topic 查全部 28 篇目录）。',
+                '- 若身处村庄保护区无法破坏方块，优先推进任务/公会委托/女仆互动/副本探索或走出保护区，不要原地反复 mc_observe。',
+              ].join('\n')
             : '',
         };
       },

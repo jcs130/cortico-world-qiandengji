@@ -6,7 +6,11 @@ import { SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
-export const independentNames = new Set([...communicationNames, 'mc_worker', 'mc_server', 'mc_goal', 'mc_map', 'mc_memory', 'mc_options', 'mc_policy', 'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_messages']);
+export const independentNames = new Set([
+  ...communicationNames, 'mc_worker', 'mc_server', 'mc_goal', 'mc_map', 'mc_memory', 'mc_options', 'mc_policy',
+  'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt',
+  'mc_skills', 'mc_messages', 'mc_cast', 'mc_combat_tactic', 'mc_flight_plan', 'mc_railway', 'mc_photo', 'mc_visual',
+]);
 export const worldChoice = MINECRAFT_CHOICE_DECL;
 
 export const serverControlTool = {
@@ -127,10 +131,14 @@ for (const tool of SERVER_TOOLS) {
   const name = tool.name.replace(/^mc_/u, 'mymc_');
   if (!nativeDeclarations.some(declaration => declaration.name === name)) nativeDeclarations.push({ ...tool, name });
 }
+const richQiandengjiDescriptions = new Set([
+  'mc_query', 'mc_task_action', 'mc_cast', 'mc_combat_tactic', 'mc_maids', 'mc_skills', 'mc_guide', 'mc_flight_plan', 'mc_railway',
+]);
 export const qiandengjiTools = nativeDeclarations.filter(tool => qiandengjiNames.has(tool.name)).map(tool => {
   const name = publicPackName(tool.name);
   const describe = (text: string) => text.replace(/\bmymc_([a-z][a-z0-9_]*)\b/gu, 'mc_$1');
-  const projected = projectTool(name, describe(tool.description), tool.parameters, { descriptionChars: 180, parameterChars: 0 });
+  const descriptionChars = richQiandengjiDescriptions.has(name) ? 480 : 240;
+  const projected = projectTool(name, describe(tool.description), tool.parameters, { descriptionChars, parameterChars: 0 });
   const { tags, barrierAfter, interruptible, endsTurn } = tool;
   return { name, description: projected.description, parameters: projected.schema as typeof tool.parameters,
     tags, barrierAfter, interruptible, endsTurn };

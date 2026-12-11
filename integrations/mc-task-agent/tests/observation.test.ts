@@ -391,3 +391,30 @@ test('socialRoster passes through currentSceneParts and explorationPulse allows 
   assert.match(full.text, /在线熟人/u);
   assert.match(full.text, /探索脉冲/u);
 });
+
+test('Qiandengji RPG parts pass through currentSceneParts and urgent plugin system events keep flush trigger', () => {
+  const scene = {
+    text: '',
+    snapshotTypes: [],
+    decision: { sampledAtMs: 3_000, state: {} },
+    parts: [
+      { key: 'nativeRpg', text: '职业:法师 Lv.5 魔力:80/100 技能点:2' },
+      { key: 'guildState', text: '公会委托: 可接 3 条' },
+      { key: 'companions', text: '女仆同伴: 小红(跟随中)' },
+      { key: 'currentTrial', text: '试炼塔: 第 2 层进行中' },
+    ],
+  };
+  const parts = currentSceneParts(scene, 3_000)!;
+  assert.match(parts.nativeRpg ?? '', /职业:法师/u);
+  assert.match(parts.guildState ?? '', /公会委托/u);
+  assert.match(parts.companions ?? '', /女仆同伴/u);
+  assert.match(parts.currentTrial ?? '', /试炼塔/u);
+
+  const pluginNotice = event('minecraft.chat', {
+    text: '[MC 插件] 公会委托已完成，奖励已发放。',
+    trigger: 'flush',
+    senderKey: 'server-extension',
+    meta: { channel: 'system' },
+  });
+  assert.equal(minecraftObservation(pluginNotice)?.trigger, 'flush');
+});

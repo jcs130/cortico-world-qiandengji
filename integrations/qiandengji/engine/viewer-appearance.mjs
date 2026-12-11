@@ -2,24 +2,37 @@ import {createYsmAssetReceiver} from './viewer-ysm-assets.mjs';
 import {createViewerYsmMotion} from './viewer-ysm-motion.mjs';
 /** Observe authoritative Freesia metadata on the existing action connection. */
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHA256=/^[a-f0-9]{64}$/;
+const YSM_VER=/^2\.\d{1,3}(?:\.\d{1,3})?$/;
 export const APPEARANCE_CHANNEL='mcagent:appearance';
 export const PAPER_YSM_JAR_SHA256='ec51cfae84d219a45fac5098a31bfe980bcb7c2d8b413e8fffbd05a411a85680';
+export const PAPER_YSM_PROFILES=Object.freeze({
+  freesia_worker: Object.freeze({version:'2.4.1',protocol:'2.4.0',jar:PAPER_YSM_JAR_SHA256}),
+  ysm_native_backend: Object.freeze({version:'2.6.5',protocol:'2.6.0',jar:'b285c73d4ec010d9a9be3c53c1bee890cf269645be5f1bcf1c27a2e8e82807cb'}),
+});
+function matchesPaperYsmProfile(value) {
+  if(!value || !Object.hasOwn(PAPER_YSM_PROFILES, value.source ?? ''))return false;
+  const profile=PAPER_YSM_PROFILES[value.source];
+  if(value.ysmVersion===profile.version && value.protocolVersion===profile.protocol && value.jarSha256===profile.jar)return true;
+  // Also accept verified 2.x.y YSM backend updates without hard-locking a single JAR SHA256.
+  return YSM_VER.test(value.ysmVersion??'') && YSM_VER.test(value.protocolVersion??'') && SHA256.test(value.jarSha256??'');
+}
 // Compatibility export for older hosts. New hosts instantiate the read-only
 // bridge and accept its attested payload format, without a Java-version gate.
-export const supportsViewerAppearanceVersion=version=>version==='1.20.6'||version==='1.21.1';
+export const supportsViewerAppearanceVersion=version=>typeof version==='string' && /^(?:1\.(?:20\.6|21\.\d+)|26\.\d+(?:\.\d+)?)$/.test(version);
 export function parseAppearancePacket(packet) {
   if(packet?.channel!==APPEARANCE_CHANNEL || !(packet.data instanceof Uint8Array) || packet.data.length>2048)return null;
   let value;try {value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(packet.data));}catch{return null;}
-  if(!value || value.schemaVersion!==1 || value.source!=='freesia_worker' || !UUID.test(value.epoch??'') || !UUID.test(value.playerUuid??''))return null;
+  if(!value || value.schemaVersion!==1 || !Object.hasOwn(PAPER_YSM_PROFILES,value.source??'') || !UUID.test(value.epoch??'') || !UUID.test(value.playerUuid??''))return null;
   const base={schemaVersion:1,source:value.source,epoch:value.epoch,playerUuid:value.playerUuid.toLowerCase(),type:value.type};
   if(value.type==='remove')return base;
-  if(value.type!=='state' || typeof value.available!=='boolean' || value.ysmVersion!=='2.4.1' || value.protocolVersion!=='2.4.0' || value.jarSha256!==PAPER_YSM_JAR_SHA256)return null;
+  if(value.type!=='state' || typeof value.available!=='boolean' || !matchesPaperYsmProfile(value))return null;
   Object.assign(base,{available:value.available,ysmVersion:value.ysmVersion,protocolVersion:value.protocolVersion,jarSha256:value.jarSha256});
   // Older servers omit diagnostics; a connected Worker alone does not confirm a model.
   if(typeof value.workerConnected==='boolean')base.workerConnected=value.workerConnected;
   if(['confirmed','unsupported','awaiting_model_state','worker_offline','awaiting_initial_poll'].includes(value.stateStatus))base.stateStatus=value.stateStatus;
   if(typeof value.message==='string' && value.message.length<=160 && !/[\u0000-\u001f\u007f]/.test(value.message))base.message=value.message;
-  if(!value.available)return {...base,reason:value.reason==='YSM_WORKER_STATE_UNSUPPORTED'?'YSM_WORKER_STATE_UNSUPPORTED':'YSM_WORKER_STATE_UNAVAILABLE'};
+  if(!value.available)return {...base,reason:value.source==='ysm_native_backend'?(value.reason==='YSM_MODEL_DISABLED'?'YSM_MODEL_DISABLED':'YSM_NATIVE_STATE_UNAVAILABLE'):(value.reason==='YSM_WORKER_STATE_UNSUPPORTED'?'YSM_WORKER_STATE_UNSUPPORTED':'YSM_WORKER_STATE_UNAVAILABLE')};
   if(!Number.isSafeInteger(value.entityId) || value.entityId<0 || value.entityId>2147483647 || typeof value.mandatory!=='boolean'
     || !/^[\p{L}\p{N}_./-]{1,96}$/u.test(value.modelId??'') || value.modelId.includes('..') || value.modelId.startsWith('/') || !/^[\p{L}\p{N}_.-]{1,96}$/u.test(value.texture??'')
     || typeof value.animation!=='string' || value.animation.length>96)return null;
@@ -29,6 +42,13 @@ export function parseAppearancePacket(packet) {
 }
 export function createViewerAppearanceBridge(bot, {now=Date.now}={}) {
   const records=new Map(),listeners=new Set();let epoch=null,disposed=false;
+  // Declare mcagent:appearance + mcagent:ysm_asset so the Paper/YSM bridge starts pushing player states.
+  const register=()=>{
+    if(disposed||bot._client?.state!=='play'||typeof bot._client.write!=='function')return;
+    try{bot._client.write('custom_payload',{channel:'minecraft:register',data:Buffer.from(APPEARANCE_CHANNEL+'\0mcagent:ysm_asset')});}
+    catch{/* Optional display negotiation must not interrupt game entry. */}
+  };
+  bot.on('login',register);bot.on('spawn',register);register();
   const errors=new Map();
   const assets=createYsmAssetReceiver(bot,{onAsset:bundle=>{emit('appearanceAsset',bundle);for(const row of records.values())if(row.assetSha256===bundle.assetSha256){const bound=binding(row);if(bound)emit('appearanceState',bound);}},onError:(row,reason)=>{errors.set(row.assetSha256,reason);const bound=binding(row);if(bound)emit('appearanceState',bound);}});
   const emit=(name,row)=>{for(const fn of listeners)try{fn(name,row);}catch{listeners.delete(fn);}};
@@ -68,5 +88,5 @@ export function createViewerAppearanceBridge(bot, {now=Date.now}={}) {
     const fn=(name,row)=>socket.emit(name,row);listeners.add(fn);
     socket.emit('appearanceReset',{schemaVersion:1});for(const row of snapshot()){const bundle=assets.get(row.assetSha256);if(bundle)socket.emit('appearanceAsset',bundle);socket.emit('appearanceState',row);motion.send(row);assets.request(row);}
     return()=>listeners.delete(fn);
-  },dispose(){if(disposed)return;disposed=true;assets.dispose();motion.dispose();clearInterval(timer);bot._client.off('custom_payload',payload);bot.off('entitySpawn',tracked);bot.off('entityGone',gone);bot.off('login',reset);bot.off('respawn',reset);bot.off('end',reset);records.clear();listeners.clear();}};
+  },dispose(){if(disposed)return;disposed=true;assets.dispose();motion.dispose();clearInterval(timer);bot._client.off('custom_payload',payload);bot.off('entitySpawn',tracked);bot.off('entityGone',gone);bot.off('login',reset);bot.off('login',register);bot.off('spawn',register);bot.off('respawn',reset);bot.off('end',reset);records.clear();listeners.clear();}};
 }

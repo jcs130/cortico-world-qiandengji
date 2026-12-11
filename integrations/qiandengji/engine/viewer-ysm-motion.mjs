@@ -31,15 +31,22 @@ export function createViewerYsmMotion(bot,{binding,emit,now=Date.now}={}) {
     if(distance>0 && elapsed>0) {prior.speed=distance<4 && elapsed<2?Math.min(30,distance/elapsed):0;prior.movedAt=time;}
     else if(time-prior.movedAt>250)prior.speed=0;
     prior.position={x:position.x,y:position.y,z:position.z};prior.at=time;
-    const metadata=entity.metadata??[],flags=Number(metadata[0])||0,living=Number(metadata[8])||0;
+    const metaKeys = Array.isArray(bot.registry?.entitiesByName?.player?.metadataKeys)
+      ? bot.registry.entitiesByName.player.metadataKeys : null;
+    const idxOf = (key, fallback) => { const i = metaKeys ? metaKeys.indexOf(key) : -1; return i >= 0 ? i : fallback; };
+    const flagsIdx = idxOf('shared_flags', 0);
+    const poseIdx = idxOf('pose', 6);
+    const livingIdx = idxOf('living_entity_flags', 8);
+    const mainHandIdx = idxOf('player_main_hand', 18);
+    const metadata=entity.metadata??[],flags=Number(metadata[flagsIdx])||0,living=Number(metadata[livingIdx])||0;
     const yaw=entity.yaw??0,headYaw=entity.headYaw??yaw,pitch=entity.pitch??0;
-    // Java metadata 18 is the actual player main arm (0 left / 1 right).
-    const mainArm=metadata[18]===0?'left':'right';
+    // Player main arm index moved from 18 (1.20.6/1.21.1) to 15 (1.21.11/26.x); resolved dynamically above.
+    const mainArm=metadata[mainHandIdx]===0?'left':'right';
     const equipment=entity===bot.entity?[bot.heldItem??entity.equipment?.[0]??null,bot.inventory?.slots?.[45]??entity.equipment?.[1]??null]:entity.equipment?.slice(0,2);
     const result={schemaVersion:1,source:'same_connection_java_protocol',epoch:row.epoch,playerUuid:row.playerUuid,entityId:entity.id,
       sequence:++sequence,horizontalSpeed:prior.speed,bodyYaw:yaw,headYawDegrees:angle(headYaw-yaw)*180/Math.PI,
       headPitchDegrees:-pitch*180/Math.PI,crouching:!!(flags&2),sprinting:!!(flags&8),usingItem:!!(living&1),
-      activeHand:living&2?'offhand':'mainhand',mainArm,pose:typeof metadata[6]==='number'?['standing','fall_flying','sleeping','swimming','spin_attack','crouching','long_jumping','dying'][metadata[6]]:metadata[6],equipment:Array.isArray(equipment)?equipment.map(compactItem):null};
+      activeHand:living&2?'offhand':'mainhand',mainArm,pose:typeof metadata[poseIdx]==='number'?['standing','fall_flying','sleeping','swimming','spin_attack','crouching','long_jumping','dying'][metadata[poseIdx]]:metadata[poseIdx],equipment:Array.isArray(equipment)?equipment.map(compactItem):null};
     const knownGround=entity===bot.entity?entity.onGround:ground.get(entity.id);
     const sleeping=entity===bot.entity && typeof bot.isSleeping==='boolean'?bot.isSleeping:sleep.get(entity);
     if(typeof sleeping==='boolean')result.pose=sleeping?'sleeping':result.pose==='sleeping'?'standing':result.pose;

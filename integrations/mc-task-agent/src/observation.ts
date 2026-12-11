@@ -14,7 +14,11 @@ const OBSERVATIONS = new Set([
   'minecraft.event', 'minecraft.world', 'minecraft.enter', 'minecraft.leave', 'minecraft.task', 'minecraft.method',
 ]);
 // The scoped goal board carries current intent across handoffs without replaying tool or task history.
-const SCENE_PARTS = new Set(['place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'socialRoster', 'goals', 'explorationPulse', 'travelOptions']);
+// Server-pack RPG parts (nativeRpg, guildState, companions, etc.) are only emitted by packs that support them (0 overhead on vanilla/TIG).
+const SCENE_PARTS = new Set([
+  'place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'socialRoster', 'goals', 'explorationPulse', 'travelOptions',
+  'nativeRpg', 'guildState', 'currentTrial', 'trialHistory', 'companions', 'adventureGatherings', 'communication', 'messages',
+]);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
 const playerAccount = /^[A-Za-z0-9_]{1,16}$/u;
@@ -187,7 +191,9 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
   // feedback while lacking a validated player author.
   if (event.type === 'minecraft.chat' && event.meta?.channel === 'system') {
     if (authenticationCommand.test(event.text)) return null;
-    return { type: SYSTEM, text: bound(event.text, 1000), trigger: 'piggyback' as const };
+    const urgentPluginEvent = (event.senderKey === 'server-extension' || event.text.startsWith('[MC 插件]'))
+      && (event.trigger === 'flush' || event.trigger === 'debounce');
+    return { type: SYSTEM, text: bound(event.text, 1000), trigger: urgentPluginEvent ? event.trigger : 'piggyback' as const };
   }
   if (event.type === 'minecraft.analysis' && event.meta?.analysis && typeof event.meta.analysis === 'object') {
     const receipt = event.meta.analysis as Record<string, unknown>;
@@ -279,11 +285,18 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   const parts = facts?.parts?.filter(part => SCENE_PARTS.has(part.key) && part.text.trim()) ?? [];
   const map: Record<string, string> = {};
   const partLimit = (key: string) =>
-    key === 'goals' ? 520
-      : key === 'travelOptions' ? 420
-        : key === 'explorationPulse' ? 360
-          : key === 'socialRoster' ? 280
-            : 240;
+    key === 'nativeRpg' ? 650
+      : key === 'goals' ? 520
+        : key === 'guildState' || key === 'companions' ? 450
+          : key === 'travelOptions' ? 420
+            : key === 'explorationPulse' ? 360
+              : key === 'currentTrial' ? 350
+                : key === 'socialRoster' ? 280
+                  : key === 'adventureGatherings' ? 260
+                    : key === 'communication' ? 220
+                      : key === 'messages' ? 200
+                        : key === 'trialHistory' ? 180
+                          : 240;
   for (const part of parts) {
     if (part.key === 'goals' && (/^目标:0 条/u.test(part.text) || authenticationCommand.test(part.text))) continue;
     const limit = partLimit(part.key);

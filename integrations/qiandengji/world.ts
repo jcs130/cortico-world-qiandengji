@@ -80,10 +80,8 @@ function mapSchema(value: unknown): unknown {
 }
 
 function toolDescription(name: string, description: string): string {
-  if (name === 'mc_query') return toMymcText(description)
-    + ' With the Qiandengji server pack, query:"journal" (alias tasks.overview) reads the current two-axis task center, at most seven rows per page. Copy a current itemId and follow its exact nextCommand separately. '
-    + 'query:"status" reads yourself; query:"dungeon.list" discovers site IDs. query:"dungeon.status" or "dungeon.info" takes arguments:["observed_dungeon_id"]. '
-    + 'Use this while moving instead of appending read-only status chat behind travel. It does not start, join, leave or claim a dungeon. Explicit task/skill writes use mymc_task_action.';
+  if (name === 'mc_query') return 'Qiandengji read-only server query (safe while moving): query:"journal" (alias tasks.overview) reads two-axis tasks (copy itemId + nextCommand; writes use mymc_task_action); query:"status" reads RPG profession/level/mana/skills; query:"guild.status"|"guild.board" reads guild commissions; query:"trial.status"|"dungeon.list"|"dungeon.status" reads trial tower & dungeons; query:"storage.*"|"trade.*" reads remote storage & market. '
+    + toMymcText(description);
   if (name === 'mc_combat_tactic') return toMymcText(description)
     + ' Spell rules run while fighting. An installed program can construct fast engagement and short movement choices when combatDecision is enabled. '
     + 'Use mymc_do attack for a deliberate body task; preserve an existing useful attack instead of resubmitting it. '
