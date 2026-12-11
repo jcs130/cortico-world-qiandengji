@@ -60,7 +60,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const bot = this.bridge?.bot;
     const feedback = options?.meta?.executionFeedback as { kind?: string; originalSha256?:string } | undefined;
     if (type === 'minecraft.chat' && options?.deliver !== false && bot?._client?.state==='play' && this.bridge?.connected
-      && /^\[MC (?:系统|插件)\] \[附近·女仆\] /u.test(text) && feedback?.kind === 'server-message'
+      && /^\[MC (?:系统|插件)\] (?:\[附近·女仆\] |<[^>\r\n]{1,64}>\s)/u.test(text) && feedback?.kind === 'server-message'
       && hasExecutionFeedbackContext(text, feedback)) {
       const world = readWorldIdentity(bot);
       if (world.key) {
@@ -71,7 +71,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           const live = readWorldIdentity(bot);
           if(!this.bridge?.connected || this.bridge.bot!==bot || bot._client?.state!=='play' || live.revision!==world.revision)return;
           const {executionFeedback: _feedback,...meta}=options?.meta??{};
-          super.emit(type, dialogue.text, urgent, { ...options,
+          const maidName = typeof dialogue.meta.from === 'string' ? dialogue.meta.from : undefined;
+          this.noteDirectChatAddress(maidName, 'public');
+          super.emit(type, dialogue.text, true, { ...options, trigger: 'debounce',
             meta: { ...meta, ...dialogue.meta, deliveryWorld:world, deliveryWorldKey:world.key,
               companionSpeech:{kind:'nearby-caption',originalSha256:feedback.originalSha256} } }, dialogue.senderKey);
         }))return;
@@ -139,6 +141,18 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       }
     }
 
+    if (entry.action === 'chat') {
+      write.submission = 'unknown';
+      try {
+        bot.chat(entry.command);
+        write.submission = 'queued';
+        return this.maidSubmission(write, { text: '已直接向女仆发送对话指令（不阻塞身体移动队列）。' });
+      } catch (error) {
+        write.submission = 'not_dispatched';
+        write.reason = String(error);
+        return this.maidSubmission(write, { text: `女仆对话指令发送失败：${String(error)}`, failed: true });
+      }
+    }
     const steps:SkillCall[] = [{skill:'chat',text:entry.command}];
     write.submission = 'unknown';
     let result: string | ToolOutcome;
@@ -211,8 +225,11 @@ protected observeMaidReply(reply:MaidReply):void {
     if(notice?.publicDialogue){
       const dialogue=notice.publicDialogue;
       const world=readWorldIdentity(this.bridge?.bot),scope=JSON.stringify([world.key,world.revision]);
-      if(this.maids.acceptTypedSpeech(scope,dialogue))
-        this.emit('minecraft.chat',dialogue.text,false,{meta:{...dialogue.meta,...notice.meta}},dialogue.senderKey);
+      if(this.maids.acceptTypedSpeech(scope,dialogue)) {
+        const maidName = typeof dialogue.meta.from === 'string' ? dialogue.meta.from : undefined;
+        this.noteDirectChatAddress(maidName, 'public');
+        this.emit('minecraft.chat',dialogue.text,true,{trigger:'debounce',meta:{...dialogue.meta,...notice.meta}},dialogue.senderKey);
+      }
     }else if(notice)this.emit('minecraft.event',notice.text,notice.urgent,{meta:notice.meta});
   }
 protected castSpell(args: Record<string, unknown>): string | ToolOutcome {
@@ -300,12 +317,14 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (previous?.text === text && previous.worldRevision === world.revision
       && previous.connectionGeneration === this.connectionGeneration && at - previous.at < 500) return true;
     this.lastNearbyRelay = { text, worldRevision: world.revision, connectionGeneration: this.connectionGeneration, at };
+    this.noteDirectChatAddress(relay.displayName, 'public');
     this.emit('minecraft.chat', `[MC 附近转述，身份未确认] ${relay.displayName}：${relay.body}`, true, {
       meta: { channel: 'nearby', chatChannel: 'nearby', chatScope: 'same-world-range',
         chatRadius: relay.radius, chatRoutingSource: 'server-nearby-relay', socialScope: 'minecraft-server',
+        senderKind: 'npc',
         relaySpeakerDisplayName: relay.displayName, body: relay.body, relayShoutPrefix: relay.shoutPrefix,
         deliveryWorld: world, deliveryWorldKey: world.key },
-    });
+    }, relay.displayName);
     return true;
   }
   protected override extensionMessage(text: string): boolean {

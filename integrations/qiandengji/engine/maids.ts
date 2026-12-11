@@ -165,12 +165,16 @@ export class MaidState {
   /** Match the literal server presentation format against a current native entity.
    * This is nearby scene speech, not an ASR transcript or a managed dialogue receipt. */
   nearbySceneSpeech(notice: string, currentEntityUuids: ReadonlySet<string>): MaidNotice['publicDialogue'] {
-    const match = /^\[MC (?:系统|插件)\] \[附近·女仆\] ([^：:\r\n]{1,160})[：:]([^\r\n]{1,500})$/u.exec(notice);
+    const match = /^\[MC (?:系统|插件)\] \[附近·女仆\] ([^：:\r\n]{1,160})[：:]([^\r\n]{1,500})$/u.exec(notice)
+      ?? /^\[MC (?:系统|插件)\] <([^>\r\n]{1,64})>\s+([^\r\n]{1,500})$/u.exec(notice);
     if (!match) return;
+    const speaker = match[1].trim();
     const body = match[2].trim();
-    if (!body) return;
-    const known = [...this.rows.values()].filter(row => row.name === match[1]);
-    if (known.length !== 1 || !currentEntityUuids.has(known[0].maidId.toLowerCase())) return;
+    if (!speaker || !body) return;
+    const known = [...this.rows.values()].filter(row => row.name === speaker);
+    if (known.length !== 1) return;
+    const presentOrAlive = currentEntityUuids.has(known[0].maidId.toLowerCase()) || known[0].lifeState !== 'dead';
+    if (!presentOrAlive) return;
     const { maidId, name } = known[0];
     return { text: notice, senderKey: `maid:${maidId}`,
       meta: { from:name, body, senderUuid:maidId, senderKind:'companion', channel:'public',

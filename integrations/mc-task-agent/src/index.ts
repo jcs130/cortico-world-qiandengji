@@ -379,6 +379,11 @@ const definition = {
             const workerOwned = normalized.meta?.workerOwnedExecution === true
               || Boolean(normalized.execution && active?.worker?.ownsExecution(normalized.execution.kind, normalized.execution.id));
             const suppressWorkerSubstep = workerOwned && (normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method');
+            const workerRunning = Boolean(active?.worker?.activeSummary());
+            const isCriticalSurvival = /掉血|濒死|阵亡|死亡|岩浆|溺水|窒息|苦力怕要炸|\[反射\]/u.test(observation.text);
+            const effectiveTrigger = workerRunning && normalized.type === 'minecraft.event'
+              && !transition && !isCriticalSurvival && observation.trigger !== 'piggyback'
+              ? 'piggyback' : observation.trigger;
             if (!suppressWorkerSubstep && observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
             void worldHost.pushEvent({
               type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
@@ -388,7 +393,7 @@ const definition = {
                 ...(presence ? { playerPresence: { ...presence, ...(greeting ? { greetingOpportunity: true } : {}) } } : {}),
                 ...(workerOwned ? { workerOwnedExecution: true } : {}),
                 nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
-            }, suppressWorkerSubstep ? { trigger: 'piggyback', deliver: false } : { trigger: observation.trigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
+            }, suppressWorkerSubstep ? { trigger: 'piggyback', deliver: false } : { trigger: effectiveTrigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
             return;
           }
           const incoming = message.kind === 'incoming';
@@ -661,8 +666,9 @@ const definition = {
                 '- 职业与法术：mc_query {"query":"status"} 查职业、等级、魔力与技能点；mc_skills 查可用/可学技能；mc_cast 施放法术；mc_combat_tactic 配置战斗法术与规则。',
                 '- 公会与委托：mc_query {"query":"guild.status"} 或 "guild.board" 查公会委托、考试与公共箱，接取并交付委托推进成长。',
                 '- 试炼与副本：mc_query {"query":"trial.status"} / "dungeon.list" 查试炼塔和副本；可用 mc_command "/mycli goto arena" 或 "/mycli goto village" 快捷传送。',
-                '- 女仆与生活：mc_maids 管理东方女仆同伴（对话/装备/遗物）；mc_query 查随身大背包与个人仓库（storage.*）或金币交易（trade.*）；mc_flight_plan 规划飞行术；mc_railway 规划铁路；mc_window 交互原生菜单。',
-                '- 玩法手册：mc_guide {"topic":"<id>"} 按需查全文（常用：tasks、stories、world、guild、trial、skills、combat、maids、storage、trade、flight、travel、building、protection；省略 topic 查全部 28 篇目录）。',
+                '- 女仆与智能 NPC 互动（支持文字与游戏内语音）：对身边东方女仆同伴（如肥鱼）可直接用 mc_maids {"action":"chat","maidId":...,"message":"..."} 或附近公屏/mc_voice 语音喊名字聊日常与分工；对村内智能 NPC（祁岳、老陈、阿莉娅、试炼官等）和附近玩家，可直接靠近用 mc_chat 或游戏内语音 mc_voice {"action":"speak","text":"..."} 主动搭话求助。向智能 NPC/女仆提问后请留 8–12 秒等对方回复，别刚说完就立刻传送离开。',
+                '- 生活与出行：mc_maids 管理东方女仆装备/任务/遗物；mc_query 查随身大背包与个人仓库（storage.*）或金币交易（trade.*）；mc_flight_plan 规划飞行术；mc_railway 规划铁路；mc_window 交互原生菜单。',
+                '- 玩法手册与专注推进：mc_guide {"topic":"<id>"} 按需查全文（常用：tasks、stories、world、guild、trial、skills、combat、maids、storage、trade、flight、travel、building、protection；省略 topic 查全部 28 篇目录）。正在执行的移动/任务尽量等做完再切下一个目标，非紧急避险少用 queue:"now" 打断自己。',
                 '- 若身处村庄保护区无法破坏方块，优先推进任务/公会委托/女仆互动/副本探索或走出保护区，不要原地反复 mc_observe。',
               ].join('\n')
             : '',

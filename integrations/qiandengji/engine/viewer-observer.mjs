@@ -15,12 +15,14 @@ export function createViewerObserverBridge(bot, { now = Date.now, staleMs = 12_0
     windowChanged();
   }
   let current = null, pending = null, cameraId = null, at = 0, closed = false;
+  let lastSessionSig = '', lastSkillsSig = '', lastObserverSig = '';
   const key = state => state?.viewerSession?.attached ? [state.viewerSession.playerUuid,
     state.viewerSession.entityId, state.viewerSession.worldUuid].join(':') : '';
   const emit = (event, value) => { for (const socket of subscribers) socket.emit(event, value); };
   function reset(reason) {
     openWindow(null);
     current = null; pending = null; at = 0;
+    lastSessionSig = ''; lastSkillsSig = ''; lastObserverSig = '';
     emit('viewerSession', { mode: 'observer', attached: false, reason });
     emit('containerState', null);
     emit('skillsState', { schemaVersion: 1, mana: null, skills: [], abilities: [] });
@@ -31,10 +33,14 @@ export function createViewerObserverBridge(bot, { now = Date.now, staleMs = 12_0
     if (session.mode === 'observer' && session.attached && session.entityId !== cameraId) { pending = state; return; }
     if (key(current) !== key(state)) emit('containerState', null);
     current = state; pending = null; at = now();
-    emit('viewerSession', session);
+    const sessionSig = JSON.stringify(session);
+    if (sessionSig !== lastSessionSig) { lastSessionSig = sessionSig; emit('viewerSession', session); }
     if (!session.attached || !session.windowOpen) emit('containerState', null);
-    emit('skillsState', state);
-    emit('observerState', { ...session, vitals: state.vitals ?? null });
+    const skillsSig = JSON.stringify(state);
+    if (skillsSig !== lastSkillsSig) { lastSkillsSig = skillsSig; emit('skillsState', state); }
+    const observerPayload = { ...session, vitals: state.vitals ?? null };
+    const observerSig = JSON.stringify(observerPayload);
+    if (observerSig !== lastObserverSig) { lastObserverSig = observerSig; emit('observerState', observerPayload); }
     windowChanged();
   }
   function payload(packet) {

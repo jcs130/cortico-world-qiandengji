@@ -191,7 +191,9 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
   // feedback while lacking a validated player author.
   if (event.type === 'minecraft.chat' && event.meta?.channel === 'system') {
     if (authenticationCommand.test(event.text)) return null;
-    const urgentPluginEvent = (event.senderKey === 'server-extension' || event.text.startsWith('[MC 插件]'))
+    const isCompanionOrNpc = Boolean(event.meta?.companionSpeech)
+      || event.meta?.senderKind === 'companion' || event.meta?.senderKind === 'npc';
+    const urgentPluginEvent = (isCompanionOrNpc || event.senderKey === 'server-extension' || event.text.startsWith('[MC 插件]'))
       && (event.trigger === 'flush' || event.trigger === 'debounce');
     return { type: SYSTEM, text: bound(event.text, 1000), trigger: urgentPluginEvent ? event.trigger : 'piggyback' as const };
   }
@@ -300,9 +302,10 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   for (const part of parts) {
     if (part.key === 'goals' && (/^目标:0 条/u.test(part.text) || authenticationCommand.test(part.text))) continue;
     const limit = partLimit(part.key);
+    const normalizedText = part.text.replace(/\bmymc_([a-z][a-z0-9_]*)\b/gu, 'mc_$1');
     const text = part.key === 'goals'
-      ? bound('登记意图，进度待核对，变化时用 mc_goal 订正。' + part.text, limit)
-      : bound(part.text, limit);
+      ? bound('登记意图，进度待核对，变化时用 mc_goal 订正。' + normalizedText, limit)
+      : bound(normalizedText, limit);
     const prior = map[part.key];
     if (prior !== text) map[part.key] = prior ? bound(prior + '\n' + text, limit) : text;
   }
