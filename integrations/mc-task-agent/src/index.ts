@@ -800,12 +800,13 @@ const definition = {
             if (!instance || !active) return { text: 'Minecraft World is not connected.', failed: true };
             if (instance !== active) return { text: 'Minecraft connection changed. Recheck the current scene.', failed: true };
             const connection = qdj ? instance.body.status().connection : undefined;
-            if (connection && !connection.ready && (connection.phase === 'connecting' || connection.phase === 'retrying')) {
+            // No heartbeat (e.g. an expired proxy sample) is not evidence of an auth failure.
+            if ((qdj && !connection) || (connection && !connection.ready && (connection.phase === 'connecting' || connection.phase === 'retrying'))) {
               // A pending read is a subscription to the next connection event, never an accepted write.
               const waiting = ctx.role === 'main' && (['mc_observe','mc_queue','mc_bag','mc_query'].includes(tool.name)
                 || (['mc_map','mc_goal'].includes(tool.name) && !Object.keys(args).length));
               return {
-                text: '游戏连接尚未就绪，本次未执行，无新现场数据。连接层会自动处理，等待上线事件；有其他消息可先回应，否则用 end_turn，不要轮询。',
+                text: !connection ? '游戏连接状态待刷新，本次未执行。等新现场事件，不要轮询或重新登录。' : '游戏连接尚未就绪，本次未执行，无新现场数据。连接层会自动处理，等待上线事件；有其他消息可先回应，否则用 end_turn，不要轮询。',
                 terminalNoRetry: true as const,
                 ...(waiting ? { pendingEventKey: 'mc-connection:' + instance.body.journal.run } : { failed: true }),
               };

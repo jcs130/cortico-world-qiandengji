@@ -27,6 +27,15 @@ describe('Qiandengji residential plots',()=>{
       expect(query(ownerUuid).matchReply(text,[],'Agent')).toBeNull();
     }
   });
+  it('gives a two-dimensional return point instead of guessing the ground from the lower boundary',()=>{
+    const h=new Housing();
+    h.observe(grant({min:[-42,5,-29],max:[-29,80,-15]}),viewer,when);
+    const brief=h.brief(viewer,when);
+    expect(brief).toContain('goto at:[-36,-22]');
+    expect(brief).toContain('到场实测');
+    expect(brief).not.toContain('goto at:[-36,5,');
+    expect(h.brief({...viewer,worldKey:'minecraft:other'},when)).toBeUndefined();
+  });
   it('revokes stale, reassigned, unknown and wrong-world permits, including respawn and reconnect',()=>{
     const h=new Housing();
     const run=(t=when,v=viewer)=>h.admit([house],v,design,t);

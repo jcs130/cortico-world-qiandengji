@@ -926,6 +926,24 @@ test('vanilla keeps its own connection policy',async t=>{
     assert.equal(call.mock.callCount(),1);
   } finally {await world.stop();}
 });
+test('a missing engine heartbeat must not diagnose an authentication failure or accept writes',async t=>{
+  const {world,host}=fixture(t,false,{},'qiandengji');
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:null}));
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'called'}));
+  await world.start(host);
+  try {
+    for (const name of ['mc_observe','mc_queue','mc_goal','mc_do']) {
+      const r=await world.tools().find(x=>x.name===name)!.handler({},{role:'main',log:host.log}) as {text:string;pendingEventKey?:string;failed?:boolean;terminalNoRetry?:boolean};
+      assert.match(r.text,/状态待刷新/);
+      assert.equal(r.terminalNoRetry,true);
+      assert.equal(!!r.pendingEventKey,name!=='mc_do');
+      if(name==='mc_do')assert.equal(r.failed,true);
+    }
+    assert.equal(call.mock.callCount(),0);
+  }finally{await world.stop();}
+});
 test('retrying uses one pending read key without claiming writes, then clears on ready', async t => {
   const {world,host}=fixture(t,false,{},'qiandengji');
   let ready=false;

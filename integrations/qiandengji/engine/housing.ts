@@ -84,7 +84,12 @@ export class Housing {
 
   brief(viewer:Viewer|undefined,now=Date.now()){
     const plot=this.current(viewer,now);
-    return plot ? '[本人住宅] '+plot.plotId+' '+viewer!.worldKey+' ['+plot.min+'] 至 ['+plot.max+']。蓝图四周留 2 格，下留 3 格。房号和范围写入选址目标，验收另查。' : undefined;
+    if (!plot) return;
+    // Legal vertical bounds do not measure terrain. Give a horizontal approach,
+    // never derive a foundation height from the corners of a protection volume.
+    const centre = [0,2].map(i => Math.floor((plot.min[i]+plot.max[i])/2));
+    return '[本人住宅] '+plot.plotId+' '+viewer!.worldKey+'。返程用二维 goto at:['+centre+']，到场实测脚下地表再定地基。'
+      +'地权边界 ['+plot.min+'] 至 ['+plot.max+']，下界不是地面，勿朝下界挖。四周留 2 格，下留 3 格。房号和范围写入目标，验收另查。';
   }
 
   admit(steps:readonly SkillCall[], viewer:Viewer|undefined, design:(key:string)=>Design|undefined,
