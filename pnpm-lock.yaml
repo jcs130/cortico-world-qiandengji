@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  agent-mc-world: file:vendor/agent-mc-world-0.5.7-rc.160-preview.345-339fb898.tgz
+  agent-mc-world: file:vendor/agent-mc-world-0.5.7-rc.160-preview.346-a3a416b2.tgz
   vec3: 0.2.0
 
 importers:
@@ -13,8 +13,8 @@ importers:
   .:
     dependencies:
       agent-mc-world:
-        specifier: file:vendor/agent-mc-world-0.5.7-rc.160-preview.345-339fb898.tgz
-        version: file:vendor/agent-mc-world-0.5.7-rc.160-preview.345-339fb898.tgz
+        specifier: file:vendor/agent-mc-world-0.5.7-rc.160-preview.346-a3a416b2.tgz
+        version: file:vendor/agent-mc-world-0.5.7-rc.160-preview.346-a3a416b2.tgz
       vec3:
         specifier: 0.2.0
         version: 0.2.0
@@ -721,9 +721,9 @@ packages:
   aes-js@3.1.2:
     resolution: {integrity: sha512-e5pEa2kBnBOgR4Y/p20pskXI74UEz7de8ZGVo58asOtvSVG5YAbJeELPZxOmt+Bnz3rX753YKhfIn4X4l1PPRQ==}
 
-  agent-mc-world@file:vendor/agent-mc-world-0.5.7-rc.160-preview.345-339fb898.tgz:
-    resolution: {integrity: sha512-I07wkRrUACKe0DQW6xzM5BdpsjJ77wYzvqAsD6sLDFu3TqOp0if8H1IreiOQ94ejZj27wNG8m+MGD3xuAy+6jg==, tarball: file:vendor/agent-mc-world-0.5.7-rc.160-preview.345-339fb898.tgz}
-    version: 0.5.7-rc.160-preview.345
+  agent-mc-world@file:vendor/agent-mc-world-0.5.7-rc.160-preview.346-a3a416b2.tgz:
+    resolution: {integrity: sha512-LwLFiS1xCdJy2RzU1JvuGsPL9v5ED8ED8afLCk7D0lAt2ip3brCccRodLxrkoAIQfNjTgEwB2nHiwCjmrpLhdw==, tarball: file:vendor/agent-mc-world-0.5.7-rc.160-preview.346-a3a416b2.tgz}
+    version: 0.5.7-rc.160-preview.346
     engines: {node: '>=22'}
     hasBin: true
 
@@ -2424,7 +2424,7 @@ snapshots:
 
   aes-js@3.1.2: {}
 
-  agent-mc-world@file:vendor/agent-mc-world-0.5.7-rc.160-preview.345-339fb898.tgz:
+  agent-mc-world@file:vendor/agent-mc-world-0.5.7-rc.160-preview.346-a3a416b2.tgz:
     dependencies:
       '@mcap/core': 2.3.0
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.6)
