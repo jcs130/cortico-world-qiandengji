@@ -66,6 +66,19 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   protected override emit(...args: Parameters<TacticalMinecraftWorld['emit']>): void {
     const [type, text, urgent, options] = args;
     const bot = this.bridge?.bot;
+    // Legacy chat packets may have no player identity and no server attestation.
+    // Keep the alert as an unverified observation without elevating its command.
+    const body = options?.meta?.chatBody;
+    if (type === 'minecraft.chat' && options?.deliver !== false && !args[4]
+      && options?.meta?.channel === 'public' && !options.meta.senderUuid && !options.meta.uname
+      && typeof body === 'string' && text === '[MC] ' + body) {
+      const alert = this.chatPolicy.villageAlert(body, false);
+      if (alert) {
+        super.emit('minecraft.event', '[未核实的聊天线索] ' + alert + '。先核实村庄状态。', false,
+          {trigger:'piggyback',meta:{channel:'system', replyEligibility:'system', chatRoutingSource:'unverified-village-hint'}});
+        return;
+      }
+    }
     const feedback = options?.meta?.executionFeedback as { kind?: string; originalSha256?:string } | undefined;
     if (type === 'minecraft.chat' && options?.deliver !== false && bot?._client?.state==='play' && this.bridge?.connected
       && /^\[MC (?:系统|插件)\] (?:\[附近·女仆\] |<[^>\r\n]{1,64}>\s)/u.test(text) && feedback?.kind === 'server-message'
@@ -137,7 +150,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (previous && previous.entry.command !== entry.command) {
       return {text:'requestId 已用于不同操作，请查原 operationId 的回执。',failed:true};
     }
-    if (entry.order && previous) return this.maidSubmission(previous,undefined,true);
+    if (previous && (entry.order || (entry.action === 'chat' && previous.submission !== 'not_dispatched'))) return this.maidSubmission(previous,undefined,true);
 
     const write: MaidWrite = previous ?? {entry};
     if (!previous) this.maidWrites.set(entry.requestId,write);
@@ -171,7 +184,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           return this.maidSubmission(write, result);
         }
         write.submission = 'queued';
-        return this.maidSubmission(write, { text: '已直接向女仆发送对话指令（不阻塞身体移动队列）。' });
+        return this.maidSubmission(write, { text: '已提交对话指令，尚未确认送达同伴。' });
       } catch (error) {
         write.submission = 'not_dispatched';
         write.reason = String(error);
@@ -223,6 +236,17 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     this.observeMaidReply(reply);
     const inventoryAccess = maidInventoryAccess(reply);
     const data = inventoryAccess ? {...reply,inventoryAccess} : {...reply};
+    // A successful lookup can describe failed delivery. Surface that before the envelope
+    // even when a host records only the first few hundred characters of a receipt.
+    if (reply.ok && entry.action === 'receipt' && reply.data?.action === 'chat' && reply.data.status === 'failed') {
+      const observation=reply.data.observation;
+      const offline=!!observation && typeof observation==='object' && 'reason' in observation
+        && observation.reason==='controller_unavailable';
+      const delivery=offline
+        ? '同伴控制器离线，本次对话未送达。召回只能改变位置。先继续自己的事，待同伴恢复后再决定是否联系，勿换编号反复催问。'
+        : '查询成功，但本次对话失败。请按原回执核对原因，不要假定已送达或自动重发。';
+      return {text:JSON.stringify({delivery,operationId:entry.operationId,...data}),data};
+    }
     return {text:JSON.stringify(data),data,...(!reply.ok ? {failed:true as const} : {})};
   }
 
@@ -236,9 +260,13 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private maidSubmission(write:MaidWrite,outcome?:ToolOutcome,duplicate=false):ToolOutcome {
     const {entry,submission:status,reason} = write;
     const operation = {maidId:entry.maidId,operationId:entry.operationId,action:entry.action,status,reason,duplicate,goalCompleted:false};
+    const chat = entry.action === 'chat';
+    const advice = chat
+      ? (duplicate ? '同一请求未重发。' : '') + '查询成功不等于对话送达，认准 data.status。'
+      : '队列受理、发送和制作完成分别核对。';
     const next = status === 'not_dispatched'
-      ? '未进入身体队列。请根据原因处理；能力未知时先查 workshop。'
-      : `队列受理、发送和制作完成分别核对。用 mc_maids {action:"receipt",maidId:"${entry.maidId}",operationId:"${entry.operationId}",operationAction:"${entry.action}"} 查询原结果，保留原 ID。`;
+      ? (chat ? '未提交对话。先核对连接与失败原因。' : '未进入身体队列。请根据原因处理；能力未知时先查 workshop。')
+      : `${advice}用 mc_maids {action:"receipt",maidId:"${entry.maidId}",operationId:"${entry.operationId}",operationAction:"${entry.action}"} 查询原结果，保留原 ID。`;
     return {...outcome,text:[outcome?.text,`女仆 operationId=${entry.operationId} · ${status}。`,next].filter(Boolean).join('\n'),
       data:{...outcome?.data,maidOperation:operation},...(['not_dispatched','unknown'].includes(status ?? '') ? {failed:true as const} : {})};
   }

@@ -4,14 +4,14 @@ type Policy={schema:'agent-mc/chat-policy/v1';provider:string;defaultChannel:'ne
   permissions:{shout:boolean|null;private:boolean|null};privateCommand:string|null;observedAt:string};
 /** Authenticated server-system observations only. Never infer a world identity from a display label. */
 export class ChatPolicyState {
-  villageAlert(text:string):string | undefined {
+  villageAlert(text:string, includeCommand = true):string | undefined {
     if(!text.startsWith('MC_VILLAGE_ALERT ') || text.length > 2048)return;
     try {
       const a=JSON.parse(text.slice('MC_VILLAGE_ALERT '.length));
       if(a?.kind!=='village_alert'||typeof a.eventId!=='string'||!/^[a-f0-9]{12}$/i.test(a.eventId)
         ||![a.x,a.y,a.z].every(Number.isSafeInteger)||!Number.isSafeInteger(a.count)||a.count<1)return;
       // Preserve the original action hint only for the exact server command for this event.
-      const support=a.cmd===`/mycli village support ${a.eventId}`?`，可选支援 ${a.cmd}`:'';
+      const support=includeCommand && a.cmd===`/mycli village support ${a.eventId}`?`，可选支援 ${a.cmd}`:'';
       return `[村庄警报] ${a.eventId}，位置 [${a.x},${a.y},${a.z}]，数量 ${a.count}，先确认自身状态${support}`;
     } catch { return; }
   }

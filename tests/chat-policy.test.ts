@@ -68,6 +68,12 @@ it('delivers an observed relay once to the live world without binding its displa
       meta:{channel:'system'},text:expect.stringContaining('[7,62,-3]')});
     expect(JSON.stringify(notice)).not.toContain('/other');
     expect(internal.chatPolicy.villageAlert(alert.replace('/other','/mycli village support 112233abcdef'))).toContain('/mycli village support 112233abcdef');
+    const raw=alert.replace('/other','/mycli village support 112233abcdef');
+    (engine as any).emit('minecraft.chat','[MC] '+raw,true,{meta:{chatBody:raw,channel:'public'}});
+    const fallback=pushEvent.mock.calls.at(-1)?.[0];
+    expect(fallback).toMatchObject({type:'minecraft.event',text:expect.stringContaining('未核实'),
+      meta:{replyEligibility:'system',chatRoutingSource:'unverified-village-hint'}});
+    expect(JSON.stringify(fallback)).not.toContain('/mycli');
     const rows = pushEvent.mock.calls.filter(([event])=> (event as {type?:string}).type==='minecraft.chat');
     expect(rows).toHaveLength(1);
     expect(rows[0][0]).toMatchObject({ type:'minecraft.chat', senderKey:'旅行者', meta:{

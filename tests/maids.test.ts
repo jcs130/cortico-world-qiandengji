@@ -598,3 +598,29 @@ it('keeps death receipt IDs distinct from stable lifecycle IDs and ignores a for
   expect(state.observe(reply('context',{...context,recovery:{eventId:'foreign',maidId:id,ownerId:id,
     evidence:'original_tlm_alive_entity',actualRevivalTimeKnown:false,persisted:true,observedAt:at}},'foreign','2026-11-06T14:27:00Z'))).toBeNull();
 });
+
+it('dispatches a concurrent chat request ID once and distinguishes submission from delivery',async()=>{
+  const {engine,call}=workshopEngine(async()=>undefined);
+  const send=vi.fn();
+  Object.assign(engine,{bridge:{connected:true,bot:{player:{uuid:owner},game:{dimension:"overworld"},chat:send}}});
+  const chat={action:'chat',maidId:id,text:'一起散步吗',requestId:'hello-1'};
+  const [first,again]=await Promise.all([call(chat),call(chat)]);
+  expect(first.text).toContain('尚未确认送达');
+  expect(again).toMatchObject({data:{maidOperation:{duplicate:true,operationId:'hello-1'}}});
+  expect(again.text).toContain('未重发');
+  await call(chat);
+  expect(await call({...chat,text:'第二句话'})).toMatchObject({failed:true});
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it.each(['controller_unavailable','other_failure'])('reports failed chat delivery before long receipt metadata (%s)',async reason=>{
+  const data={maidId:id,actorId:owner,operationId:'hello-2',action:'chat',status:'failed',goalCompleted:false,
+    fingerprint:'a'.repeat(64),observation:{reason,retryAllowed:true}};
+  const {call}=workshopEngine(async args=>reply('receipt',data,String(args.requestId)));
+  const read=await call({action:'receipt',maidId:id,operationId:'hello-2',operationAction:'chat'});
+  expect(read.failed).not.toBe(true);
+  expect(read.data).toMatchObject({ok:true,data});
+  expect(JSON.parse(read.text).data).toEqual(data);
+  expect(read.text.slice(0,100)).toContain(reason==='controller_unavailable'?'控制器离线':'对话失败');
+  expect(read.text.includes('召回')).toBe(reason==='controller_unavailable');
+});
