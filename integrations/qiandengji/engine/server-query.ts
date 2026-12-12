@@ -297,7 +297,15 @@ const sharedQueries: readonly ServerQueryDefinition[] = [
 ];
 
 export function qiandengjiServerQueriesForPlayer(uuid?: string): readonly ServerQueryDefinition[] {
-  return [...sharedQueries.map(query => query.id === 'profession.status' && uuid ? professionStatus(uuid) : query),
+  return [...sharedQueries.map(query => {
+    if(!uuid)return query;
+    if(query.id==='profession.status')return professionStatus(uuid);
+    if(!['journal','tasks.overview'].includes(query.id)&&!query.id.startsWith('guild.exam.'))return query;
+    return {...query,matchReply(text:string,args:readonly string[],username:string){
+      const match=query.matchReply(text,args,username);
+      return match&&object(match.data)&&match.data.subjectUuid===uuid?match:null;
+    }};
+  }),
     ...inventoryBatchPreviews(uuid)];
 }
 

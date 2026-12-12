@@ -1,5 +1,6 @@
 /** Latest server-authored commission state and completion evidence. */
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {createHash} from 'node:crypto';
 import { join } from 'node:path';
 import type { WorkReference, WorkState } from 'agent-mc-world/contracts';
 
@@ -63,16 +64,34 @@ function validSnapshot(value: unknown): value is GuildSnapshot {
 
 export class GuildProgress {
   private state: GuildSnapshot = { current: null, completed: [], lastDeliveryAt: null };
-  private readonly file: string | null;
+  private file: string | null = null;
+  private world: string | undefined;
+  private identity: string;
   /** A detail line must belong to the just-observed status response, never an old saved header. */
   private statusFrame: { name: string; headerAt: string; lastAt: string } | null = null;
 
-  constructor(private readonly server: string, dataDir?: string) {
-    this.file = dataDir ? join(dataDir, 'mymc-guild-progress.json') : null;
+  constructor(private readonly server: string, private readonly dataDir?: string, scoped=false) {
+    this.identity=server;
+    if(scoped)this.world='';
+    else this.load();
+  }
+  /** Never relabel the old server-only cache with the current world. */
+  bind(world: string | null | undefined) {
+    if(this.world===undefined||this.world===(world??''))return;
+    this.world=world??'';
+    this.identity=JSON.stringify([this.server,this.world]);
+    this.state={current:null,completed:[],lastDeliveryAt:null};
+    this.statusFrame=null;
+    this.file=null;
+    if(this.world)this.load();
+  }
+  private load(){
+    const name=this.world?'mymc-guild-progress-'+createHash('sha256').update(this.identity).digest('hex')+'.json':'mymc-guild-progress.json';
+    this.file = this.dataDir ? join(this.dataDir, name) : null;
     if (!this.file || !existsSync(this.file)) return;
     try {
       const saved = JSON.parse(readFileSync(this.file, 'utf8'));
-      if (saved.version === 1 && saved.server === server && validSnapshot(saved.state)) this.state = saved.state;
+      if (saved.version === 1 && saved.server === this.identity && validSnapshot(saved.state)) this.state = saved.state;
     } catch { /* New server observations replace an unreadable cache. */ }
   }
 
@@ -179,7 +198,12 @@ export class GuildProgress {
     return true;
   }
 
+  private fresh(now=Date.now()){
+    const observed=this.state.current?.at??this.state.acceptanceFailure?.at??this.state.completed.at(-1)?.at;
+    return !this.world||!observed||now>=Date.parse(observed)&&now-Date.parse(observed)<=120000;
+  }
   facts(): string {
+    if(!this.fresh())return '[公会历史采样已过期] 当前委托与奖励未知，需要时查 mc_query journal。';
     const lines: string[] = [];
     if (this.state.acceptanceFailure) lines.push(`${this.state.acceptanceFailure.at} 最近接单拒绝原文（本次未接到新委托；核对在途状态后再选择）：${this.state.acceptanceFailure.text}`);
     const current = this.state.current;
@@ -202,6 +226,7 @@ export class GuildProgress {
   /** Structured lifecycle evidence; unbound legacy completions remain historical text only. */
   workStates(scope: WorkReference['scope']): WorkState[] {
     const current = this.state.current;
+    if(!this.fresh())return [];
     const records: WorkState[] = this.state.completed.flatMap(item => item.evidence === 'delivery'
       && item.subject && item.instance && item.receipt ? [{ scope, subject: item.subject, instance: item.instance,
       revision: Date.parse(item.at), status: 'completed' as const, observedAt: item.at,
@@ -228,7 +253,7 @@ export class GuildProgress {
     if (!this.file) return;
     const temporary = `${this.file}.tmp`;
     try {
-      writeFileSync(temporary, JSON.stringify({ version: 1, server: this.server, state: this.state }), 'utf8');
+      writeFileSync(temporary, JSON.stringify({ version: 1, server: this.identity, state: this.state }), 'utf8');
       renameSync(temporary, this.file);
     } catch { /* Current observations remain available in this process. */ }
   }

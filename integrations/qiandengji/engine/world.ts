@@ -1,6 +1,7 @@
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
+import { RpgProgress } from './rpg-progress.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
 import { OccupiedSiteTracker } from './occupied-sites.ts';
@@ -48,6 +49,21 @@ protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
 protected arenaFloor: { floor: number; total: number } | null = null;
 protected readonly trialSearch = new TrialSearchState();
+  private readonly rpgProgress = new RpgProgress();
+  private progressHere(){
+    const bot=this.bridge?.bot;
+    if(!bot||!this.rpgProgress||!this.bridge?.connected)return;
+    const world=readWorldIdentity(bot).key;
+    this.rpgProgress.bind(world??'');
+    return world?this.rpgProgress:undefined;
+  }
+  protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
+    return this.progressHere()?.scope(goal,this.trialSearch.facts());
+  }
+  protected extensionGoalRejection(goal:{kind?:string|null;text:string;target?:string|null},action:'milestone'|'done',milestone?:string,evidenceScope?:string){
+    if (!this.progressHere()) return this.rpgProgress?.rejection(goal,action,new TrialSearchState().facts(),milestone,evidenceScope)??null;
+    return this.rpgProgress.rejection(goal,action,this.trialSearch.facts(),milestone,evidenceScope);
+  }
   private adventureGatherings?: AdventureGatherings;
   private readonly guildEvidence = new GuildEvidence();
   protected override extensionMemoryConflict(args: Record<string,unknown>) {
@@ -436,7 +452,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionMessage(text: string): boolean {
     if (parseProtectReply(text)) return true;
     const bot = this.bridge?.bot;
-    this.trialSearch.observe(text,bot?.username??'');
+    // Only extensionServerFeedback has passed sender and player-quote checks.
     const body = trialBodyState(text, bot?.player?.uuid ?? bot?._client?.uuid,
       this.bodyInhibitReason === TRIAL_DOWNED_REASON);
     if (body) {
@@ -454,6 +470,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.combatSpells.noteTargetFeedback(text);
     this.trialSearch.observe(text,this.bridge?.bot?.username??'');
     this.guildEvidence?.observe(text);
+    if (text.startsWith('MC_')) {
+      const bot=this.bridge?.bot;
+      this.progressHere()?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+    }
     this.occupiedSites?.observe(text, Date.now(), this.bridge?.bot?.username);
     if (text.startsWith('MC_COACH ')) {
       (this.adventureGatherings ??= new AdventureGatherings()).observe(text,this.bridge?.bot?.player?.uuid??this.bridge?.bot?._client?.uuid);
@@ -484,6 +504,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const nearbyRelayResponse = this.bridge?.connectionState?.ready
       ? this.chatPolicy.nearbyRelayResponse(readWorldIdentity(this.bridge.bot).key) : null;
     const currentTrial=this.trialSearch.facts();
+    const rpg=this.progressHere();
+    const rows=rpg?.facts(currentTrial)??[];
+    const coBuild=rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const preparedSkillWithoutRule=this.preparedRuleGap();
     const gatherings=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.adventureGatherings?.current() ?? [];
     const occupiedRevisit=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.occupiedSites.due();
@@ -502,7 +525,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
+      parts=[{key:'rpgProgress',text:rpg?.brief(rows)??''},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
@@ -510,13 +533,14 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
           return `${s.label} (${s.siteId}${s.task?`, 委托 ${s.task}`:''}) 于 ${at} UTC因其他队伍占用暂时避让；当前空闲时可用 mc_query {"query":"dungeon.status","arguments":["${s.siteId}"]} 复查是否已空闲并继续收尾。`;
         }).join(' '):''},
         {key:'communication',text:this.chatPolicy.brief()}].filter(p=>p.text);
-    return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites'])],
-      ...(facts.executionPartKeys?{executionPartKeys:[...new Set([...facts.executionPartKeys,'currentTrial'])]}:{}),
+    return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'rpgProgress','coBuild','companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites'])],
+      ...(facts.executionPartKeys?{executionPartKeys:[...new Set([...facts.executionPartKeys,'currentTrial','rpgProgress','coBuild'])]}:{}),
       text: [...companionParts.map(p=>p.text),facts.text,...parts.map(p=>p.text)].join('\n'),
       ...(facts.parts ? { parts: [...companionParts, ...facts.parts, ...parts] } : {}),
       // Delegated execution uses the compact decision state on the supervisor.
       // Preserve ownership and lifecycle there, without expanding the NPC's inventory/history.
       ...(facts.decision?{decision:{...facts.decision,state:{...facts.decision.state,currentTrial,
+        ...(rows.length?{rpgProgress:rows}:{}),...(coBuild?{coBuild}:{}),
         ...(nearbyRelayResponse ? { nearbyRelayResponse } : {}),
         ...(preparedSkillWithoutRule?{preparedSkillWithoutRule}:{}),
         ...(gatherings.length?{adventureGatherings:gatherings}:{}),
@@ -585,7 +609,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       }).catch(error=>this.diag.write({lane:'link',event:'maid-discovery-failed',msg:String(error)}));
     },1500).unref();
   }
-  protected override extensionRespawn() { this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
+  protected override extensionRespawn() { this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
   protected override attachExtension(bot: Bot) {
     this.voiceBindings?.close();
     const generation = this.connectionGeneration;
@@ -593,6 +617,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       !this.shuttingDown && this.bridge?.bot === bot && this.bridge.connected && this.bridge.connectionState?.ready === true &&
       generation === this.connectionGeneration ? readWorldIdentity(bot) : undefined);
     this.adventureGatherings = undefined;
+    this.rpgProgress?.reset();
     this.occupiedSites.reset();
     this.maidPort?.close();this.maidPort=null;this.maids.reset();
     this.maidWrites.clear();

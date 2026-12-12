@@ -33,16 +33,18 @@ export class TrialSearchState {
       try {result=JSON.parse(text.slice('MC_TRIAL_RESULT '.length));}catch{return;}
       if(!result||typeof result!=='object'||Array.isArray(result))return;
       const previous=this.progress;
-      if(!previous||!username||result.schemaVersion!==1||result.recipient!==username||result.activityType!=='trial_tower'
+      if(!previous||previous.terminal||!previous.active||!previous.participant||!username||result.schemaVersion!==1||result.recipient!==username||result.activityType!=='trial_tower'
         ||typeof result.run!=='string'||result.run!==previous.run
-        ||!Number.isSafeInteger(result.revision)||Number(result.revision)<(previous.revision??0)
-        ||result.status!=='completed'||!['won','lost','aborted'].includes(String(result.outcome)))return;
+        ||!Number.isSafeInteger(result.revision)||Number(result.revision)<=(previous.revision??-1)
+        ||!Number.isSafeInteger(result.floor)||Number(result.floor)<previous.floor
+        ||!(result.status==='completed'&&['won','lost','aborted'].includes(String(result.outcome))
+          ||result.status==='cancelled'&&result.outcome==='failed'))return;
       this.current=undefined;
       // An explicit run terminal retires active-room facts immediately. It does
       // not prove a route, reward pickup or physical departure from the room.
-      this.progress={...previous,source:'MC_TRIAL_RESULT',revision:Number(result.revision),
+      this.progress={...previous,floor:Number(result.floor),source:'MC_TRIAL_RESULT',revision:Number(result.revision),
         active:false,participant:false,remainingMobs:null,floorCleared:false,observedAtMs:now,guidance:undefined,
-        terminal:{status:'completed',outcome:String(result.outcome),reason:typeof result.reason==='string'&&result.reason.length<=1024?result.reason:null}};
+        terminal:{status:String(result.status),outcome:String(result.outcome),reason:typeof result.reason==='string'&&result.reason.length<=1024?result.reason:null}};
       return;
     }
     if(text.startsWith('MC_DUNGEON status ')){
@@ -62,11 +64,11 @@ export class TrialSearchState {
       // Nearby room broadcasts alone cannot prove that this account entered.
       // Preserve a verified participant; otherwise require a self query.
       const previous=this.progress;this.current=undefined;this.epoch++;
-      this.progress=previous?.participant&&previous.active?{...previous,source:'server-room-transition',
+      this.progress=previous?.participant&&previous.active&&now>=previous.observedAtMs&&now-previous.observedAtMs<60000?{...previous,source:'server-room-transition',
         floor:Number(entered[1]),remainingMobs:null,floorCleared:false,observedAtMs:now,guidance:undefined}:undefined;return;
     }
     const cleared=/^第\s*(\d+)\s*\/\s*\d+\s*层已通关/.exec(text);
-    if(cleared&&this.progress?.active&&this.progress.participant&&this.progress.floor===Number(cleared[1])){
+    if(cleared&&this.progress?.active&&now>=this.progress.observedAtMs&&now-this.progress.observedAtMs<60000&&this.progress.participant&&this.progress.floor===Number(cleared[1])){
       this.current=undefined;this.progress={...this.progress,source:'server-floor-clear',remainingMobs:0,floorCleared:true,observedAtMs:now,guidance:undefined};return;
     }
     if(/^(?:进入第|已恢复第|第\s*\d+\s*\/\s*\d+\s*层已通关|本人试炼：)/.test(text))this.reset();
@@ -85,6 +87,7 @@ export class TrialSearchState {
       if(previous.source==='MC_TRIAL_STATE'&&previous.floor===floor&&previous.remainingMobs===remaining
         &&previous.participant===(native.participant===true)&&previous.active===(native.active===true))return;
     }
+    if(run&&run===previous?.run&&(previous.terminal||revision===null&&previous.revision!==null))return;
     if(run&&run===this.progress?.run&&revision!==null&&this.progress.revision!==null&&revision<this.progress.revision)return;
     if(run&&run!==this.progress?.run)this.epoch++;
     this.progress={source,run,revision,participant:native.participant===true,active:native.active===true,

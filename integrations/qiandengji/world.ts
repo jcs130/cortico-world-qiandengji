@@ -225,7 +225,7 @@ export function routeViaServerCommand(args: Record<string, unknown>, autoTravel 
 }
 
 function mymcHost(host: WorldHost, catalog: SkillCatalog, progress: TrialProgress,
-  prospect: ProspectEvidence, guild: GuildProgress, messages: MessageInbox, activities: ActivityBindings, scope: () => WorldRequestFacts['experience'], username: string, sdkHosted: boolean): WorldHost {
+  prospect: ProspectEvidence, guild: GuildProgress, messages: MessageInbox, activities: ActivityBindings, scope: () => WorldRequestFacts | null | undefined, username: string, sdkHosted: boolean): WorldHost {
   const pushEvent: WorldHost['pushEvent'] = async (event, options) => {
     const mapped = toMymcEvent(event);
     if (mapped.type === 'mymc.event' && mapped.meta?.serverQuery && mapped.meta.requestContext) {
@@ -249,8 +249,10 @@ function mymcHost(host: WorldHost, catalog: SkillCatalog, progress: TrialProgres
     if (observation) {
       prospect.observe(observation, mapped.ts);
       progress.observe(observation, mapped.ts);
-      guild.observe(observation, mapped.ts);
-      const boundScope = scope()?.scope;
+      const live=scope();
+      guild.bind(live?.world?.key);
+      guild.observe(observation,mapped.ts);
+      const boundScope=live?.experience?.scope;
       const workBindings = activities.observe(observation, boundScope, mapped.ts);
       const trialResult = channel === 'system' && mapped.meta?.channel === 'system' ? activities.observeTrialResult(observation, boundScope, mapped.ts) : undefined;
       if (trialResult) mapped.meta = {...mapped.meta, nativeWorkStates:[trialResult]};
@@ -320,7 +322,7 @@ export class MymcWorld implements World {
     const identity = `${opts.cfg.host}:${opts.cfg.port}:${mymcLoginName(opts.cfg.username, opts.cfg.preserveLoginName)}`;
     this.messages = new MessageInbox(identity, opts.dataDir);
     this.trialProgress = new TrialProgress(identity, opts.dataDir);
-    this.guildProgress = new GuildProgress(identity, opts.dataDir);
+    this.guildProgress = new GuildProgress(identity, opts.dataDir, true);
     this.activities = new ActivityBindings(mymcLoginName(opts.cfg.username, opts.cfg.preserveLoginName));
   }
 
@@ -330,6 +332,7 @@ export class MymcWorld implements World {
       .map(([key, value]) => [key.replace(/^minecraft\./, 'mymc.'), toMymcText(value)]));
     mymc['mymc.version'] = this.opts.cfg.version;
     mymc['mymc.guide_index'] = serverGuideIndex();
+    this.guildProgress.bind(this.engine.requestFacts?.()?.world?.key);
     mymc['mymc.guild_state'] = this.guildProgress.facts();
     mymc['mymc.trial_progress'] = this.trialProgress.clear
       ? `历史实证：${this.trialProgress.clear.at} 已通关第 ${this.trialProgress.clear.floor}/${this.trialProgress.clear.maxFloor} 层。最新一次 lastOutcome 可能被新开或中断的一局覆盖，不撤销这次通关。`
@@ -341,6 +344,7 @@ export class MymcWorld implements World {
   }
 
   verifiedFacts(): string | null {
+    this.guildProgress.bind(this.engine.requestFacts?.()?.world?.key);
     const clear = this.trialProgress.clear;
     return [clear ? `服务端回执 ${clear.at}：试炼已通关第 ${clear.floor}/${clear.maxFloor} 层。` : '',
       this.guildProgress.facts()].filter(Boolean).join('\n') || null;
@@ -351,6 +355,7 @@ export class MymcWorld implements World {
       requestFacts?: () => WorldRequestFacts | null;
     };
     const facts = engine.requestFacts?.();
+    this.guildProgress.bind(facts?.world?.key);
     const clear = this.trialProgress.clear;
     const declared = [{ key:'trialHistory',text:clear
       ? `服务端回执 ${clear.at}：试炼已通关第 ${clear.floor}/${clear.maxFloor} 层。` : '' },
@@ -568,7 +573,7 @@ export class MymcWorld implements World {
     host = this.learning.start(host);
     this.host = host;
     try {
-      await this.engine.start(mymcHost(host, this.catalog, this.trialProgress, this.prospect, this.guildProgress, this.messages, this.activities, () => this.engine.requestFacts?.()?.experience, mymcLoginName(this.opts.cfg.username, this.opts.cfg.preserveLoginName), this.opts.sdkHosted === true));
+      await this.engine.start(mymcHost(host, this.catalog, this.trialProgress, this.prospect, this.guildProgress, this.messages, this.activities, () => this.engine.requestFacts?.(), mymcLoginName(this.opts.cfg.username, this.opts.cfg.preserveLoginName), this.opts.sdkHosted === true));
       if (this.opts.cfg.hostDecisions?.combat?.enabled) {
         const tool = this.learning.tools(this.engine.tools(), 'system1').find(tool => tool.name === 'mc_combat_tactic');
         if (!tool) throw new Error('Host fast combat requires the selected pack tactic port.');
