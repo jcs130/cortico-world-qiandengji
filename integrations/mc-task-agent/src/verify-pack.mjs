@@ -9,5 +9,10 @@ assert.ok(directory.isDirectory() && !directory.isSymbolicLink(), 'Stage a physi
 const core = await json('node_modules/agent-mc-world/package.json');
 assert.equal(core.name, 'agent-mc-world');
 assert.equal(core.version, manifest.dependencies['agent-mc-world']);
+// A physical bundled core does not cause pnpm to install its transitive dependencies.
+for (const [name, version] of Object.entries(core.dependencies ?? {})) {
+  assert.equal(manifest.dependencies[name], version,
+    'Missing or inconsistent runtime dependency ' + name + '. Use scripts/stage-mc-task-release.mjs before packing.');
+}
 await access(new URL('dist/qiandengji/neutral.js', pkg));
 await access(new URL('dist/qiandengji/LICENSE', pkg));
