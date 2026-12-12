@@ -450,13 +450,18 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       // Bind the actual native profile before accepting its skill list as current.
       // Both are finite read-only observations; never choose/learn/prepare here.
       const currentClass=this.nativeRpg.identity()?.classId;
-      for(const command of ['/mycli status --json', QIANDENGJI_SKILLS_ROSTER_COMMAND,
-        ...(currentClass&&currentClass!=='none'?['/mycli skills tree --json']:[])]){
-        try{bot.chat(command);}catch(error){
-          this.diag.write({lane:'link',event:'native-rpg-sync-send-failed',msg:String(error)});
-          break; // Unknown delivery is not automatically retried.
+      const syncCommands = ['/mycli status --json', QIANDENGJI_SKILLS_ROSTER_COMMAND,
+        ...(currentClass&&currentClass!=='none'?['/mycli skills tree --json']:[])];
+      void (async () => {
+        for (let idx = 0; idx < syncCommands.length; idx++) {
+          if (idx > 0) await new Promise(resolve => { const t = setTimeout(resolve, 1150); t.unref?.(); });
+          if (this.shuttingDown || this.bridge?.bot !== bot || generation !== this.connectionGeneration) return;
+          try { bot.chat(syncCommands[idx]!); } catch (error) {
+            this.diag.write({lane:'link',event:'native-rpg-sync-send-failed',msg:String(error)});
+            break; // Unknown delivery is not automatically retried.
+          }
         }
-      }
+      })();
       // Discover only this authenticated owner's first page. No writes, retries,
       // chunk loading, conversations or inference are started by discovery.
       const port=this.maidPort;
