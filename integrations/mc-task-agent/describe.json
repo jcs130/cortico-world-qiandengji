@@ -5292,7 +5292,8 @@
               "trade.auction.mine",
               "trade.auction.info",
               "storage.clean.preview",
-              "storage.store.preview"
+              "storage.store.preview",
+              "housing.status"
             ]
           },
           "arguments": {
@@ -5377,7 +5378,8 @@
                   "trade.wallet",
                   "trade.recycle.status",
                   "storage.clean.preview",
-                  "storage.store.preview"
+                  "storage.store.preview",
+                  "housing.status"
                 ]
               },
               "arguments": {
