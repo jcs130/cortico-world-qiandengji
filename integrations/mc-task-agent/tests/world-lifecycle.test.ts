@@ -975,3 +975,43 @@ test('operator reads only a bound companion ACK, once, without access to writes 
     assert.equal(call.mock.callCount(),1);
   }finally{await world.stop();}
 });
+
+test('public chat rejection survives unrelated wakes but fresh incoming chat reopens the tool immediately', async t => {
+  t.mock.timers.enable({apis:['Date','setInterval'],now:2_000_000});
+  const {world,host}=fixture(t,false,{},'qiandengji');
+  const connect=t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready:true,phase:'online'}}));
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'not sent',failed:true,
+    data:{status:'noop',code:'PUBLIC_CHAT_SUPPRESSED',terminal:true,retryable:false,sent:false,
+      unsolicitedQuietUntil:Date.now()+25000}}));
+  await world.start(host);
+  try {
+    const body=connect.mock.calls[0].this as unknown as {journal:{run:string};options:MinecraftClientOptions};
+    const observe=body.options.eventObservers![0];
+    const chat=world.tools().find(x=>x.name==='mc_chat')!;
+    const available=()=> (chat as unknown as {availableToModel:()=>boolean}).availableToModel();
+    const submit=()=>chat.handler({text:'hello'},{role:'main',log:host.log});
+    assert.equal(available(),true);
+    assert.equal((await submit() as {terminalNoRetry?:boolean}).terminalNoRetry,true);
+    assert.equal(available(),false);
+    const msg={source:'minecraft',ts:new Date().toISOString(),run:body.journal.run,cursor:7,
+      type:'minecraft.chat',text:'fixture',senderKey:'FixtureUser',origin:'external',
+      contextDelivery:'deliver',trigger:'flush'} satisfies EventEnvelope;
+    const facts=()=>({text:'scene',snapshotTypes:[],decision:{sampledAtMs:Date.now(),state:{}}} satisfies WorldRequestFacts);
+    observe({...msg,meta:{channel:'system'}},facts);
+    observe({...msg,meta:{outgoing:true}},facts);
+    t.mock.timers.tick(24000);
+    assert.equal(available(),false);
+    t.mock.timers.tick(1000);
+    assert.equal(available(),true);
+    await submit();
+    observe({...msg,meta:{channel:'private'}},facts);
+    assert.equal(available(),true);
+    const inflight=submit();
+    observe({...msg,cursor:8,meta:{channel:'nearby'}},facts);
+    await inflight;
+    assert.equal(available(),true);
+    assert.equal(call.mock.callCount(),3);
+  } finally {await world.stop();}
+});

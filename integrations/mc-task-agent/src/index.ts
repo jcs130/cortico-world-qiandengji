@@ -213,6 +213,8 @@ const definition = {
       holdIdleWake?: () => void;
       turnId?: string;
       closingTurn?: Promise<void>;
+      publicQuietUntil?: number;
+      chatEpoch?: number;
     }
     let active: ActiveBody | undefined;
     let lastAckRead = -Infinity;
@@ -355,6 +357,7 @@ const definition = {
           const transition = nativeWorldTransition(normalized);
           if (transition) {
             recentLessons.clear();
+            if (active) { active.publicQuietUntil = 0; active.chatEpoch = (active.chatEpoch ?? 0) + 1; }
             const at = Date.parse(event.ts);
             if (Number.isFinite(at) && (!presenceTransition || at >= presenceTransition.at)) {
               presenceTransition = { key: transition.to, at };
@@ -406,7 +409,12 @@ const definition = {
           }
           const incoming = message.kind === 'incoming';
           const scope = observedScope(instanceScope, facts(), message.meta.deliveryWorld);
-          if (incoming) armScene(scope.world, message.ts);
+          if (incoming) {
+            // A fresh input can be a private reply. Weather, status and speech
+            // playback must not re-arm an unsolicited public draft.
+            if (active) { active.publicQuietUntil = 0; active.chatEpoch = (active.chatEpoch ?? 0) + 1; }
+            armScene(scope.world, message.ts);
+          }
           void worldHost.pushEvent({
             type: incoming ? GAME_CHAT : GAME_COMMUNICATION, ts: message.ts, source: context.id, origin: message.origin,
             senderKey: message.senderKey, text: withScopePrefix(scope, message.text),
@@ -770,6 +778,9 @@ const definition = {
         const mounted = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(qdj ? qiandengjiTools : [])];
         const tools: ReturnType<World['tools']> = mounted.map(tool => ({
           ...tool,
+          ...(tool.name === 'mc_chat' ? {
+            availableToModel: () => !instance || instance !== active || Date.now() >= (instance.publicQuietUntil ?? 0),
+          } : {}),
           ...(cfg.deferToolParameters && outlines.has(tool.name) ? {
             description: outlines.get(tool.name)!.description,
             parameters: outlines.get(tool.name)!.parameters,
@@ -825,6 +836,7 @@ const definition = {
               turnId = instance.turnId;
             }
             const generation = body.executionState();
+            const startingEpoch = instance.chatEpoch;
             const call = packCall(tool.name, args, mountedPack);
             const reply = await body.call(call.name, call.args, {
               requestId: ctx.callId,
@@ -852,7 +864,16 @@ const definition = {
             // Older hosts ignore this optional receipt field. Never start another
             // RPC or hold the body to determine whether polling can yield.
             if (ctx.role !== 'main') return outcome;
-            if (terminalChatNoop(tool.name, reply.data)) return { ...outcome, terminalNoRetry: true as const };
+            if (terminalChatNoop(tool.name, reply.data)) {
+              const data = reply.data as Record<string, unknown>;
+              if (tool.name === 'mc_chat' && data.code === 'PUBLIC_CHAT_SUPPRESSED' &&
+                  startingEpoch === instance.chatEpoch && typeof data.unsolicitedQuietUntil === 'number' &&
+                  Number.isSafeInteger(data.unsolicitedQuietUntil)) {
+                instance.publicQuietUntil = Math.max(instance.publicQuietUntil ?? 0,
+                  Math.min(data.unsolicitedQuietUntil, Date.now() + 600_000));
+              }
+              return { ...outcome, terminalNoRetry: true as const };
+            }
             if (tool.name === 'mc_tool_help' && !outcome.failed && !args.full && args.name && outcome.text)
               return { ...outcome, ...presentHelp(body.journal.run, args, outcome.text) };
             const backgroundPoll = (tool.name === 'mc_observe' ? movingSummaryPoll(body.journal.run,args,reply,facts) : undefined)
