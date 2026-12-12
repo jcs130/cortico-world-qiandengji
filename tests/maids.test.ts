@@ -10,7 +10,7 @@ import {MYMC_DEFAULTS} from '../integrations/qiandengji/config.ts';
 import {readServerGuide} from '../integrations/qiandengji/server-guide.ts';
 import {TacticalMinecraftWorld} from 'agent-mc-world/tactics';
 import {inspectToolCall} from 'agent-mc-world/contracts';
-import {nullLogger} from 'agent-mc-world/client';
+import {minecraftCommunicationEvent,nullLogger} from 'agent-mc-world/client';
 import {installWorldIdentity,observedEntityIdentity,observedEntityLabel} from 'agent-mc-world/extension';
 import {executionFeedbackContext} from 'agent-mc-world/context';
 import {Vec3} from 'vec3';
@@ -69,6 +69,36 @@ it('carries a genuine nearby caption from the active connection as attributed te
     const [event]=f.pushEvent.mock.calls[0] as unknown as [{meta:Record<string,unknown>}];
     expect(event.meta).not.toHaveProperty('utteranceId');
     expect(event.meta).not.toHaveProperty('executionFeedback');
+  }finally{f.dispose();vi.useRealTimers();}
+});
+
+it.each(['<同行者> 一起去村口吗？','[附近·女仆] 同行者：一起去村口吗？'])('projects nearby speech to the host as companion text: %s',async caption=>{
+  vi.useFakeTimers();
+  const f=maidSpeechFixture();
+  try{
+    f.emit('[MC 系统] '+caption);
+    await vi.advanceTimersByTimeAsync(410);
+    const [event]=(f.pushEvent.mock.calls[0] as unknown as [Parameters<typeof minecraftCommunicationEvent>[0]]);
+    expect(minecraftCommunicationEvent({...event,origin:"external"})).toMatchObject({kind:'incoming',senderKey:`maid:${id}`,
+      text:'[MC 同伴] 同行者: 一起去村口吗？',meta:{senderDisplayName:'同行者',chatBody:'一起去村口吗？',chatChannel:'nearby'}});
+    expect(event.meta).not.toHaveProperty('uname');
+  }finally{f.dispose();vi.useRealTimers();}
+});
+it('keeps ambient acknowledgments out of chat and still wakes for a real warning',async()=>{
+  vi.useFakeTimers();
+  const f=maidSpeechFixture();
+  try{
+    f.emit('[MC 系统] <同行者> 这只僵尸倒下了，干得漂亮！');
+    f.emit('[MC 系统] <同行者> 这只僵尸倒下了，干得漂亮！小心后面！');
+    await vi.advanceTimersByTimeAsync(410);
+    const events=f.pushEvent.mock.calls.map(c=>{
+      const [event,delivery]=c as unknown as [Parameters<typeof minecraftCommunicationEvent>[0], {trigger:'piggyback'|'flush'}];
+      return {...event,origin:'external' as const,trigger:delivery.trigger};
+    });
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({type:'minecraft.event',trigger:'piggyback',meta:{replyEligibility:'system'}});
+    expect(minecraftCommunicationEvent(events[0])).toBeUndefined();
+    expect(events[1]).toMatchObject({type:'minecraft.chat',trigger:'flush',meta:{replyEligibility:'eligible'}});
   }finally{f.dispose();vi.useRealTimers();}
 });
 

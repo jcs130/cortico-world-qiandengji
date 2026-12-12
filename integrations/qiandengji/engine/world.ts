@@ -79,6 +79,13 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           if(!this.bridge?.connected || this.bridge.bot!==bot || bot._client?.state!=='play' || live.revision!==world.revision)return;
           const {executionFeedback: _feedback,...meta}=options?.meta??{};
           const maidName = typeof dialogue.meta.from === 'string' ? dialogue.meta.from : undefined;
+          // An ambient defeat caption is not a question, a direct address or a kill receipt.
+          if (typeof dialogue.meta.body === 'string' && /^这只[^，。！？?!\r\n]{1,120}倒下了，干得漂亮！$/u.test(dialogue.meta.body)) {
+            super.emit('minecraft.event', dialogue.text, false, {trigger:'piggyback',
+              meta:{...dialogue.meta, channel:'system', replyEligibility:'system', deliveryWorld:world,
+                deliveryWorldKey:world.key, companionSpeech:{kind:'ambient-caption',originalSha256:feedback.originalSha256}}}, dialogue.senderKey);
+            return;
+          }
           this.noteDirectChatAddress(maidName, 'public');
           super.emit(type, dialogue.text, true, { ...options, trigger: 'flush',
             meta: { ...meta, ...dialogue.meta, deliveryWorld:world, deliveryWorldKey:world.key,
@@ -322,6 +329,13 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionServerRelayedChat(text: string): boolean {
     const bot = this.bridge?.bot;
     if (!bot) return false;
+    // This hook is reached only after server provenance and connection checks.
+    const alert = this.chatPolicy.villageAlert(text);
+    if (alert) {
+      this.emit('minecraft.event', alert, true, {trigger:'flush',meta:{channel:'system',
+        replyEligibility:'system',chatRoutingSource:'server-village-alert'}}, 'server-extension');
+      return true;
+    }
     const relay = this.chatPolicy.nearbyRelay(text);
     if (!relay) return false;
     const world = readWorldIdentity(bot);

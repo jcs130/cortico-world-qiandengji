@@ -58,6 +58,16 @@ it('delivers an observed relay once to the live world without binding its displa
     expect(internal.extensionServerRelayedChat('[附近] 旅行者：有空一起去广场么？')).toBe(true);
     expect(internal.extensionServerRelayedChat('[附近] 探险家：下午好呀')).toBe(true);
     expect(internal.extensionServerRelayedChat('[服务器公告] 试炼塔维护')).toBe(false);
+    const alert = 'MC_VILLAGE_ALERT '+JSON.stringify({kind:'village_alert',eventId:'112233abcdef',x:7,y:62,z:-3,count:1,cmd:'/other'});
+    expect(internal.extensionServerRelayedChat('玩家说 '+alert)).toBe(false);
+    expect(internal.extensionServerRelayedChat('MC_VILLAGE_ALERT {}')).toBe(false);
+    expect(internal.extensionServerRelayedChat(alert)).toBe(true);
+    const notice=pushEvent.mock.calls.at(-1)?.[0];
+    expect(pushEvent.mock.calls.at(-1)).toMatchObject([expect.anything(),{trigger:'flush'}]);
+    expect(notice).toMatchObject({type:'minecraft.event',senderKey:'server-extension',
+      meta:{channel:'system'},text:expect.stringContaining('[7,62,-3]')});
+    expect(JSON.stringify(notice)).not.toContain('/other');
+    expect(internal.chatPolicy.villageAlert(alert.replace('/other','/mycli village support 112233abcdef'))).toContain('/mycli village support 112233abcdef');
     const rows = pushEvent.mock.calls.filter(([event])=> (event as {type?:string}).type==='minecraft.chat');
     expect(rows).toHaveLength(1);
     expect(rows[0][0]).toMatchObject({ type:'minecraft.chat', senderKey:'旅行者', meta:{

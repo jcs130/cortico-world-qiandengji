@@ -179,8 +179,8 @@ export class MaidState {
     const presentOrAlive = currentEntityUuids.has(known[0].maidId.toLowerCase()) || known[0].lifeState !== 'dead';
     if (!presentOrAlive) return;
     const { maidId, name } = known[0];
-    return { text: notice, senderKey: `maid:${maidId}`,
-      meta: { from:name, body, senderUuid:maidId, senderKind:'companion', channel:'public',
+    return { text: `[MC 同伴] ${name}: ${body}`, senderKey: `maid:${maidId}`,
+      meta: { from:name, body, senderDisplayName:name, chatBody:body, senderUuid:maidId, senderKind:'companion', channel:'public',
         socialScope:'minecraft-server', identityEvidence:'qiandengji-maids/v1',
         chatChannel:'nearby', chatScope:'same-world-range', chatRoutingSource:'native-maid-scene' } };
   }
@@ -315,7 +315,7 @@ export class MaidState {
       const publicDialogue=d.status==='replied'&&spoken.trim()&&observation.conversation==='nearby_visitor'
         &&d.operationId===reply.requestId&&observation.maidId===row.maidId
         ?{text:`[MC 同伴] ${row.name}: ${spoken}`,senderKey:`maid:${row.maidId}`,
-          meta:{from:row.name,body:spoken,senderUuid:row.maidId,senderKind:'companion',channel:'public',
+          meta:{from:row.name,body:spoken,senderDisplayName:row.name,chatBody:spoken,senderUuid:row.maidId,senderKind:'companion',channel:'public',
             socialScope:'minecraft-server',identityEvidence:'qiandengji-maids/v1',
             chatChannel:'nearby',chatScope:'same-world-range',chatRadius:8,
             chatRoutingSource:'native-maid-reply',maidOperationId:reply.requestId}}:undefined;
