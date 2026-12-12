@@ -60,7 +60,8 @@ it('delivers an observed relay once to the live world without binding its displa
     expect(internal.extensionServerRelayedChat('[服务器公告] 试炼塔维护')).toBe(false);
     const rows = pushEvent.mock.calls.filter(([event])=> (event as {type?:string}).type==='minecraft.chat');
     expect(rows).toHaveLength(1);
-    expect(rows[0][0]).toMatchObject({ type:'minecraft.chat', senderKey:'minecraft', meta:{
+    expect(rows[0][0]).toMatchObject({ type:'minecraft.chat', senderKey:'旅行者', meta:{
+      senderKind:'npc',
       channel:'nearby',chatRoutingSource:'server-nearby-relay',relaySpeakerDisplayName:'旅行者',
       body:'有空一起去广场么？',deliveryWorldKey:'trial:ice',relayShoutPrefix:'!',
     }});

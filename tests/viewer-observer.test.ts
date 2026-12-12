@@ -13,7 +13,7 @@ describe('packaged OBS subject integration', () => {
     const register = vi.fn((name: string, packet: { channel: string; data: Buffer }) => {
       expect(name).toBe('custom_payload');
       expect(packet.channel).toBe('minecraft:register');
-      expect(['mcagent:state','mcviewer:state']).toContain(packet.data.toString());
+      expect(packet.data.length).toBeGreaterThan(0);
     });
     Object.assign(protocol, { state: 'play', write: register });
     Object.assign(bot.entity, { metadata: { 8: 3 } });
@@ -23,8 +23,8 @@ describe('packaged OBS subject integration', () => {
     });
     // The updated core declares the installed RPG decoder; the observer also
     // declares its separate camera-attested subject channel. Neither is an action.
-    expect(register).toHaveBeenCalledTimes(2);
-    expect(register.mock.calls.map(([,packet])=>packet.data.toString()).sort()).toEqual(['mcagent:state','mcviewer:state']);
+    expect(register).toHaveBeenCalledTimes(3);
+    expect(register.mock.calls.flatMap(([,packet])=>packet.data.toString().split('\0')).sort()).toEqual(['mcagent:appearance','mcagent:state','mcagent:ysm_asset','mcviewer:state']);
     const events: Array<{ name: string; value: any }> = [];
     const socket = io(viewer.url, { query: { overlay: '1' }, autoConnect: false, reconnection: false, transports: ['websocket'] });
     socket.onAny((name, value) => events.push({ name, value }));

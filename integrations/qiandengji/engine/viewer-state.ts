@@ -188,6 +188,7 @@ export function parseViewerCustomEvent(channel: unknown, data: unknown): ViewerC
     body: row.body, tone: tones.has(String(row.tone)) ? row.tone as ViewerCustomEvent['tone'] : 'arcane',
     ...(position ? { position } : {}) };
 }
-export const serverViewerProtocol: ViewerServerProtocol = { createAppearance: createViewerAppearanceBridge, createMaids: createViewerMaidBridge, createObserver: createViewerObserverBridge, castCommand:viewerCastCommand,castResult:viewerCastResult,stateChannel: VIEWER_STATE_CHANNEL, parseSkillsPayload, manaSnapshotFromText, spellCatalogueFromText, mergeViewerSkillState, mergeViewerSpellCatalogue, parseViewerCustomEvent };
+// The appearance bridge already registers its own two decoders at login and spawn.
+export const serverViewerProtocol: ViewerServerProtocol = { appearanceChannels: [], createAppearance: createViewerAppearanceBridge, createMaids: createViewerMaidBridge, createObserver: createViewerObserverBridge, castCommand:viewerCastCommand,castResult:viewerCastResult,stateChannel: VIEWER_STATE_CHANNEL, parseSkillsPayload, manaSnapshotFromText, spellCatalogueFromText, mergeViewerSkillState, mergeViewerSpellCatalogue, parseViewerCustomEvent };
 
 const point = (x:unknown,y:unknown,z:unknown) => finite(x) && finite(y) && finite(z) ? {x,y,z} : null;

@@ -38,9 +38,38 @@ export class OccupiedSiteTracker {
     }
   }
 
-  observe(text: string, now = Date.now()): void {
+  observe(text: string, now = Date.now(), username?: string): void {
     if (!text || text.length > 8192) return;
     const trimmed = text.trim();
+
+    // JSON replies are the normal mc_query path. Failed admission, cache hits and
+    // timeouts are not visits. Only accept the current player's server response.
+    const wire = /^MC_SITE_DUNGEON_(STATE|INFO|LIST|RESULT) (\{[^\r\n]*\})$/u.exec(trimmed);
+    if (wire) {
+      try {
+        const data = JSON.parse(wire[2]!) as Record<string, unknown>;
+        if (!username || data.recipient !== username || data.activityType !== 'site_dungeon'
+            || data.commandRoot !== '/mycli dungeon' || data.schemaVersion !== 1) return;
+        const rows = wire[1] === 'LIST' ? data.items : [data];
+        if (!Array.isArray(rows) || rows.length > 64) return;
+        for (const row of rows) {
+          if (!row || typeof row.id !== 'string' || !/^[a-z0-9_-]{2,48}$/u.test(row.id)) continue;
+          const label = typeof row.name === 'string' && row.name.length <= 64 ? row.name : this.findLabelById(row.id);
+          if (label) this.rememberSiteName(row.id, label, now);
+          if (wire[1] === 'RESULT') {
+            if (row.success === false && row.reason === 'site_busy') this.recordOccupied(row.id, label ?? row.id, undefined, now);
+            continue;
+          }
+          if (wire[1] !== 'LIST') this.noteStatusChecked(row.id, now);
+          if (row.active === false || row.participant === true) this.sites.delete(row.id);
+          else if (row.active === true) {
+            const current = this.sites.get(row.id);
+            if (current) current.lastCheckedAt = now;
+          }
+        }
+      } catch { /* not a server JSON receipt */ }
+      return;
+    }
 
     // 1. Track travel destination to a dungeon entrance: `MC_TRAVEL id=dungeon:illager_camp ...`
     const travel = /\bMC_TRAVEL\b[^\r\n]*\bid=dungeon:([a-z0-9_-]{2,48})\b/i.exec(trimmed);
@@ -70,7 +99,7 @@ export class OccupiedSiteTracker {
 
     // 3. Track detail header from `/mycli dungeon info <id>`:
     //    `[地下城] 黑旗林营·火堆下的密令 · 其他队伍进行中`
-    const infoHeader = /^\[地下城\]\s+([^\r\n·]{2,64}?)\s*·\s*(空闲可开|其他队伍进行中)/u.exec(trimmed);
+    const infoHeader = /^\[地下城\]\s+([^\r\n]{2,64}?)\s*·\s*(空闲可开|其他队伍进行中)/u.exec(trimmed);
     if (infoHeader) {
       const label = infoHeader[1]!.trim();
       const state = infoHeader[2]!;
@@ -88,7 +117,7 @@ export class OccupiedSiteTracker {
     }
 
     // 4. Explicit busy rejection when trying to start: `[地下城] 该地点已有挑战队伍。（site_busy）。`
-    if (/site_busy|该地点已有挑战队伍/u.test(trimmed)) {
+    if (/^\[地下城\].*(?:site_busy|该地点已有挑战队伍)/u.test(trimmed)) {
       const focused = this.lastFocusedSite && now - this.lastFocusedSite.at <= KNOWN_SITES_TTL_MS
         ? this.lastFocusedSite
         : null;
@@ -108,9 +137,9 @@ export class OccupiedSiteTracker {
             const summary = typeof parsed.summary === 'string' ? parsed.summary : '';
             if (phase === 'occupied') {
               const label = summary.split(/[：:]/)[0]?.trim() || this.lastFocusedSite?.label || '占用副本';
-              const siteId = this.resolveSiteId(label, now) ?? this.lastFocusedSite?.id;
+              const siteId = this.resolveSiteId(label, now);
               if (siteId) this.recordOccupied(siteId, label, task, now);
-            } else if (task) {
+            } else if (task && ['completed','available','finished'].includes(phase)) {
               for (const [id, entry] of this.sites) {
                 if (entry.task === task) this.sites.delete(id);
               }
@@ -130,7 +159,7 @@ export class OccupiedSiteTracker {
   due(now = Date.now()): OccupiedSiteEntry[] {
     const out: OccupiedSiteEntry[] = [];
     for (const [id, entry] of this.sites) {
-      if (now - entry.observedAt > EXPIRE_MS) {
+      if (now - entry.observedAt >= EXPIRE_MS) {
         this.sites.delete(id);
         continue;
       }
@@ -142,6 +171,7 @@ export class OccupiedSiteTracker {
   }
 
   private rememberSiteName(id: string, label: string, now: number): void {
+    for (const [name, row] of this.nameToId) if (now - row.at > KNOWN_SITES_TTL_MS) this.nameToId.delete(name);
     const full = label.trim();
     if (!full) return;
     this.nameToId.set(full, { id, label: full, at: now });
@@ -163,7 +193,8 @@ export class OccupiedSiteTracker {
     for (const [name, row] of this.nameToId) {
       if (now - row.at <= KNOWN_SITES_TTL_MS && (clean.includes(name) || name.includes(clean))) return row.id;
     }
-    if (this.lastFocusedSite && now - this.lastFocusedSite.at <= KNOWN_SITES_TTL_MS) return this.lastFocusedSite.id;
+    const focused = this.lastFocusedSite;
+    if (focused && now - focused.at <= KNOWN_SITES_TTL_MS && (focused.label === clean || focused.id === clean)) return focused.id;
     return null;
   }
 
@@ -171,6 +202,7 @@ export class OccupiedSiteTracker {
     const id = siteId.toLowerCase();
     const existing = this.sites.get(id);
     if (existing) {
+      existing.observedAt = now;
       existing.label = label || existing.label;
       if (task) existing.task = task;
       existing.lastCheckedAt = now;

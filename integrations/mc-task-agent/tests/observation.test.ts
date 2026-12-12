@@ -418,3 +418,11 @@ test('Qiandengji RPG parts pass through currentSceneParts and urgent plugin syst
   });
   assert.equal(minecraftObservation(pluginNotice)?.trigger, 'flush');
 });
+
+test('archives reconnect chatter without dropping recovery and projects due site checks', () => {
+  assert.equal(minecraftObservation(event('minecraft.event', { contextDelivery:'archive-only',trigger:'piggyback',meta:{reconnectAttempt:2} })), null);
+  assert.equal(minecraftObservation(event('minecraft.event', { trigger:'flush',meta:{connection:{phase:'spawned'}} }))?.trigger, 'flush');
+  const scene = currentSceneParts({text:'',snapshotTypes:[],decisionStability:{sampledAtMs:10},
+    parts:[{key:'occupiedSites',text:'dungeon.status camp'}]} as unknown as Parameters<typeof currentSceneParts>[0], 10);
+  assert.equal(scene?.occupiedSites,'dungeon.status camp');
+});

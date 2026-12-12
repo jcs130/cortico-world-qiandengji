@@ -16,7 +16,7 @@ export const worldChoice = MINECRAFT_CHOICE_DECL;
 
 export const serverControlTool = {
   name: 'mc_server',
-  tags: ['act'] as string[],
+  tags: ['act'] as const,
   description: 'List configured Minecraft servers or switch to another configured server on your own (each server keeps isolated world state, inventory, blueprints, and viewer). Use action:"list" to view available servers, or action:"switch" with server:"<id>" and a brief reason.',
   parameters: {
     type: 'object',
@@ -79,7 +79,7 @@ function projectTool(name: string, description: string, parameters: unknown, lim
   return result;
 }
 
-export const worldTools = [
+const declarations: Array<(typeof MINECRAFT_TOOL_DECLS)[number]> = [
   ...directNames.map(name => {
     const tool = MINECRAFT_TOOL_DECLS.find(declaration => declaration.name === name);
     if (!tool) throw new Error(`Shared Minecraft SDK is missing the ${name} declaration.`);
@@ -87,7 +87,8 @@ export const worldTools = [
   }),
   MESSAGE_TOOL,
   minecraftLifeTool(),
-].map(({ name, description, parameters, tags, barrierAfter, interruptible, endsTurn }) => {
+];
+export const worldTools = declarations.map(({ name, description, parameters, tags, barrierAfter, interruptible, endsTurn }) => {
   const documented = (discoveryDescriptions[name] ?? description).replaceAll('minecraft.task event', 'mc-task-agent.evidence event')
     .replaceAll('minecraft.analysis', 'mc-task-agent.analysis');
   // Move repeated annotations and long option lists behind mc_tool_help while

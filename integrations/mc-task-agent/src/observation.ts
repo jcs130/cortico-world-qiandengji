@@ -17,7 +17,7 @@ const OBSERVATIONS = new Set([
 // Server-pack RPG parts (nativeRpg, guildState, companions, etc.) are only emitted by packs that support them (0 overhead on vanilla/TIG).
 const SCENE_PARTS = new Set([
   'place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'socialRoster', 'goals', 'explorationPulse', 'travelOptions',
-  'nativeRpg', 'guildState', 'currentTrial', 'trialHistory', 'companions', 'adventureGatherings', 'communication', 'messages',
+  'nativeRpg', 'guildState', 'currentTrial', 'trialHistory', 'companions', 'occupiedSites', 'adventureGatherings', 'communication', 'messages',
 ]);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
@@ -177,6 +177,7 @@ function offerRouteReview(seen: Map<string, number> | undefined, event: EventEnv
 }
 
 export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<string, number>): Observation | null {
+  if (event.type === 'minecraft.event' && event.contextDelivery === 'archive-only') return null;
   if (event.type === 'minecraft.chat.reply' && event.text.trim()) {
     const archived = event.contextDelivery === 'archive-only';
     return { type: CHAT_REPLY, text: bound(event.text, 320), trigger: 'piggyback',

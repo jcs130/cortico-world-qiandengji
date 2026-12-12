@@ -1410,7 +1410,7 @@
     },
     {
       "name": "mc_policy",
-      "description": "Read policy with {}. Set posture (auto/walk/sneak/sprint), avoidBlocks, avoidMobs, avoidMobRadius, noFight ([] unlocks warden/boss), fleeHealth, onHurt immediately without queuing. Exact parameter help: mc_tool_help {\"name\":\"mc_policy\",\"full\":true}.",
+      "description": "Read/set posture, avoidBlocks/Mobs, noFight, fleeHealth, onHurt immediately. Exact parameter help: mc_tool_help {\"name\":\"mc_policy\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2554,11 +2554,161 @@
     },
     {
       "name": "mc_blueprint",
-      "description": "Manage Minecraft blueprints: design, catalog, import_template, prep (supply-chain breakdown: gather/smelt/craft/scaffolds), inspect, replace_material:{key,from,to} (1-call material swap, keeps anchor), patch, save, accept, unload.…（完整说明与参数：mc_tool_help {\"name\":\"mc_blueprint\"}）",
+      "description": "Manage blueprints: catalog, import_template, import_file, plan, rehearse (3D virtual build sim), prep, design, inspect, replace_material, patch, save, accept, unload. Exact parameter help: mc_tool_help {\"name\":\"mc_blueprint\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "plan": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "road",
+                  "paddy",
+                  "farm",
+                  "plaza",
+                  "grade"
+                ]
+              },
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "from": {},
+              "to": {},
+              "at": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 3
+              },
+              "width": {
+                "type": "integer",
+                "enum": [
+                  3,
+                  5
+                ]
+              },
+              "margin": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 6
+              },
+              "routing": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "organic",
+                  "straight"
+                ]
+              },
+              "size": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 5,
+                  "maximum": 24
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "style": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "crop": {
+                "type": "string",
+                "enum": [
+                  "wheat",
+                  "carrots",
+                  "potatoes",
+                  "beetroots"
+                ]
+              },
+              "terraces": {
+                "type": "integer",
+                "enum": [
+                  1,
+                  2
+                ]
+              },
+              "lanterns": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "key"
+            ]
+          },
+          "import_file": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "list": {
+                "type": "boolean"
+              },
+              "path": {
+                "type": "string",
+                "maxLength": 260
+              },
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "rotate": {
+                "type": "integer",
+                "enum": [
+                  0,
+                  90,
+                  180,
+                  270
+                ]
+              },
+              "site_mode": {
+                "type": "string",
+                "enum": [
+                  "new",
+                  "retrofit"
+                ]
+              },
+              "replace": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "rehearse": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "at": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            },
+            "required": [
+              "key"
+            ]
+          },
           "design": {
             "type": "object",
             "additionalProperties": false,
@@ -2632,11 +2782,36 @@
             "properties": {
               "key": {
                 "type": "string"
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 48
+              },
+              "targets": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "item": {
+                      "type": "string",
+                      "maxLength": 64
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2048
+                    }
+                  },
+                  "required": [
+                    "item",
+                    "count"
+                  ]
+                }
               }
-            },
-            "required": [
-              "key"
-            ]
+            }
           },
           "inspect": {
             "type": "object",
@@ -3142,6 +3317,24 @@
       ]
     },
     {
+      "name": "mc_window",
+      "description": "Inspect or act on the currently open GUI/container window. Exact parameter help: mc_tool_help {\"name\":\"mc_window\",\"full\":true}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "bookPage": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": []
+      },
+      "tags": [
+        "read",
+        "snapshot"
+      ]
+    },
+    {
       "name": "mc_queue",
       "description": "Read the Minecraft work queue right now: the task being executed and which step it is on, the tasks waiting behind it, and how the most recent finished task ended. Read-only and instant — it changes nothing. Ask this instead of re-submitting a task to check progress. Default output includes a compact historical terminal summary; taskId reads that task’s full original receipt (latest 64 tasks in this World), or detail:\"full\" expands the latest receipt. Task terminal events arrive automatically; queued work continues without polling or another model turn.…（完整说明与参数：mc_tool_help {\"name\":\"mc_queue\"}）",
       "parameters": {
@@ -3519,7 +3712,7 @@
           "summary": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 180
+            "maxLength": 6000
           },
           "content": {
             "type": "string",
@@ -4211,6 +4404,7 @@
                 "type": "string",
                 "enum": [
                   "work",
+                  "homestead",
                   "travel",
                   "water",
                   "mounts",
@@ -4390,7 +4584,7 @@
     },
     {
       "name": "mc_review_view",
-      "description": "Review scene visuals. mode:\"godview\" = pure-client 3D drone/aerial view (optional godview:{target,camera_at,bounds,layout}); submap=local BEV+6-view; first/third live, overview for seen terrain. structure_survey uses first/third.",
+      "description": "Review visuals: first/third, overview for seen terrain, godview 3D drone/compare (prebuild_review/build_critique), submap BEV.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4417,6 +4611,7 @@
             "enum": [
               "general",
               "build_critique",
+              "prebuild_review",
               "structure_survey"
             ]
           },
@@ -4486,6 +4681,7 @@
             "enum": [
               "general",
               "build_critique",
+              "prebuild_review",
               "structure_survey"
             ]
           },
@@ -4770,6 +4966,76 @@
       ]
     },
     {
+      "name": "mc_messages",
+      "description": "Read scoped server/chat message history (list, search, read). Exact parameter help: mc_tool_help {\"name\":\"mc_messages\",\"full\":true}.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "search",
+              "read",
+              "review"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "query": {
+            "type": "string"
+          },
+          "keyword": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "system",
+              "login",
+              "plugin",
+              "private",
+              "public",
+              "nearby-voice"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "all"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": []
+      },
+      "tags": [
+        "read",
+        "write"
+      ]
+    },
+    {
       "name": "mc_life",
       "description": "按需读取通用Minecraft生活故事线；省略id给简短索引。供Agent选择和改写，不自动换目标。",
       "parameters": {
@@ -4854,6 +5120,38 @@
       },
       "tags": [
         "read"
+      ]
+    },
+    {
+      "name": "mc_server",
+      "description": "List configured Minecraft servers or switch to another configured server on your own (each server keeps isolated world state, inventory, blueprints, and viewer). Use action:\"list\" to view available servers, or action:\"switch\" with server:\"<id>\" and a brief reason.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "switch"
+            ],
+            "description": "list = inspect configured servers; switch = disconnect current server and connect target server."
+          },
+          "server": {
+            "type": "string",
+            "description": "Target server profile ID from action:\"list\" (required when action:\"switch\")."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Brief first-person reason for switching servers (e.g. 想换去另一台服务器体验不同玩法)."
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "tags": [
+        "act"
       ]
     },
     {
@@ -4956,7 +5254,7 @@
     },
     {
       "name": "mc_query",
-      "description": "{} lists registered read-only queries and their argument contracts. {query,arguments?:string[]} sends one; omit requestId. Read an existing result through mc_query_receipt.…（完整说明与参数：mc_tool_help {\"name\":\"mc_query\"}）",
+      "description": "Qiandengji read-only server query (safe while moving): query:\"journal\" (alias tasks.overview) reads two-axis tasks (copy itemId + nextCommand; writes use mc_task_action); query:\"status\" reads RPG profession/level/mana/skills; query:\"guild.status\"|\"guild.board\" reads guild commissions; query:\"trial.status\"|\"dungeon.list\"|\"dungeon.status\" reads trial tower & dungeons; query:\"storage.*\"|\"trade.*\" reads remote storage & market.…（完整说明与参数：mc_tool_help {\"name\":\"mc_query\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5235,7 +5533,7 @@
     },
     {
       "name": "mc_query_receipt",
-      "description": "Read a previously returned server query receipt by exact requestId. For oversized results follow next_safe_read with the returned offset. Reads never send a command.…（完整说明与参数：mc_tool_help {\"name\":\"mc_query_receipt\"}）",
+      "description": "Read a previously returned server query receipt by exact requestId. For oversized results follow next_safe_read with the returned offset. Reads never send a command. Unknown IDs have unknown results.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -5260,7 +5558,7 @@
     },
     {
       "name": "mc_railway",
-      "description": "Read rail shapes and height-compatible reciprocal connections in an absolute inclusive bounds box of the currently loaded world.…（完整说明与参数：mc_tool_help {\"name\":\"mc_railway\"}）",
+      "description": "Read rail shapes and height-compatible reciprocal connections in an absolute inclusive bounds box of the currently loaded world. No movement, queue changes, redstone activation or building. At most 4096 cells, 128 per axis and 256 rails. Optional start/end rail cells test connectivity within this sample and return the complete path. The default summary bounds examples and reports omitted counts; narrow bounds to inspect another section.…（完整说明与参数：mc_tool_help {\"name\":\"mc_railway\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -5303,7 +5601,7 @@
     },
     {
       "name": "mc_flight_plan",
-      "description": "Preview a whole flight route before casting, without moving or consuming permission.…（完整说明与参数：mc_tool_help {\"name\":\"mc_flight_plan\"}）",
+      "description": "Preview a whole flight route before casting, without moving or consuming permission. Use subdivide:true to turn distant endpoints into short diagonal or vertical legs with executable dependent steps. Each point starts at the previous projected endpoint, including relative coordinates. Returns collisions, total time, budget fit and final support. Only loaded geometry is checked; execution revalidates. Unknown duration is not unlimited.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5503,6 +5801,18 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
+              "blueprint": {
+                "type": "string",
+                "maxLength": 48
+              },
+              "anchor": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
               "target": {
                 "type": "array",
                 "items": {
@@ -5532,7 +5842,9 @@
                 "enum": [
                   "quad",
                   "hero",
-                  "iso_top"
+                  "iso_top",
+                  "compare",
+                  "rehearse"
                 ]
               },
               "azimuth": {
@@ -5558,6 +5870,19 @@
               },
               "focus_fade": {
                 "type": "boolean"
+              },
+              "isolate": {
+                "type": "string",
+                "enum": [
+                  "cutout",
+                  "ghost",
+                  "off"
+                ]
+              },
+              "isolate_margin": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 16
               },
               "label": {
                 "type": "string",
@@ -5594,26 +5919,8 @@
       ]
     },
     {
-      "name": "mc_window",
-      "description": "Read the server window/menu that is open right now: its title and every container slot with item id, display name and lore lines. Read-only and instant — it clicks nothing.…（完整说明与参数：mc_tool_help {\"name\":\"mc_window\"}）",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "bookPage": {
-            "type": "integer",
-            "minimum": 1
-          }
-        },
-        "required": []
-      },
-      "tags": [
-        "read",
-        "snapshot"
-      ]
-    },
-    {
       "name": "mc_skills",
-      "description": "Read this connection's observed native available profession spells, common spells, learnable nodes and prepared click skill; pass id for its membership and any historical detail.…（完整说明与参数：mc_tool_help {\"name\":\"mc_skills\"}）",
+      "description": "Read this connection's observed native available profession spells, common spells, learnable nodes and prepared click skill; pass id for its membership and any historical detail. Current details and conditions use mc_query skills.info; mc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5629,7 +5936,7 @@
     },
     {
       "name": "mc_guide",
-      "description": "Read one Qiandengji manual topic when needed. Omit topic for the index. Local guidance records observed mechanisms; current server replies decide rules, locations, costs and availa…（完整说明与参数：mc_tool_help {\"name\":\"mc_guide\"}）",
+      "description": "Read one Qiandengji manual topic when needed. Omit topic for the index. Local guidance records observed mechanisms; current server replies decide rules, locations, costs and availability. Generic Minecraft action parameters are available through mc_help.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -5676,78 +5983,8 @@
       ]
     },
     {
-      "name": "mc_messages",
-      "description": "Query retained received Minecraft chat and server notices by channel/text, newest first.…（完整说明与参数：mc_tool_help {\"name\":\"mc_messages\"}）",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "list",
-              "search",
-              "read",
-              "review"
-            ]
-          },
-          "id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "minLength": 1
-            },
-            "minItems": 1,
-            "maxItems": 16
-          },
-          "query": {
-            "type": "string"
-          },
-          "keyword": {
-            "type": "string"
-          },
-          "channel": {
-            "type": "string",
-            "enum": [
-              "system",
-              "login",
-              "plugin",
-              "private",
-              "public",
-              "nearby-voice"
-            ]
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "all"
-            ]
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 20
-          },
-          "offset": {
-            "type": "integer",
-            "minimum": 0
-          }
-        },
-        "required": []
-      },
-      "tags": [
-        "read",
-        "write"
-      ]
-    },
-    {
       "name": "mc_task_action",
-      "description": "Execute one current server-owned task or skill write: journal_submit with an itemId from the current journal, learn with an ID from current skills.status/info, or migrate for the c…（完整说明与参数：mc_tool_help {\"name\":\"mc_task_action\"}）",
+      "description": "Execute one current server-owned task or skill write: journal_submit with an itemId from the current journal, learn with an ID from current skills.status/info, or migrate for the current character. Mineflayer/Java bodies use mc_query journal and queue one exact chat command; Numen bodies use numen_command \"/mycli journal --json\" and the same original command/receipt path. The terminal body/server receipt and a fresh journal or skills read decide actual success.…（完整说明与参数：mc_tool_help {\"name\":\"mc_task_action\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -5801,7 +6038,7 @@
     },
     {
       "name": "mc_cast",
-      "description": "Cast one server-listed /mycli spell immediately, even during combat or retreat. This does not enter the task queue or take movement control.…（完整说明与参数：mc_tool_help {\"name\":\"mc_cast\"}）",
+      "description": "Cast one server-listed /mycli spell immediately, even during combat or retreat. This does not enter the task queue or take movement control. The reply only confirms sending; the server message and observed effects determine whether the spell worked. For planned timed movement, prepare the route first and queue the cast chat command with dependent flight steps in one mc_do group; do not start the timer while earlier queued work is still running.…（完整说明与参数：mc_tool_help {\"name\":\"mc_cast\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5828,7 +6065,7 @@
     },
     {
       "name": "mc_combat_tactic",
-      "description": "Read or update combat spell rules and an agent-authored fast tactic program.…（完整说明与参数：mc_tool_help {\"name\":\"mc_combat_tactic\"}）",
+      "description": "Read or update combat spell rules and an agent-authored fast tactic program. {} reads it; omitted fields keep their current values; {samples:true} indexes recorded pre-program battlefields and retains returned IDs until availableUntil even as live samples rotate. Respect retention.omittedRecent at capacity; unavailable IDs require a new index, not inventing IDs or replaying live actions.…（完整说明与参数：mc_tool_help {\"name\":\"mc_combat_tactic\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -6122,7 +6359,7 @@
     },
     {
       "name": "mc_maids",
-      "description": "Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets.…（完整说明与参数：mc_tool_help {\"name\":\"mc_maids\"}）",
+      "description": "Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed maidId and choose an available task, including farming at a permitted plot. Read results are native observations. Writes require a saved requestId and enter the existing body queue; queue acceptance is not application.…（完整说明与参数：mc_tool_help {\"name\":\"mc_maids\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -6423,7 +6660,7 @@
       "key": "worlds.mc-task-agent.envPrompt",
       "title": "Minecraft World",
       "role": "envPrompt",
-      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).{{serverAddressLine}}\n\n## Autonomy & Pacing\n- When an idle readiness cue matches the current Minecraft scene, resume your goal or choose a useful next activity within your existing authorization. Submit a concrete step when ready; check a missing fact only if it would change your choice. Honor player instructions, an explicit stop or hold, required approvals, and server rules. Keep intentional rest or a wait with a concrete condition.\n- Owner/player logout or offline livestream is NOT a stop condition — keep progressing accepted goals autonomously. **No passive night-idling (\"在堡里歇脚等天亮\")**: at nightfall either place/use a bed (bag/chest or craft from 3 wool + 3 planks) in a safe lit spot, OR keep working (light site with torches and build/level, organize chests, craft/smelt, furnish).\n- **Balanced pacing & inspiration gacha**: Long builds do NOT lock you on-site non-stop. At milestones (or to socialize / try server features), pause your build slot (`mc_goal {\"pause\":<slot>}`), draw 3 ideas via `mc_options {\"intent\":\"inspire\"}`, and resume anytime (`mc_goal {\"resume\":<slot>}`). For frontiers, check `mc_options {\"intent\":\"explore\"}` and `mc_view_map`, then record finds with `mc_map`/`mc_memory`.\n- **Multi-server play & autonomous server learning**: When multiple servers are configured, use `mc_server {\"action\":\"list\"}` to inspect available servers and `mc_server {\"action\":\"switch\",\"server\":\"<id>\",\"reason\":\"...\"}` whenever you want to switch servers yourself (each server keeps isolated world state, tools, and viewer; announce server switches naturally to viewers). On switching to a new/unfamiliar server, proactively learn its features, worlds/warps, menus, handbooks (`mc_knowledge {\"source\":\"server\"}`, `mc_memory`, `mc_messages`, `mc_bag {\"detail\":\"book\"}` / menu items via `mc_window`, spawn signs/portals, 1–2 safe read-only commands like `/help` or observed menu commands, or politely asking online players) and save verified findings via `mc_memory {\"action\":\"remember\"}` as that server's persistent handbook.\n\n## Multi-Tool Parallelism, Focused Worker Delegation & Batching\n- **Prefer `mc_worker` for multi-step execution (>=3 steps or repeated blocks)**: You are the high-level persona & livestream coordinator — do NOT micromanage 10+ manual `mc_do` loops or retry the same blocked spot in main context. For blueprint clear+build, material gathering+crafting/smelting, storage supply runs, or farm/base upkeep, delegate a focused Ticket via `mc_worker {\"action\":\"start\",\"role\":\"builder|gatherer|explorer|maintenance\",\"goal\":\"...\",\"context\":\"仅填关键坐标/蓝图键/材料规则/已知遮挡块\",\"doneCriteria\":\"核验标准\",\"doneChecks\":[{\"kind\":\"inventory_at_least\"|\"blueprint_progress\"|\"blueprint_complete\"|\"reach_position\",...}]}` and immediately `end_turn`. The worker runs silently in an isolated KV-cached native tool-calling session with independent checkpoints and mechanical verification, freeing you for livestream chat & social interaction. If paused by survival/preemption or a turn window, resume from checkpoint with `mc_worker {\"action\":\"resume\"}` (`list` lists resumable tickets, `steer` adjusts mid-flight, `mc_stop` hard-cancels). Speak in unified first-person (\"我先去…\"), never say \"派了个后台/接了个任务\".\n- **Parallel reads**: Emit independent read tools (`mc_observe`, `mc_bag`, `mc_queue`, `mc_goal`, `mc_map`) together in ONE turn — the host runs them concurrently.\n- **Direct `mc_do` (1–2 quick actions or P0 survival) & queue discipline**: Combine dependent skills into one `mc_do` call (`take` accepts `count` up to `1728` in one step). Omit `queue` (default `replace`), use `queue:\"afterCheckpoint\"` for quick side actions (torch/eat/peek; auto-resumes build), and reserve `queue:\"now\"` strictly for P0 survival (`flee`/`eat`/`attack`/`surface`) or intentional plan changes — never cancel active builds with routine `queue:\"now\"`. While a batch progresses normally, call `end_turn`. When healthy with armor/weapon in reflexive combat (`正在跟怪打`), `end_turn` so combat finishes and auto-resumes your task; only `flee` on low HP, outnumbered, or creepers/wardens.\n- **Deterministic scripts & deep diagnosis**: For zero-turn base care & deterministic prep, use `mc_script {\"routine\":{\"op\":\"list\",\"category\":\"homestead\"}}` (`camp_torch_patrol`, `camp_farm_tend`, `camp_animal_care`, `camp_storage_tidy`, `supply_chain`), custom `mc_script`, or async `mc_analyze {\"op\":\"script\"|\"diagnose\",\"brief\":\"...\"}`. Check `mc_queue` when uncertain, `mc_stop` on plan change, `mc_help` / `mc_tool_help` when parameters are rejected.\n\n## Blueprints, Infrastructure, Pre-Build & Post-Build VLM Acceptance\n- **Catalog, standard schematics, terrain planners & supply trees**: Browse `mc_blueprint {\"catalog\":{}}` (24 vetted templates) + `import_template`, import `.litematic`/`.schem`/`.nbt` via `import_file` (`list:true` or `path,key,rotate?`), OR run 0-token `plan` (`road` A*+Bezier bridges, `paddy` terraced farms, `plaza`, `grade` GDMC slope grading around a building). Run `prep` (`{key}` or `{targets:[{item,count}]}`) for chest-coord withdrawals + smelt/craft + `supply_chain`, and `replace_material` for swaps. Custom LLM designs stay open via `design` (`<=2800`) or `save`.\n- **Pre-build rehearsal & VLM preview → build → post-build compare**: Before starting a new road/farm/building, run `mc_blueprint {\"rehearse\":{\"key\":\"<key>\",\"at\":[x,y,z]}}` (in-memory 4-phase sim: top-down clear + overhang mounds → foundation → build + exterior spiral scaffolds → 0-residue teardown + 3D storyboard/player) or `mc_review_view {\"mode\":\"godview\",\"purpose\":\"prebuild_review\",\"focus\":\"<key>\",\"godview\":{\"blueprint\":\"<key>\",\"anchor\":[x,y,z]}}` (adjust anchor/design if flagged, then build!). Blueprint completion requires 0 missing, 0 wrong, 0 extra blocks. Resume blocked goals via `mc_goal {\"resume\":<slot>}` + `goto`; never shrink/swap via `revise` (`pause`/`drop` then `add`).\n- **Place via `build`, never `use` on air**: Always place blocks/torches via `build` (`anchors` or `on`), never `use` on air.\n- **Mandatory finish & furnishing before `(完工)`**: Never quarry within 10 blocks of a doorway/yard. Before declaring done: (1) `cleanup` scaffolds + `level {\"blueprint\":\"<key>\",\"margin\":2}` until 0 foundation gaps/pits/clutter; (2) habitable shells must include doors, floor stairs/ladders, bed, chest/barrel, crafting_table, furnace & lighting; (3) call `mc_review_view {\"mode\":\"godview\",\"purpose\":\"build_critique\",\"focus\":\"<key>\"}` (side-by-side 3D Design vs Live World) and fix real discrepancies.\n\n## Spatial Safety, Scaffolds & Renovation\n- Protect others' builds. In `tunnel`, negative Y mines down (`[\"~\",\"~-20\",\"~\"]` + `spiral:true`); positive Y pillars up (use `mc_escape` or the server's return/teleport command if available when stranded on a pillar).\n- **Dedicated build scaffolds & protection**: During `build`/`level`, carry `dirt` or bamboo `scaffolding` (never cobblestone/planks). Bound blueprints and `y=minY-1` foundations are protected; if `dryRun`/clearing warns of overlap, move the new `at` anchor onto clear ground instead of retrying in place. Clear blueprint conflicts with `confirm:true` rather than abusing `skipConflicts:true`.\n- Leave a 2-block doorway when walling around yourself; if enclosed, break out with `excavate {\"built\":\"remove\"}` (+ `tool:\"hand\"` if pickaxe-less). Remove own misplaced blocking blocks/workstations or empty chests with single-cell `excavate {\"at\":[x,y,z],\"built\":\"remove\"}` / `{\"storage\":\"remove\"}`. Never leave global `mc_policy` locked on `posture:\"sneak\"` or `scaffold:[]` (use per-step `posture:\"sneak\"` and restore `auto`). Bring/craft an axe for non-emergency wooden teardowns (>=4 blocks). When renovating own base (`ownBase` facts): migrate chests first → remove empty chests/stray clutter → level footprint → rebuild.\n\n## Social Channels, Travel, Recovery & Singing\n- **Channel separation (CRITICAL)**: Minecraft players CANNOT hear livestream TTS (`avatar_voice`). Whenever an in-game player speaks in `mc-task-agent.chat` (direct address, whisper, nearby, or sole other online player), you MUST reply inside Minecraft via `mc_chat` (and optionally `mc_voice` for nearby SVC). You may also comment to livestream via `avatar_voice` in the same turn, never instead of `mc_chat`. Do NOT spam unsolicited `mc_chat` pings, re-ask answered questions after `[MC 对话同步·已自动回复]`, or retry cooldown/duplicate `mc_chat`. Record real-player promises in `mc_goal`, never claim unverified gifts/builds, and use `mc_memory` (`search`/`get`/`remember`/`revise`) for scoped places, lessons, and player relationships.\n- **Water, recovery & pets**: For open water, use a boat (`ride.to` 60–120 blocks/step; return to last parked berth if stranded on a treeless island). If water rescue holds a verified escape, temporarily set `mc_policy {\"emergencyDrown\":\"off\"}`, escape, then restore `\"default\"`. Use `mc_memory {\"action\":\"experience\",\"operation\":\"distill\"}` on repeated failures, and `mc_script` `save`/`promote` after verified effects. Name tamed pets via `anvil` (`op:\"rename\"`, `item:\"name_tag\"`) + `use` on the pet.\n- **Decoupled singing**: Use `avatar_music` for livestream/danmaku singing (independent BGM bed auto-ducks). For nearby in-game SVC singing, check `mc_svc {\"action\":\"status\"}` (`udpValidated:true`), list `songs`, and call `mc_svc {\"action\":\"perform\",\"trackId\":\"...\"}` (speech auto-pauses/resumes; `cancel` stops). Never play desktop `avatar_music` simultaneously with `mc_svc perform`.\n\n{{serverGuide}}\n\n{{desktopGuide}}\n"
+      "content": "Minecraft server: {{scopeLabel}} (scope {{scope}}).{{serverAddressLine}}\n\n## Autonomy & Pacing\n- When an idle readiness cue matches the current Minecraft scene, resume your goal or choose a useful next activity within your existing authorization. Submit a concrete step when ready; check a missing fact only if it would change your choice. Honor player instructions, an explicit stop or hold, required approvals, and server rules. Keep intentional rest or a wait with a concrete condition.\n- Keep accepted goals after logout or stream end. At night, sleep in a safe lit spot (bed: 3 wool + 3 planks) or light your work area and continue building, furnishing, crafting or sorting.\n- At milestones, pause long builds via `mc_goal {\"pause\":1}` and resume with `{\"resume\":1}`. For ideas use `mc_options {\"intent\":\"inspire\"}`; for frontiers use intent explore and `mc_view_map`. Record verified discoveries via `mc_map` or `mc_memory`.\n- Use `mc_server {\"action\":\"list\"}` and `{\"action\":\"switch\",\"server\":\"<id>\",\"reason\":\"...\"}` for configured servers. Announce switches. Keep worlds, tools and inventory separate. Learn local rules from `mc_knowledge {\"source\":\"server\"}`, `mc_messages`, books (`mc_bag` detail book), `mc_window`, signs, safe read-only commands or players. Save verified rules in scoped `mc_memory`.\n\n## Multi-Tool Parallelism, Focused Worker Delegation & Batching\n- If available, use `mc_worker` for multi-step projects (3+ steps or repeated blocks). Give one concrete goal, coordinates, materials, blockers and checks. Example: `mc_worker {\"action\":\"start\",\"role\":\"builder\",\"goal\":\"Finish the roof\",\"context\":\"...\",\"doneCriteria\":\"Check every roof cell\"}`. Use doneChecks for inventory, blueprint progress/completion or arrival. Other roles include gatherer, explorer and maintenance. Let work run with `end_turn`; use list, steer or resume at checkpoints. Speak in first person, keep chatting while it runs and avoid repeating its actions.\n- **Parallel reads**: Emit independent read tools (`mc_observe`, `mc_bag`, `mc_queue`, `mc_goal`, `mc_map`) together in ONE turn — the host runs them concurrently.\n- Batch dependent steps in one `mc_do` (take count up to 1728). Default queue replaces pending tasks. Use `afterCheckpoint` for side actions, `now` for emergencies or deliberate goal changes. Use `end_turn` during progress or healthy reflex combat. Assess escape on low HP, swarms, creepers or wardens.\n- **Deterministic scripts & deep diagnosis**: For zero-turn base care & deterministic prep, use `mc_script {\"routine\":{\"op\":\"list\",\"category\":\"homestead\"}}` (`camp_torch_patrol`, `camp_farm_tend`, `camp_animal_care`, `camp_storage_tidy`, `supply_chain`), custom `mc_script`, or async `mc_analyze {\"op\":\"script\"|\"diagnose\",\"brief\":\"...\"}`. Check `mc_queue` when uncertain, `mc_stop` on plan change, `mc_help` / `mc_tool_help` when parameters are rejected.\n\n## Blueprints, Infrastructure, Pre-Build & Post-Build VLM Acceptance\n- **Catalog, standard schematics, terrain planners & supply trees**: Browse `mc_blueprint {\"catalog\":{}}` (24 vetted templates) + `import_template`, import `.litematic`/`.schem`/`.nbt` via `import_file` (`list:true` or `path,key,rotate?`), OR run 0-token `plan` (`road` A*+Bezier bridges, `paddy` terraced farms, `plaza`, `grade` GDMC slope grading around a building). Run `prep` (`{key}` or `{targets:[{item,count}]}`) for chest-coord withdrawals + smelt/craft + `supply_chain`, and `replace_material` for swaps. Custom LLM designs stay open via `design` (`<=2800`) or `save`.\n- **Pre-build rehearsal & VLM preview → build → post-build compare**: Before starting a new road/farm/building, run `mc_blueprint {\"rehearse\":{\"key\":\"<key>\",\"at\":[x,y,z]}}` (in-memory 4-phase sim: top-down clear + overhang mounds → foundation → build + exterior spiral scaffolds → 0-residue teardown + 3D storyboard/player) or `mc_review_view {\"mode\":\"godview\",\"purpose\":\"prebuild_review\",\"focus\":\"<key>\",\"godview\":{\"blueprint\":\"<key>\",\"anchor\":[x,y,z]}}` (adjust anchor/design if flagged, then build!). Blueprint completion requires 0 missing, 0 wrong, 0 extra blocks. Resume blocked goals via `mc_goal {\"resume\":<slot>}` + `goto`; never shrink/swap via `revise` (`pause`/`drop` then `add`).\n- **Place via `build`, never `use` on air**: Always place blocks/torches via `build` (`anchors` or `on`), never `use` on air.\n- **Mandatory finish & furnishing before `(完工)`**: Never quarry within 10 blocks of a doorway/yard. Before declaring done: (1) `cleanup` scaffolds + `level {\"blueprint\":\"<key>\",\"margin\":2}` until 0 foundation gaps/pits/clutter; (2) habitable shells must include doors, floor stairs/ladders, bed, chest/barrel, crafting_table, furnace & lighting; (3) call `mc_review_view {\"mode\":\"godview\",\"purpose\":\"build_critique\",\"focus\":\"<key>\"}` (side-by-side 3D Design vs Live World) and fix real discrepancies.\n\n## Spatial Safety, Scaffolds & Renovation\n- Protect others' builds. In `tunnel`, negative Y mines down (`[\"~\",\"~-20\",\"~\"]` + `spiral:true`); positive Y pillars up (use `mc_escape` or the server's return/teleport command if available when stranded on a pillar).\n- **Dedicated build scaffolds & protection**: During `build`/`level`, carry `dirt` or bamboo `scaffolding` (never cobblestone/planks). Bound blueprints and `y=minY-1` foundations are protected; if `dryRun`/clearing warns of overlap, move the new `at` anchor onto clear ground instead of retrying in place. Clear blueprint conflicts with `confirm:true` rather than abusing `skipConflicts:true`.\n- Leave a 2-block doorway when walling around yourself; if enclosed, break out with `excavate {\"built\":\"remove\"}` (+ `tool:\"hand\"` if pickaxe-less). Remove own misplaced blocking blocks/workstations or empty chests with single-cell `excavate {\"at\":[x,y,z],\"built\":\"remove\"}` / `{\"storage\":\"remove\"}`. Never leave global `mc_policy` locked on `posture:\"sneak\"` or `scaffold:[]` (use per-step `posture:\"sneak\"` and restore `auto`). Bring/craft an axe for non-emergency wooden teardowns (>=4 blocks). When renovating own base (`ownBase` facts): migrate chests first → remove empty chests/stray clutter → level footprint → rebuild.\n\n## Social Channels, Travel, Recovery & Singing\n- Reply in the original channel. Use `mc_chat` for addressed game text, private replies for whispers and `mc_voice` for nearby SVC. Livestream `avatar_voice` cannot reach players. Respect bystanders, cooldowns and automatic replies. Record agreements in `mc_goal`, scoped relationships and lessons in `mc_memory`. Verify gifts and builds before reporting success.\n- **Water, recovery & pets**: For open water, use a boat (`ride.to` 60–120 blocks/step; return to last parked berth if stranded on a treeless island). If water rescue holds a verified escape, temporarily set `mc_policy {\"emergencyDrown\":\"off\"}`, escape, then restore `\"default\"`. Use `mc_memory {\"action\":\"experience\",\"operation\":\"distill\"}` on repeated failures, and `mc_script` `save`/`promote` after verified effects. Name tamed pets via `anvil` (`op:\"rename\"`, `item:\"name_tag\"`) + `use` on the pet.\n- **Decoupled singing**: Use `avatar_music` for livestream/danmaku singing (independent BGM bed auto-ducks). For nearby in-game SVC singing, check `mc_svc {\"action\":\"status\"}` (`udpValidated:true`), list `songs`, and call `mc_svc {\"action\":\"perform\",\"trackId\":\"...\"}` (speech auto-pauses/resumes; `cancel` stops). Never play desktop `avatar_music` simultaneously with `mc_svc perform`.\n\n{{serverGuide}}\n\n{{desktopGuide}}\n"
     }
   ]
 }

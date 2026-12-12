@@ -597,7 +597,7 @@ const definition = {
           };
           writeStateJson(context.dataDir, 'last-connected-server.json', nowServer);
           const visitState = recordServerVisit(
-            readStateJson<ServerVisitLedger>(join(context.dataDir, 'server-visits.json')),
+            readStateJson<ServerVisitLedger>(join(context.dataDir, 'server-visits.json')) ?? undefined,
             {
               serverId: activeServerId,
               scope: instanceScope.scope,
@@ -739,7 +739,17 @@ const definition = {
           async handler(args, ctx) {
             if (!instance || !active) return { text: 'Minecraft World is not connected.', failed: true };
             if (instance !== active) return { text: 'Minecraft connection changed. Recheck the current scene.', failed: true };
-            if (qdj && instance.body.status().connection?.ready !== true) {
+            const connection = qdj ? instance.body.status().connection : undefined;
+            if (connection && !connection.ready && (connection.phase === 'connecting' || connection.phase === 'retrying')) {
+              // A pending read is a subscription to the next connection event, never an accepted write.
+              const waiting = ctx.role === 'main' && (['mc_observe','mc_queue','mc_bag','mc_query'].includes(tool.name)
+                || (['mc_map','mc_goal'].includes(tool.name) && !Object.keys(args).length));
+              return {
+                text: '游戏连接尚未就绪，本次未执行，无新现场数据。连接层会自动处理，等待上线事件；有其他消息可先回应，否则用 end_turn，不要轮询。',
+                ...(waiting ? { pendingEventKey: 'mc-connection:' + instance.body.journal.run } : { failed: true }),
+              };
+            }
+            if (qdj && connection?.ready !== true) {
               return { text: '千灯纪的登录尚未完成。请先到账号验证检查游戏连接。', failed: true };
             }
             if ('scope' in args && args.scope !== instance.scope.scope) {

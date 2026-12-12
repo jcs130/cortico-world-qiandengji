@@ -67,3 +67,20 @@ describe('Qiandengji occupied-site revisit tracker and long-walk travel hint', (
     expect((vanilla as any).extensionAdmissionNote(longStep)).toBeNull();
   });
 });
+
+it('only clears a busy site from a matching server state, not a foreign reply or stale focus', () => {
+  const book = new OccupiedSiteTracker();
+  const wire = (recipient:string, active:boolean) => 'MC_SITE_DUNGEON_STATE ' + JSON.stringify({
+    recipient, active, id:'camp', schemaVersion:1, activityType:'site_dungeon', commandRoot:'/mycli dungeon',
+  });
+  book.observe('MC_TRAVEL id=dungeon:camp', 0);
+  book.observe('[地下城] 该地点已有挑战队伍。（site_busy）。', 100);
+  book.observe(wire('other',false), 500, 'fixture');
+  expect(book.due(610000)).toHaveLength(1);
+  book.observe(wire('fixture',true), 620000, 'fixture');
+  expect(book.due(630000)).toEqual([]);
+  expect(book.due(1230000)).toHaveLength(1);
+  book.observe(wire('fixture',false), 1240000, 'fixture');
+  book.observe('{"type":"MC_MARKET_CHECK","phase":"occupied","summary":"无关的据点：忙"}', 2000000);
+  expect(book.due(3000000)).toEqual([]);
+});

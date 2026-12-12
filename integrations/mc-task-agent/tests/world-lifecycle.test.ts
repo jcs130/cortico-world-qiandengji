@@ -11,11 +11,11 @@ import { createSystem1CombatDriver, minecraftSystem1, system1Settings } from '..
 
 type World = ReturnType<typeof definition.create>;
 
-function fixture(t: TestContext, presentationActivity = false, settings: Partial<ReturnType<typeof definition.defaults>> = {}) {
+function fixture(t: TestContext, presentationActivity = false, settings: Partial<ReturnType<typeof definition.defaults>> = {}, serverPack = 'none') {
   const dataDir = mkdtempSync(join(tmpdir(), 'mc-task-world-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   writeFileSync(join(dataDir, 'client.json'), JSON.stringify({ dataDir: './body', world: {
-    host: 'sandbox.invalid', username: 'TestPlayer', version: '1.21.1', viewerSpeechSourceId: 'fixture-viewer',
+    serverPack, host: 'sandbox.invalid', username: 'TestPlayer', version: '1.21.1', viewerSpeechSourceId: 'fixture-viewer',
   } }));
   const cfg = { ...definition.defaults(), enabled: true, clientConfig: 'client.json', scopeLabel: 'Sandbox', presentationActivity, ...settings };
   const context: WorldContext<typeof cfg> = { cfg, id: definition.id, botName: 'Test Persona', timezone: 'UTC', botDir: dataDir,
@@ -907,4 +907,48 @@ test('System 1 accepts up to 5000ms timeout and reports usage cleanly when cache
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('server adapter owns the environment prompt budget', () => {
+  const prompt = readFileSync(new URL('../src/ENV_PROMPT.md', import.meta.url), 'utf8');
+  assert.ok(prompt.length <= 8200, 'keep the default always-on guide under 8200 characters');
+});
+test('vanilla keeps its own connection policy',async t=>{
+  const {world,host}=fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready:false,phase:'retrying'}}));
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'called'}));
+  await world.start(host);
+  try {
+    // A vanilla client must not acquire a named pack's login check.
+    await world.tools().find(x=>x.name==='mc_observe')!.handler({}, {role:'main',log:host.log});
+    assert.equal(call.mock.callCount(),1);
+  } finally {await world.stop();}
+});
+test('retrying uses one pending read key without claiming writes, then clears on ready', async t => {
+  const {world,host}=fixture(t,false,{},'qiandengji');
+  let ready=false;
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready,phase:ready?'online':'retrying'}}));
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'called'}));
+  await world.start(host);
+  try {
+    const invoke=async (name:string,args:Record<string,unknown>={})=>await world.tools().find(x=>x.name===name)!.handler(args,{role:'main',log:host.log}) as {pendingEventKey?:string;failed?:boolean};
+    for(const name of ['mc_observe','mc_goal','mc_queue','mc_query','mc_map']) {
+      const a=await invoke(name);
+      assert.ok(a.pendingEventKey);
+      assert.equal((await invoke(name)).pendingEventKey,a.pendingEventKey);
+    }
+    for(const name of ['mc_goal','mc_map','mc_do']) {
+      const a=await invoke(name,{add:{}});
+      assert.ok(a.failed);
+      assert.equal(a.pendingEventKey,undefined);
+    }
+    assert.equal(call.mock.callCount(),0);
+    ready=true;
+    assert.equal((await invoke('mc_observe')).pendingEventKey,undefined);
+    assert.equal(call.mock.callCount(),1);
+  } finally { await world.stop(); }
 });

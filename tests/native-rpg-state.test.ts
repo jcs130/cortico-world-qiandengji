@@ -1,3 +1,4 @@
+import { OccupiedSiteTracker } from '../integrations/qiandengji/engine/occupied-sites.ts';
 import { TrialSearchState } from '../integrations/qiandengji/engine/trial-search.ts';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NativeRpgState, nativeRpgMessage, readNativeRpgPacket, readNativeRpgStatus } from '../integrations/qiandengji/engine/native-rpg.ts';
@@ -175,21 +176,21 @@ it('lets independent read-only clients discover classes and skill requirements w
   expect(query('profession.list').matchReply(line({ classes: ['mage\n/op'] }), [], 'ag_Fixture')).toBeNull();
 });
 
-it('reads the native profile before the skill list once per live spawn and ignores obsolete connection timers', () => {
+it('reads the native profile before the skill list once per live spawn and ignores obsolete connection timers', async () => {
   vi.useFakeTimers();
   try {
     vi.spyOn(TacticalMinecraftWorld.prototype as any, 'extensionSpawn').mockImplementation(() => {});
-    const engine = Object.assign(Object.create(QiandengjiEngine.prototype), { trialSearch: new TrialSearchState() }) as any;
+    const engine = Object.assign(Object.create(QiandengjiEngine.prototype), { trialSearch: new TrialSearchState(), occupiedSites: new OccupiedSiteTracker() }) as any;
     const bot = { chat: vi.fn() };
-    Object.assign(engine, { bridge: { bot }, connectionGeneration: 1, shuttingDown: false, nativeRpg:new NativeRpgState(),
+    Object.assign(engine, { bridge: { bot, connected:true }, connectionGeneration: 1, shuttingDown: false, nativeRpg:new NativeRpgState(),
       extensionRespawn: vi.fn(), diag: { write: vi.fn() } });
-    engine.extensionSpawn(bot); vi.advanceTimersByTime(1500);
+    engine.extensionSpawn(bot); await vi.advanceTimersByTimeAsync(1500);
     expect(bot.chat.mock.calls.map((x: unknown[]) => x[0])).toEqual(['/mycli status --json', '/mycli skills mine --json']);
     vi.advanceTimersByTime(30000); expect(bot.chat).toHaveBeenCalledTimes(2);
     engine.nativeRpg.packet('mcagent:state',packet(),at);
-    engine.extensionSpawn(bot);vi.advanceTimersByTime(1500);
+    engine.extensionSpawn(bot);await vi.advanceTimersByTimeAsync(1500);
     expect(bot.chat.mock.calls.slice(-3).map((x:unknown[])=>x[0])).toEqual(['/mycli status --json','/mycli skills mine --json','/mycli skills tree --json']);
-    engine.extensionSpawn(bot); engine.connectionGeneration = 2; vi.advanceTimersByTime(1500);
+    engine.extensionSpawn(bot); engine.connectionGeneration = 2; await vi.advanceTimersByTimeAsync(1500);
     expect(bot.chat).toHaveBeenCalledTimes(5);
     expect(engine.diag.write).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
@@ -246,7 +247,7 @@ it('keeps the official basic skills journal page out of current spell eligibilit
 });
 
 it('projects actual plugin/CLI data through the engine facts and emits only a piggyback observation', () => {
-  const engine = Object.assign(Object.create(QiandengjiEngine.prototype), { trialSearch: new TrialSearchState() }) as any;
+  const engine = Object.assign(Object.create(QiandengjiEngine.prototype), { trialSearch: new TrialSearchState(), occupiedSites: new OccupiedSiteTracker() }) as any;
   engine.combatSpells = { noteTargetFeedback: vi.fn() };
   engine.nativeRpg = new NativeRpgState(); engine.chatPolicy = new ChatPolicyState(); engine.maids = new MaidState(); engine.observedCommands = { note: vi.fn() }; engine.emit = vi.fn();
   vi.spyOn(TacticalMinecraftWorld.prototype, 'requestFacts').mockReturnValue({ text: '原版经验94级，饥饿8', parts: [{ key: 'status', text: '原版经验94级，饥饿8' }], snapshotTypes: [] });
@@ -261,7 +262,7 @@ it('projects actual plugin/CLI data through the engine facts and emits only a pi
 });
 
 it('reads a real custom_payload event before the viewer projection can drop profession fields, and ignores a replaced bot', () => {
-  const engine = Object.assign(Object.create(QiandengjiEngine.prototype), { trialSearch: new TrialSearchState() }) as any;
+  const engine = Object.assign(Object.create(QiandengjiEngine.prototype), { trialSearch: new TrialSearchState(), occupiedSites: new OccupiedSiteTracker() }) as any;
   const bot = Object.assign(new EventEmitter(), { _client: Object.assign(new EventEmitter(),{uuid:'11111111-1111-4111-8111-111111111111',write:vi.fn()}) });
   engine.nativeRpg = new NativeRpgState(); engine.chatPolicy = new ChatPolicyState(); engine.maids = new MaidState(); engine.maidWrites = new Map(); engine.observedCommands = { clear() {} }; engine.bridge = { bot };
   engine.combatSpells = { noteMana: vi.fn(), noteAbilities: vi.fn(), hasAbility: () => false };

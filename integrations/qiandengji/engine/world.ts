@@ -5,7 +5,7 @@ import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
 import { OccupiedSiteTracker } from './occupied-sites.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
-import {ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
+import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
 import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
@@ -99,7 +99,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   protected override combatHealingUrgent(bot: Bot) { return this.selfHealAvailable && this.combatSpells.wantsHeal(bot.health ?? 0); }
   protected override extensionTools(): ToolDef[] { return [...super.extensionTools(),
-    {...SERVER_TOOLS[0], handler: async args => this.castSpell(args)},
+    {...SERVER_TOOLS[0], handler: async (args, ctx) => {
+      const bot = this.bridge?.bot;
+      ctx?.signal?.throwIfAborted();
+      return bot ? this.paceConnectedCommand(bot, ctx?.signal, () => this.castSpell(args)) : this.castSpell(args);
+    }},
     {...SERVER_TOOLS[2], handler: async args => ({
       text: this.nativeRpg.skillsReadout(typeof args.id === 'string' ? args.id : undefined),
       meta: { nativeSkillsCurrent: this.nativeRpg.hasCurrentSkills(),
@@ -152,7 +156,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (entry.action === 'chat') {
       write.submission = 'unknown';
       try {
-        bot.chat(entry.command);
+        const result = await this.paceConnectedCommand(bot, ctx.signal, () => { bot.chat(entry.command); return null; });
+        if (result?.failed) {
+          write.submission = 'not_dispatched';
+          write.reason = result.text;
+          return this.maidSubmission(write, result);
+        }
         write.submission = 'queued';
         return this.maidSubmission(write, { text: '已直接向女仆发送对话指令（不阻塞身体移动队列）。' });
       } catch (error) {
@@ -254,7 +263,7 @@ protected castSpell(args: Record<string, unknown>): string | ToolOutcome {
     }, args);
   }
 protected tryAutoSelfHeal(bot: Bot): boolean {
-    if (this.bodyInhibitReason || !this.selfHealAvailable || (bot.health ?? 0) <= 0) return false;
+    if (commandPacingWaitMs(bot) > 0 || this.bodyInhibitReason || !this.selfHealAvailable || (bot.health ?? 0) <= 0) return false;
     const now = Date.now();
     if (this.combatSpells.manualCastBlock('selfheal', now)) return false;
     const command = '/mycli cast selfheal';
@@ -289,6 +298,7 @@ protected tryAutoCombatSpell(bot: Bot): void {
     this.sendAutoCombatSpell(bot, spell);
   }
 protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): boolean {
+    if (commandPacingWaitMs(bot) > 0) return false; // Next reflex tick must re-evaluate the target.
     const command = `/mycli cast ${spell}`;
     try {
       bot.chat(command);
@@ -353,17 +363,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (/第\s*(\d+)\s*\/\s*\1\s*层已通关/.test(text)) this.arenaFloor=null;
     return false;
   }
-  protected override queryServer(args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome> {
-    if ((args.query === 'dungeon.status' || args.query === 'dungeon.info')
-      && Array.isArray(args.arguments) && typeof args.arguments[0] === 'string') {
-      this.occupiedSites.noteStatusChecked(args.arguments[0]);
-    }
-    return super.queryServer(args, signal);
-  }
   protected override extensionServerFeedback(text: string): void {
     this.combatSpells.noteTargetFeedback(text);
     this.trialSearch.observe(text,this.bridge?.bot?.username??'');
-    this.occupiedSites.observe(text);
+    this.occupiedSites?.observe(text, Date.now(), this.bridge?.bot?.username);
     if (text.startsWith('MC_COACH ')) {
       (this.adventureGatherings ??= new AdventureGatherings()).observe(text,this.bridge?.bot?.player?.uuid??this.bridge?.bot?._client?.uuid);
     }
@@ -415,8 +418,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
-          const mins=Math.max(1,Math.round((Date.now()-s.observedAt)/60_000));
-          return `${s.label} (${s.siteId}${s.task?`, 委托 ${s.task}`:''}) 于 ${mins} 分钟前因其他队伍占用暂时避让；当前空闲时可用 mc_query {"query":"dungeon.status","arguments":["${s.siteId}"]} 复查是否已空闲并继续收尾。`;
+          const at = new Date(s.observedAt).toISOString().slice(11,16);
+          return `${s.label} (${s.siteId}${s.task?`, 委托 ${s.task}`:''}) 于 ${at} UTC因其他队伍占用暂时避让；当前空闲时可用 mc_query {"query":"dungeon.status","arguments":["${s.siteId}"]} 复查是否已空闲并继续收尾。`;
         }).join(' '):''},
         {key:'communication',text:this.chatPolicy.brief()}].filter(p=>p.text);
     return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites'])],
@@ -454,9 +457,15 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         ...(currentClass&&currentClass!=='none'?['/mycli skills tree --json']:[])];
       void (async () => {
         for (let idx = 0; idx < syncCommands.length; idx++) {
-          if (idx > 0) await new Promise(resolve => { const t = setTimeout(resolve, 1150); t.unref?.(); });
-          if (this.shuttingDown || this.bridge?.bot !== bot || generation !== this.connectionGeneration) return;
-          try { bot.chat(syncCommands[idx]!); } catch (error) {
+          try {
+            const sent = await withCommandPacing(bot, undefined, () => {
+              if (this.shuttingDown || this.bridge?.bot !== bot || generation !== this.connectionGeneration
+                || !this.bridge.connected || this.bridge.connectionState?.ready === false) return false;
+              bot.chat(syncCommands[idx]!);
+              return true;
+            }, 5000);
+            if (!sent) return;
+          } catch (error) {
             this.diag.write({lane:'link',event:'native-rpg-sync-send-failed',msg:String(error)});
             break; // Unknown delivery is not automatically retried.
           }
@@ -531,14 +540,14 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const bot = this.bridge?.bot;
     const pos = bot?.entity?.position;
     if (!pos) return null;
-    const curDim = String(bot.game?.dimension ?? '').replace(/^minecraft:/, '');
+    const curDim = String(readWorldIdentity(bot).key ?? bot.game?.dimension ?? '').replace(/^minecraft:/, '');
     let maxDist = 0;
     for (const step of steps) {
       if (step.skill !== 'goto') continue;
       const stepDim = typeof (step as { dimension?: unknown }).dimension === 'string'
         ? String((step as { dimension?: string }).dimension).replace(/^minecraft:/, '')
         : '';
-      if (curDim && stepDim && stepDim !== curDim) continue;
+      if (!curDim || (stepDim && stepDim !== curDim)) continue;
       const at = (step as { at?: unknown }).at;
       if (!Array.isArray(at) || (at.length !== 2 && at.length !== 3)) continue;
       const x = typeof at[0] === 'number' && Number.isFinite(at[0]) ? at[0] : null;
