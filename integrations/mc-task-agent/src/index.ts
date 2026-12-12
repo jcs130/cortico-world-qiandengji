@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
 import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
-import { readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
+import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, createMinecraftTaskVerifier, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
@@ -214,6 +214,11 @@ const definition = {
       closingTurn?: Promise<void>;
     }
     let active: ActiveBody | undefined;
+    let helpWindow = new ToolHelpWindow();
+    function presentHelp(run: string, args: Record<string, unknown>, text: string) {
+      const shown = helpWindow.present(run, args, {text});
+      return { text: shown.text, repeatReadKey: createHash('sha256').update(run).update(text).digest('hex') };
+    }
     let savedHost: Parameters<World['start']>[0] | undefined;
     let switching: Promise<void> | null = null;
     let lastAgentSwitchAtMs = 0;
@@ -758,7 +763,11 @@ const definition = {
             if (cfg.deferToolParameters) {
               ctx.signal?.throwIfAborted();
               if (tool.name === 'mc_tool_help' && (typeof args.name !== 'string' || outlines.has(args.name)
-                || !mounted.some(item => item.name === args.name))) return readToolHelp(tools, args);
+                || !mounted.some(item => item.name === args.name))) {
+                const result = readToolHelp(tools, args);
+                if (ctx.role !== 'main' || result.failed || args.full || !args.name || !result.text) return result;
+                return { ...result, ...presentHelp(instance.body.journal.run, args, result.text) };
+              }
               const rejection = outlines.get(tool.name)?.validate(args);
               if (rejection) return rejection;
             }
@@ -809,6 +818,8 @@ const definition = {
             // Older hosts ignore this optional receipt field. Never start another
             // RPC or hold the body to determine whether polling can yield.
             if (ctx.role !== 'main') return outcome;
+            if (tool.name === 'mc_tool_help' && !outcome.failed && !args.full && args.name && outcome.text)
+              return { ...outcome, ...presentHelp(body.journal.run, args, outcome.text) };
             const backgroundPoll = (tool.name === 'mc_observe' ? movingSummaryPoll(body.journal.run,args,reply,facts) : undefined)
               ?? travelPoll(body.journal.run, tool.name, args, reply,
               () => (body as { liveQueue?: () => unknown }).liveQueue?.());
@@ -1025,6 +1036,7 @@ const definition = {
         if (active) void closeDecisionTurn(active);
       },
       onHandoffEnded() {
+        helpWindow = new ToolHelpWindow();
         active?.reanchorScene();
       },
       onRunPhase(phase) {

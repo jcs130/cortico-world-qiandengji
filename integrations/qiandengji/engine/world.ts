@@ -19,6 +19,7 @@ import type { ToolCallContext, ToolDef, ToolOutcome } from 'agent-mc-world/contr
 import { parseSkillsPayload, VIEWER_STATE_CHANNEL } from './viewer-state.ts';
 import { QiandengjiBridge } from './bridge.ts';
 import { NativeRpgState } from './native-rpg.ts';
+import {GuildEvidence} from './guild-evidence.ts';
 import {ChatPolicyState} from './chat-policy.ts';
 import { parseProtectReply } from './agentfriend-protection.ts';
 import { CombatSpells, type CombatSpell } from './combat-spells.ts';
@@ -45,6 +46,10 @@ protected readonly combatSpells: CombatSpells;
 protected arenaFloor: { floor: number; total: number } | null = null;
 protected readonly trialSearch = new TrialSearchState();
   private adventureGatherings?: AdventureGatherings;
+  private readonly guildEvidence = new GuildEvidence();
+  protected override extensionMemoryConflict(args: Record<string,unknown>) {
+    return this.guildEvidence?.conflict(args) ?? null;
+  }
   protected readonly occupiedSites = new OccupiedSiteTracker();
 protected readonly observedCommands = new ObservedCommandCatalog();
 protected readonly nativeRpg = new NativeRpgState();
@@ -424,6 +429,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionServerFeedback(text: string): void {
     this.combatSpells.noteTargetFeedback(text);
     this.trialSearch.observe(text,this.bridge?.bot?.username??'');
+    this.guildEvidence?.observe(text);
     this.occupiedSites?.observe(text, Date.now(), this.bridge?.bot?.username);
     if (text.startsWith('MC_COACH ')) {
       (this.adventureGatherings ??= new AdventureGatherings()).observe(text,this.bridge?.bot?.player?.uuid??this.bridge?.bot?._client?.uuid);
@@ -503,6 +509,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionImportantMessage(text: string) { return /可用咏唱|可学习|魔力|命格|探矿|selfheal|healing restores|full health/i.test(text); }
   protected override extensionSpawn(bot: Bot) {
+    this.guildEvidence?.clear();
     super.extensionSpawn(bot); this.selfHealAvailable=false; this.arenaFloor=null; this.trialSearch.reset();
     this.extensionRespawn();
     const generation=this.connectionGeneration;
