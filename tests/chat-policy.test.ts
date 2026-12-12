@@ -131,3 +131,30 @@ it('rejects other-player grants and unsafe private command text without losing v
   expect(r.brief()).not.toContain('forward');
   expect(r.audience('hello',undefined,'outgoing')).toMatchObject({radius:48});
 });
+
+it('ignores only authenticated self ASR echoes and coalesces the exact self-only hint per world',()=>{
+  const engine = new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never});
+  const bot = Object.assign(new EventEmitter(),{
+    _client:Object.assign(new EventEmitter(),{state:'play'}),entities:{},
+    game:{dimension:'overworld'},username:'TestBot',players:{TestBot:{displayName:'旅伴'}},
+  });
+  const dispose = installWorldIdentity(bot as never);
+  const pushEvent=vi.fn(async()=>{});
+  Object.assign(engine,{host:{pushEvent,log:nullLogger()},bridge:{bot,connected:true}});
+  bot._client.emit('login',{worldState:{name:'trial:ice'}});
+  const notify=(text:string)=>(engine as any).extensionServerRelayedChat(text);
+  const hint='[附近] 这条玩家聊天只回显给你。伙伴收件会在这里单独提示。远距联系玩家可用 /msg 玩家 内容。';
+  try {
+    expect(notify('[附近][语音识别] §btestBOT：你好')).toBe(true);
+    for(const line of ['[附近][语音识别] TestBot2：你好','[附近][语音识别] 旅伴：你好',
+      '玩家：[附近][语音识别] TestBot：你好','[附近][语音识别] TestBot：你好\n其他消息',hint+'收件失败'])expect(notify(line)).toBe(false);
+    expect(pushEvent).not.toHaveBeenCalled();
+    expect(notify(hint)).toBe(true);
+    expect(notify(hint)).toBe(true);
+    expect(pushEvent).toHaveBeenCalledTimes(1);
+    expect(pushEvent).toHaveBeenCalledWith(expect.objectContaining({type:'minecraft.event'}),expect.objectContaining({trigger:'piggyback'}));
+    bot._client.emit('respawn',{worldState:{name:'trial:desert'}});
+    expect(notify(hint)).toBe(true);
+    expect(pushEvent).toHaveBeenCalledTimes(2);
+  }finally{dispose();}
+});

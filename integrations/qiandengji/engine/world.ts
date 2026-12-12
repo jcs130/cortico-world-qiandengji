@@ -54,6 +54,7 @@ protected maidPort: MaidPort | null = null;
 /** Submission records for this connection; read the server for the actual effect. */
 protected readonly maidWrites = new Map<string, MaidWrite>();
 protected releaseMaidIdentity: (()=>void) | null = null;
+  private lastSelfOnlyHint?: { generation: number; revision: number; at: number };
   private lastNearbyRelay?: { text: string; worldRevision: number; connectionGeneration: number; at: number };
   constructor(options: MinecraftWorldOptions) { const tactics = new CombatSpells(new CombatTacticBook(options.dataDir ? join(options.dataDir,'minecraft-combat-tactics.json') : null)); super(options, tactics); this.combatSpells = tactics; }
   protected override battlefieldChannel() { return BATTLEFIELD_CHANNEL; }
@@ -330,6 +331,21 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const bot = this.bridge?.bot;
     if (!bot) return false;
     // This hook is reached only after server provenance and connection checks.
+    // Only match the actual login account. A similarly named speaker, a quote
+    // or a display-name alias must never be treated as this connection's echo.
+    const bare = text.replace(/§[0-9a-fk-orx]/gi, '');
+    const echo = /^\[附近\]\[语音识别\]\s+([a-z0-9_]{1,16})\s*[：:]([^\r\n]+)$/iu.exec(bare);
+    if (echo && echo[1].toLowerCase() === bot.username?.toLowerCase()) return true;
+    if (bare === '[附近] 这条玩家聊天只回显给你。伙伴收件会在这里单独提示。远距联系玩家可用 /msg 玩家 内容。') {
+      const {revision} = readWorldIdentity(bot);
+      const prev = this.lastSelfOnlyHint, now = performance.now();
+      if (!prev || prev.generation !== this.connectionGeneration || prev.revision !== revision || now - prev.at >= 120_000) {
+        this.lastSelfOnlyHint = {generation:this.connectionGeneration, revision, at:now};
+        this.emit('minecraft.event', '[附近] 此次玩家频道仅自己可见，伙伴收件另行确认。无需重发或改私聊。', false,
+          {trigger:'piggyback',meta:{channel:'system',replyEligibility:'system'}}, 'server-extension');
+      }
+      return true;
+    }
     const alert = this.chatPolicy.villageAlert(text);
     if (alert) {
       this.emit('minecraft.event', alert, true, {trigger:'flush',meta:{channel:'system',
