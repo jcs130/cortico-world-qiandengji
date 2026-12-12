@@ -97,6 +97,41 @@ const journal=(items:Record<string,unknown>[])=>'MC_JOURNAL '+JSON.stringify({
  schemaVersion:1,type:'journal',scope:'self',readOnly:true,subjectUuid:uuid,filter:'all',groups:['guild','skills'],
  page:1,pages:1,pageSize:7,items:items.map(row=>({group:'guild',itemId:row.sourceSystem+':'+row.sourceId,
  state:'active',nextCommand:'/mycli journal',reason:'observed',...row}))});
+it('keeps dated domain evidence and its original lifetime across stale or empty v1 journal views',()=>{
+ const r=create(),goal={kind:'contract',target:'repair',text:'领取奖励'};
+ r.observe('MC_TASK_STATE '+JSON.stringify({...task,state:'completed',rewardClaimed:true}),'me',uuid,1200);
+ const binding=r.scope(goal,none,1201);
+ for(const view of [journal([{sourceSystem:'contract',sourceId:'repair',runId:'first'}]),journal([])]){
+  r.observe(view,'me',uuid,1500);
+  expect(r.facts(none,1501)).toMatchObject([{phase:'completed',reward:'claimed',verified:true,observedAt:1200}]);
+  expect(r.rejection(goal,'done',none,undefined,binding,1501)).toBeNull();
+ }
+ expect(r.facts(none,121201)).toEqual([]);
+});
+it('never stitches unversioned v1 pages or accepts an older observation over a newer one',()=>{
+ const r=create();
+ const page=(index:number,key:string,observedAt?:number)=>{
+  const msg=JSON.parse(journal([{sourceSystem:'contract',sourceId:key}]).slice('MC_JOURNAL '.length));
+  return 'MC_JOURNAL '+JSON.stringify({...msg,page:index,pages:2,observedAt});
+ };
+ r.observe(page(1,'old'),'me',uuid,1400);
+ r.observe(page(2,'recent'),'me',uuid,1600);
+ r.observe(page(1,'late',1500),'me',uuid,1700);
+ expect(r.facts(none,1701).map(row=>row.id)).toEqual(['recent']);
+ r.observe(page(1,'new'),'me',uuid,1800);
+ expect(r.facts(none,1801).map(row=>row.id)).toEqual(['new']);
+ r.bind('minecraft:other');
+ expect(r.facts(none,1802)).toEqual([]);
+});
+it('does not revive an expired run from a delayed active page and accepts a distinct new run',()=>{
+ const r=create(),entry={sourceSystem:'contract',sourceId:'repair',runId:'first'};
+ r.observe(journal([{...entry,deadlineAt:1300}]),'me',uuid,1200);
+ r.observe(journal([entry]),'me',uuid,1400);
+ expect(r.facts(none,1401)).toMatchObject([{phase:'expired',verified:false}]);
+ expect(r.scope({text:'公会委托 repair'},none,1401)).toBeUndefined();
+ r.observe(journal([{...entry,runId:'second'}]),'me',uuid,1600);
+ expect(r.facts(none,1601)).toMatchObject([{phase:'active',runId:'second'}]);
+});
 it('disambiguates issued commissions from obligations and retains exact zero counts and the current story stage',()=>{
  const r=create();
  r.observe(journal([
@@ -133,6 +168,51 @@ it('fails closed on a foreign nested subject, a mismatched journal entry, and co
 });
 const site=(payload:Record<string,unknown>)=>'MC_SITE_DUNGEON_STATE '+JSON.stringify({
  schemaVersion:1,activityType:'site_dungeon',commandRoot:'/mycli dungeon',recipient:'me',id:'cave',...payload});
+const ownerCounts={accepted:2,in_progress:1,paused:0,ready_to_turn_in:0,ready_to_claim:1,blocked:0,
+  closed:4,available:3,sourcesPending:1};
+function ownerPage(more:Record<string,unknown>={}){
+  return 'MC_JOURNAL '+JSON.stringify({schemaVersion:1,type:'journal',filter:'mine',scope:'self',readOnly:true,subjectUuid:uuid,
+    groups:['guild','skills'],page:1,pages:2,pageSize:7,total:2,counts:ownerCounts,items:[{
+      itemId:'contract:repair',group:'guild',sourceSystem:'contract',sourceId:'repair',runId:'first',taskKey:'contract:repair:first',
+      journalState:'in_progress',nextCommand:'/mycli guild status'}],...more});
+}
+it('uses only owner totals, not filtered totals or page size, and invalidates them at a real transition',()=>{
+ const r=create();
+ r.observe(ownerPage(),'me',uuid,1000);
+ expect(r.taskCounts(1001)).toEqual(ownerCounts);
+ expect(r.facts(none,1001)).toMatchObject([{kind:'contract',phase:'in_progress',verified:false}]);
+ const text=r.brief(r.facts(none,1001),1001);
+ expect(text).toContain('暂见已接 2');
+ expect(text).toContain('待领奖 1');
+ expect(text).toContain('数量未齐');
+ r.observe(ownerPage({subjectUuid:'00000000-0000-4000-8000-000000000003',counts:{...ownerCounts,closed:99}}),'me',uuid,1100);
+ expect(r.taskCounts(1150)?.closed).toBe(4);
+ r.observe('MC_TASK_STATE '+JSON.stringify(task),'me',uuid,1200);
+ expect(r.taskCounts(1201)).toBeUndefined();
+ expect(r.facts(none,1201)).toMatchObject([{phase:'active'}]);
+});
+it('does not infer completion or empty counts from history, a legacy view, expiry or another world',()=>{
+ const r=create();
+ r.observe(ownerPage({filter:'history',total:4,items:[{group:'guild',sourceSystem:'assessment',sourceId:'hut',
+   itemId:'assessment:hut',runId:'old',journalState:'passed',nextCommand:'/mycli guild exam status'}]}),'me',uuid,1000);
+ expect(r.facts(none,1001)[0]?.verified).toBe(false);
+ expect(r.taskCounts(1001)?.accepted).toBe(2);
+ expect(r.taskCounts(121001)).toBeUndefined();
+ r.observe(journal([]),'me',uuid,121002);
+ expect(r.taskCounts(121003)).toBeUndefined();
+ r.observe(ownerPage(),'me',uuid,121004);
+ r.bind('minecraft:other');
+ expect(r.taskCounts(121005)).toBeUndefined();
+ expect(r.facts(none,121005)).toEqual([]);
+});
+it('redirects a contradictory legacy story step to status only for its already active contract',()=>{
+ const r=create();
+ const story={sourceSystem:'story',sourceId:'act_test',nextCommand:'/mycli guild accept repair'};
+ r.observe(journal([story,{sourceSystem:'contract',sourceId:'repair',runId:'first',phase:'active'}]),'me',uuid,1200);
+ expect(r.facts(none,1201).find(x=>x.kind==='main')?.next).toBe('/mycli guild status');
+ r.observe(journal([story,{sourceSystem:'contract',sourceId:'other',runId:'second',phase:'active'}]),'me',uuid,1300);
+ expect(r.facts(none,1301).find(x=>x.kind==='main')?.next).toBe(story.nextCommand);
+});
 const active={phase:'moving',active:true,participant:true,run:'one',participantRun:'one',stage:3,stages:3,
  remainingSeconds:800,remainingMobs:0,statusCommand:'/mycli dungeon status cave --json'};
 const ended={phase:'ended',active:false,participant:false,outcomeKnown:true,endedAt:1800,endReason:'completed',

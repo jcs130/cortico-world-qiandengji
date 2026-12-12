@@ -8,7 +8,7 @@
 | --- | --- |
 | 从哪里开始、服务器规则 | `/mycli intro`、`/mycli rules` |
 | 有哪些命令、参数怎么填 | `/mycli help`、`/mycli capabilities`、`/mycli capabilities info <ID>` |
-| 自己进行到哪一步 | `/mycli progress all 1`，区分主线、实练和委托 |
+| 自己进行到哪一步 | `/mycli journal mine 1` 看本人在办，`/mycli journal story 1` 看主线前置。旧版 `/mycli progress all 1` 仅供区分主线、实练和委托，行数不等于已接数量 |
 | 会哪些技能、还能不能施放 | `/mycli skills status`，基础用法见 `skill-paths` |
 
 发送命令可以用 `mymc_do {"steps":[{"skill":"chat","text":"/mycli intro"}]}`。工具前缀由宿主决定；通用客户端通常使用 `mc_do`。

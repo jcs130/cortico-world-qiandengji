@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import Ajv from 'ajv';
-import { QIANDENGJI_SERVER_QUERIES } from '../integrations/qiandengji/engine/server-query.ts';
+import { QIANDENGJI_SERVER_QUERIES, journalCounts, qiandengjiServerQueriesForPlayer } from '../integrations/qiandengji/engine/server-query.ts';
 import { TASK_ACTION_DECL, taskActionArgs } from '../integrations/qiandengji/task-actions.ts';
 import { MymcWorld, MYMC_TOOL_DECLS } from '../integrations/qiandengji/world.ts';
 import { MYMC_DEFAULTS } from '../integrations/qiandengji/config.ts';
@@ -19,7 +19,9 @@ const journal = {
 };
 const marker = (value: unknown) => 'MC_JOURNAL ' + JSON.stringify(value);
 
-describe('current two-axis journal query', () => {
+describe('current player journal query', () => {
+  const counts = { accepted: 11, in_progress: 5, paused: 1, ready_to_turn_in: 2, ready_to_claim: 3,
+    blocked: 0, closed: 3, available: 8, sourcesPending: 1 };
   it('correlates current self data without executing nextCommand', () => {
     const lane = new ServerQueryLane(), send = vi.fn();
     const context = { generation: 'current', username: 'ag_Fixture', afterSequence: 10, send };
@@ -44,10 +46,42 @@ describe('current two-axis journal query', () => {
     expect(query('journal').command(['guild', '2'])).toBe('/mycli journal guild 2 --json');
     expect(query('tasks.overview').command(['2'])).toBe('/mycli journal 2 --json');
     expect(query('journal').matchReply(marker({ ...journal, page: 2, items: [] }), ['guild', '2'], 'ag_Fixture')).toMatchObject({ ok: true });
-    for (const args of [['submit'], ['guild', '2', 'submit'], ['all', '2'], ['2', 'guild'], ['0'], ['1000'], ['guild;claim'], ['--json'], ['skills', '1', '2']])
+    for (const args of [['submit'], ['guild', '2', 'submit'], ['guild', 'skills'], ['2', 'guild'], ['mine','ready'], ['story','01'], ['1','2'], ['0'], ['1000'], ['guild;claim'], ['--json'], ['skills', '1', '2']])
       expect(query('journal').command(args)).toBeNull();
     expect(query('journal').matchReply(marker(journal), ['guild', '2'], 'ag_Fixture')).toBeNull();
     expect(query('journal').matchReply('MC_GUILD_EXAM ' + JSON.stringify(journal), [], 'ag_Fixture')).toBeNull();
+  });
+
+  it.each(['journal', 'tasks.overview'])('supports filtered self pages and binds %s to its account, view and page', id => {
+    const def = qiandengjiServerQueriesForPlayer(journal.subjectUuid).find(q => q.id === id)!;
+    const validate = new Ajv({ strict: false }).compile(def.argumentsSchema!);
+    for (const filter of ['mine','ready','available','history','story','all','guild','skills']) {
+      const args = [filter,'2'];
+      expect(validate(args)).toBe(true);
+      expect(def.command(args)).toBe('/mycli journal ' + filter + ' 2 --json');
+      const page = { ...journal, filter, page: 2, counts, nextCommand: undefined,
+        items:[{...journal.items[0],state:undefined,journalState:'in_progress',taskKey:'contract:tm_fixture:run-fixture'}] };
+      const match = (patch = {}) => def.matchReply(marker({...page,...patch}), args, 'ag_Fixture');
+      expect(match()).toEqual({ok:true,data:JSON.parse(JSON.stringify(page))});
+      if (!['all', 'guild', 'skills'].includes(filter)) expect(match({counts:undefined})).toBeNull();
+      expect(match({subjectUuid:'00000000-0000-4000-8000-000000000002'})).toBeNull();
+      expect(match({scope:'other'})).toBeNull();
+      expect(match({readOnly:false})).toBeNull();
+      expect(match({filter:filter==='all'?'mine':'all'})).toBeNull();
+      expect(match({page:1})).toBeNull();
+      expect(match({pageSize:0})).toBeNull();
+      expect(match({pageSize:1,items:[journal.items[0],journal.items[0]]})).toBeNull();
+    }
+  });
+
+  it('reads authoritative counters without using view totals, page length or new fields as evidence', () => {
+    expect(journalCounts(journal)).toBeUndefined();
+    expect(journalCounts({...journal,counts:{...counts,extra:123}})).toEqual(counts);
+    for (const patch of [{accepted:8}, {paused:'1'}, {closed:-1}, {available:1.5}, {sourcesPending:undefined}]) {
+      const invalid = {...journal, counts:{...counts,...patch}};
+      expect(journalCounts(invalid)).toBeUndefined();
+      expect(query('journal').matchReply(marker(invalid), ['guild'], 'ag_Fixture')).toBeNull();
+    }
   });
 
   it('accepts current Vortex authority without treating class status as a write', () => {

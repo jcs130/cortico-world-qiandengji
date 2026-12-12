@@ -50,7 +50,7 @@ ID 是服务端给出的 1–64 位小写字母开头、后续字母/数字/下�
 | --- | --- |
 | `/mycli status --json` | 原生 `MC_RPG` 职业、RPG等级/经验、魔力和经济；兼容旧 `MC_STATUS` |
 | `/mycli status full` | 旧详细输出和状态实练入口 |
-| `/mycli progress all 1` | 分页查看主线、专项实练、公会委托 |
+| `/mycli journal mine 1` | 本人已接任务。用 ready 查待交付和待领，story 查主线树，available 查可接 |
 | `/mycli skills mine --json` | 原生 `MC_RPG` 当前可用/通用/可学习技能与学习点；`skills status --json` 在当前服返回基础成长分页 |
 | `/mycli skills info <ID>` | 读取一项当前技能定义、学习资格和参数 |
 

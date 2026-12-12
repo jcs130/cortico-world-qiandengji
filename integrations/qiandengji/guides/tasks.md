@@ -1,6 +1,8 @@
 ## 当前私人任务中心
 
-Mineflayer/Java 用 `mymc_query {"query":"journal"}`（别名 `tasks.overview`）；Numen 用 `numen_command {"line":"/mycli journal --json"}`。任务分公会/生活与个人技能/基础两组，每页最多七项；Numen 查询分组/分页时发送 `/mycli journal guild 2 --json`。以 `itemId`、`runId`、`state`、`nextCommand` 为准；旧 `tasks list/status` 的空输出和旧在办委托不代表当前状态。
+本人在办用 `mymc_query {"query":"journal","arguments":["mine"]}`（别名 `tasks.overview`），Numen 用 `numen_command {"line":"/mycli journal mine 1 --json"}`。改用 `ready` 看待交付与待领奖，`story` 看主线树，`available` 看可接，`history` 看已结束。旧服用 `journal`、`guild` 或 `skills`，分页按回执的下一页命令读取。
+
+`counts.accepted` 已含进行中、暂停、待交付、待领奖和受阻。若 `counts.sourcesPending` 大于零，数量尚未齐全。没有计数时不要按 `total` 或页面行数推算。本人发布的委托、技能进度和个人计划不等于本人接单。主线的 `linkedTaskKey` 指向原任务，不重复接取。按 `itemId`、`runId`、`journalState` 和 `nextCommand` 核对当前进度。
 
 查询不会写入。统一验收用 `mymc_task_action {"action":"journal_submit","id":"本次 itemId"}`；submit 不支持 `--json`，由原领域校验。完成后重读 journal；结果未知先查原请求，同一个拒绝不重发。
 

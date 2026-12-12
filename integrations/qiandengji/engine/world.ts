@@ -514,6 +514,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionMessage(text: string): boolean {
     if (parseProtectReply(text)) return true;
+    // Machine pages are delivered through query receipts. Do not echo
+    // thousands of JSON characters as a second, unrelated chat event.
+    // Never consume progress here; sender checks run after this hook.
+    if (text.startsWith('MC_JOURNAL {')) return true;
     const bot = this.bridge?.bot;
     // Only extensionServerFeedback has passed sender and player-quote checks.
     const body = trialBodyState(text, bot?.player?.uuid ?? bot?._client?.uuid,
@@ -571,6 +575,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const currentTrial=this.trialSearch.facts();
     const rpg=this.progressHere();
     const rows=rpg?.facts(currentTrial)??[];
+    const taskCounts=rpg?.taskCounts();
     const home=this.housing?.brief(this.housingViewer());
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
@@ -607,7 +612,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       // Delegated execution uses the compact decision state on the supervisor.
       // Preserve ownership and lifecycle there, without expanding the NPC's inventory/history.
       ...(facts.decision?{decision:{...facts.decision,state:{...facts.decision.state,currentTrial,
-        ...(rows.length?{rpgProgress:rows}:{}),...(coBuild?{coBuild}:{}),
+        ...(rows.length?{rpgProgress:rows}:{}),...(taskCounts?{taskCounts}:{}),...(coBuild?{coBuild}:{}),
         ...(nearbyRelayResponse ? { nearbyRelayResponse } : {}),
         ...(preparedSkillWithoutRule?{preparedSkillWithoutRule}:{}),
         ...(gatherings.length?{adventureGatherings:gatherings}:{}),
@@ -623,6 +628,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       meta: { nativeRpgObservation: true, nativeRpgProfile: this.nativeRpg.identity() } });
   }
   protected override extensionImportantMessage(text: string) { return /可用咏唱|可学习|魔力|命格|探矿|selfheal|healing restores|full health/i.test(text); }
+  private journalGeneration?: number;
   protected override extensionSpawn(bot: Bot) {
     this.guildEvidence?.clear();
     super.extensionSpawn(bot); this.selfHealAvailable=false; this.arenaFloor=null; this.trialSearch.reset();
@@ -647,8 +653,19 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
             if (!sent) return;
           } catch (error) {
             this.diag.write({lane:'link',event:'native-rpg-sync-send-failed',msg:String(error)});
-            break; // Unknown delivery is not automatically retried.
+            return; // Unknown delivery is not automatically retried.
           }
+        }
+        // One read per authenticated connection, not per respawn or facts
+        // request. The query lane owns pacing, correlation and cancellation.
+        if (this.journalGeneration === generation || this.shuttingDown || this.bridge?.bot !== bot
+          || generation !== this.connectionGeneration || !this.bridge.connected || !this.bridge.connectionState?.ready
+          || !(bot.player?.uuid ?? bot._client?.uuid)) return;
+        this.journalGeneration = generation;
+        try {
+          await this.queryServer({query:'journal',arguments:[]});
+        } catch {
+          this.diag.write({lane:'link',event:'journal-sync-failed',msg:'Initial journal read unavailable; no automatic retry.'});
         }
       })();
       // Discover only this authenticated owner's first page. No writes, retries,

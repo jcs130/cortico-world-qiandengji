@@ -171,44 +171,67 @@ const dungeonList: ServerQueryDefinition = {
   },
 };
 
+const legacyJournalFilters = ['all', 'guild', 'skills'];
+const journalFilters = ['mine', 'ready', 'available', 'history', 'story', ...legacyJournalFilters];
+const acceptedStates = ['in_progress', 'paused', 'ready_to_turn_in', 'ready_to_claim', 'blocked'] as const;
+const journalCountKeys = ['accepted', ...acceptedStates, 'closed', 'available', 'sourcesPending'] as const;
+type JournalCounts = Record<typeof journalCountKeys[number], number>;
+
+/** Self journal counters are independent of the filtered total and visible page.
+ * They do not convey entitlement to a reward or make any item actionable. */
+export function journalCounts(v: Record<string, unknown>): JournalCounts | undefined {
+  if (!object(v.counts)) return;
+  const counts = {} as JournalCounts;
+  for (const key of journalCountKeys) {
+    const n = v.counts[key];
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) return;
+    counts[key] = n;
+  }
+  if (counts.accepted !== acceptedStates.reduce((sum, state) => sum + counts[state], 0)) return;
+  return counts;
+}
+
+const journalPageNumber = /^[1-9][0-9]{0,2}$/;
+function journalRequest(args: readonly string[]) {
+  if (args.length > 2 || args.some(arg => typeof arg !== 'string')) return null;
+  const filtered = journalFilters.includes(args[0]);
+  if (args.length === 2 && !filtered) return null;
+  const page = args[filtered ? 1 : 0];
+  if (page !== undefined && !journalPageNumber.test(page)) return null;
+  return { filter: filtered ? args[0] : 'all', page: Number(page ?? 1) };
+}
 const journalArgument: NonNullable<ServerQueryDefinition['argumentsSchema']> = {
   type: 'array', minItems: 0, maxItems: 2,
-  items: { type: 'string', pattern: '^(?:guild|skills|[1-9][0-9]{0,2})$', maxLength: 6,
-    description: 'Optional group (guild|skills) and/or page (1-999). Omit for all groups. Copy a later page from the current journal nextCommand.' },
+  items: { type: 'string', pattern: '^(?:' + journalFilters.join('|') + '|[1-9][0-9]{0,2})$', maxLength: 9,
+    description: 'Optional view (' + journalFilters.join('|') + '), then optional page (1-999). A page alone is valid.' },
 };
 function journalDefinition(id: 'journal' | 'tasks.overview'): ServerQueryDefinition {
   return {
     id,
     argumentsSchema: journalArgument,
-    description: 'Read the current private two-axis journal (guild/life and personal skills/foundation), at most seven rows per page. arguments:[] or ["guild"|"skills"] and optional ["page"]. Returns current itemId, sourceSystem/sourceId, runId, state, nextCommand and journalSubmitCommand. Old task-list emptiness is not evidence that no journal item exists. This query never accepts, submits, claims, learns or migrates; execute only an exact current nextCommand in a separate explicit body action, then read the journal again.',
-    command: args => {
-      if (args.length > 2 || args.some(arg => !/^(?:guild|skills|[1-9][0-9]{0,2})$/.test(arg))
-        || args.length === 2 && !['guild', 'skills'].includes(args[0])) return null;
-      const group = args.length === 2 ? ` ${args[0]}` : args.length === 1 && ['guild', 'skills'].includes(args[0]) ? ` ${args[0]}` : '';
-      const page = args.length === 2 ? ` ${args[1]}` : args.length === 1 && /^[1-9]/.test(args[0]) ? ` ${args[0]}` : '';
-      return `/mycli journal${group}${page} --json`;
-    },
+    description: '只读本人任务。mine 在办、ready 待交或待领、available 可接、history 已结束、story 剧情、all 全部，兼容 guild/skills。可加页码。counts.accepted 为在办数，total 仅当前视图，缺计数时不可按页内条数推算。计数不授权提交或领奖，按当前条目核对实际回执。',
+    command: args => journalRequest(args) ? ['/mycli journal', ...args, '--json'].join(' ') : null,
     matchReply: (text, args, username) => {
-      if (!username || args.length > 2 || args.some(arg => !/^(?:guild|skills|[1-9][0-9]{0,2})$/.test(arg))
-        || args.length === 2 && !['guild', 'skills'].includes(args[0])) return null;
+      const request = journalRequest(args);
+      if (!username || !request) return null;
       const value = payload(text, 'MC_JOURNAL');
       if (!value || value.type !== 'journal' || value.scope !== 'self' || value.readOnly !== true
-        || typeof value.subjectUuid !== 'string'
-        || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.subjectUuid)
-        || !['all', 'guild', 'skills'].includes(String(value.filter))
-        || !Number.isSafeInteger(value.page) || Number(value.page) < 1
+        || typeof value.subjectUuid !== 'string' || !playerUuid.test(value.subjectUuid)
+        || value.filter !== request.filter || value.page !== request.page
         || !Number.isSafeInteger(value.pages) || Number(value.pages) < Number(value.page)
         || value.pageSize !== 7 || !Array.isArray(value.items) || value.items.length > 7
+        || (value.total !== undefined && (!Number.isSafeInteger(value.total) || Number(value.total) < 0))
         || !Array.isArray(value.groups) || value.groups.length !== 2
         || !value.groups.includes('guild') || !value.groups.includes('skills')) return null;
-      const filter = args[0] && ['guild', 'skills'].includes(args[0]) ? args[0] : 'all';
-      const page = args.length === 2 ? Number(args[1]) : args.length === 1 && /^[1-9]/.test(args[0]) ? Number(args[0]) : 1;
-      if (value.filter !== filter || value.page !== page) return null;
+      if ((value.counts !== undefined || !legacyJournalFilters.includes(request.filter)) && !journalCounts(value)) return null;
       if (!value.items.every(item => object(item) && typeof item.itemId === 'string'
         && /^[a-z_]{1,32}:[A-Za-z0-9_:.-]{1,100}$/.test(item.itemId)
         && ['guild', 'skills'].includes(String(item.group))
         && typeof item.sourceSystem === 'string' && typeof item.sourceId === 'string'
-        && typeof item.state === 'string' && typeof item.nextCommand === 'string'
+        && item.itemId === item.sourceSystem + ':' + item.sourceId
+        && (item.subjectUuid === undefined || item.subjectUuid === value.subjectUuid)
+        && (typeof item.state === 'string' || typeof item.journalState === 'string')
+        && typeof item.nextCommand === 'string'
         && item.nextCommand.startsWith('/mycli '))) return null;
       return { ok: true, data: value };
     },

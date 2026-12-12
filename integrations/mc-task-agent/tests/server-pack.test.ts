@@ -76,6 +76,20 @@ test('tool aliasing preserves player names and keeps receipt continuation callab
   assert.equal((result.data?.reply as typeof data.reply).data.account, 'mymc_query');
 });
 
+test('journal renders one complete typed page, keeping raw replies and manual continuation intact',()=>{
+  const journal={type:'journal',scope:'self',counts:{accepted:1},items:[{itemId:'contract:fixture',title:'林'.repeat(3600)}]};
+  const data={requestId:'query-a',query:'journal',phase:'replied',outcomeUnknown:false,
+    reply:{ok:true,text:'MC_JOURNAL '+JSON.stringify(journal),data:journal}};
+  const page={requestId:'query-a',receiptView:{offset:808},part:'some text'};
+  const reply={text:'OK\n'+JSON.stringify(page),data};
+  const view=presentPackOutcome(reply,'mc_query','qiandengji');
+  assert.deepEqual(JSON.parse(view.text.split('\n')[1]).reply,{ok:true,data:journal});
+  assert.deepEqual(view.data?.reply,data.reply);
+  assert.equal(presentPackOutcome(reply,'mc_query_receipt','qiandengji').text,reply.text);
+  assert.equal(presentPackOutcome(reply,'mc_query','none').text,reply.text);
+  assert.equal(presentPackOutcome({...reply,data:{...data,reply:{...data.reply,dataTruncated:true}}},'mc_query','qiandengji').text,reply.text);
+});
+
 test('one event boundary keeps execution identity and emits only a scoped query lookup', () => {
   const event: EventEnvelope = { type: 'mymc.event', source: 'mymc', senderKey: 'mymc',
     cursor: 9, run: 'qa', ts: '2026-12-01T00:00:00Z', origin: 'internal', text: 'full native reply',

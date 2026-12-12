@@ -80,7 +80,7 @@ function mapSchema(value: unknown): unknown {
 }
 
 function toolDescription(name: string, description: string): string {
-  if (name === 'mc_query') return 'Qiandengji read-only server query (safe while moving): query:"journal" (alias tasks.overview) reads two-axis tasks (copy itemId + nextCommand; writes use mymc_task_action); query:"status" reads RPG profession/level/mana/skills; query:"guild.status"|"guild.board" reads guild commissions; query:"trial.status"|"dungeon.list"|"dungeon.status" reads trial tower & dungeons; query:"storage.*"|"trade.*" reads remote storage & market. '
+  if (name === 'mc_query') return 'Qiandengji read-only query while moving. query:"journal" (alias tasks.overview), arguments:["mine"|"ready"|"available"|"story"|"history"] for personal tasks. Use counts.accepted, never total, for open commitments. Verify itemId and runId before mymc_task_action. query:"status" reads RPG state, "trial.status"|"dungeon.list"|"dungeon.status" reads trials and dungeons. '
     + toMymcText(description);
   if (name === 'mc_combat_tactic') return toMymcText(description)
     + ' Spell rules run while fighting. An installed program can construct fast engagement and short movement choices when combatDecision is enabled. '

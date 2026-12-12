@@ -196,6 +196,29 @@ it('reads the native profile before the skill list once per live spawn and ignor
   } finally { vi.useRealTimers(); }
 });
 
+it('reads the private journal once per ready connection without retries, not on every spawn',async()=>{
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(TacticalMinecraftWorld.prototype as any,'extensionSpawn').mockImplementation(()=>{});
+    const bot={chat:vi.fn(),player:{uuid:'00000000-0000-4000-8000-000000000002'}};
+    const query=vi.fn().mockResolvedValue({failed:true,text:'busy'});
+    const engine=Object.assign(Object.create(QiandengjiEngine.prototype),{bridge:{bot,connected:true,connectionState:{ready:true}},
+      connectionGeneration:1,nativeRpg:new NativeRpgState(),trialSearch:new TrialSearchState(),queryServer:query,
+      extensionRespawn:vi.fn(),diag:{write:vi.fn()}});
+    for(let i=0;i<2;i++){engine.extensionSpawn(bot);await vi.advanceTimersByTimeAsync(30000);}
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith({query:'journal',arguments:[]});
+    engine.connectionGeneration++;
+    engine.extensionSpawn(bot);
+    engine.connectionGeneration++;
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(query).toHaveBeenCalledTimes(1);
+    engine.extensionSpawn(bot);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(query).toHaveBeenCalledTimes(2);
+  } finally {vi.useRealTimers();}
+});
+
 it('uses the latest learning-point observation without carrying a prior class skill list into another class', () => {
   const state = new NativeRpgState(); state.packet('mcagent:state', packet(), at);
   const skills = { available: ['arcane_bolt'], common: ['home'], learnable: [{ id: 'frost_bolt', cost: 2, requiredLevel: 3 }], skillPoints: 1 };

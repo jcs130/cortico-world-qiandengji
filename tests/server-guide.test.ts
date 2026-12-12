@@ -52,7 +52,7 @@ describe('服务器玩法按需资料', () => {
     expect(skills).toContain('/mycli skills info <ID>'); expect(skills).toContain('/mycli skills points');
     expect(skills).not.toMatch(/warrior_sky_leap|twin_legacy|respec confirm/);
     const start = readServerGuide('onboarding').text;
-    for (const command of ['/mycli intro', '/mycli progress all 1', '/minepacks:backpack open', '/questbag', '/mycli arena stash']) expect(start).toContain(command);
+    for (const command of ['/mycli intro', '/mycli journal mine 1', '/mycli journal story 1', '/mycli progress all 1', '/minepacks:backpack open', '/questbag', '/mycli arena stash']) expect(start).toContain(command);
     expect(start).toContain('区分主线、实练和委托'); expect(start).toContain('超时则结果未知');
     expect(start.length).toBeLessThan(1100); expect(skills.length).toBeLessThan(850);
     expect(index).not.toContain('/mycli skills info flight');

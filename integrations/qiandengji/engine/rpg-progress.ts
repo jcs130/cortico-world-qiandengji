@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import { QIANDENGJI_SERVER_QUERIES } from './server-query.ts';
+import { QIANDENGJI_SERVER_QUERIES, journalCounts } from './server-query.ts';
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 
@@ -8,6 +8,7 @@ type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
 type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;
+  journalState?:string;
   progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
   issuer?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
@@ -55,19 +56,32 @@ function goalKind(goal:Goal):Kind|undefined{
  * Do not infer a claim, promotion, construction right or acceptance from a goal string. */
 export class RpgProgress {
   private records=new Map<string,Progress>();
+  // v1 has no shared snapshot revision. A page is a view, never a replacement
+  // for the domain ledger and never a fragment to append to an earlier page.
+  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number};
   private sequence=new Map<string,number>();
   private visits=new Map<string,{run:string;seen:number}>();
   private world='';
   private site?:{checkedAt:number;at:number[];allowed:boolean;reason:string|null};
   private supply?:{at:number;category:string;materials:string[]};
-  reset(){this.records.clear();this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
+  reset(){this.records.clear();this.journalPage=undefined;this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
   bind(world:string){
     if(world!==this.world){this.reset();this.world=world;}
   }
   private store(row:Progress){
     const key=row.kind+':'+row.id;
     if((this.records.get(key)?.observedAt??0)>row.observedAt)return;
-    if(row.kind==='exam')for(const [k,v]of this.records)if(v.kind==='exam')this.records.delete(k);
+    if(row.kind==='exam'){
+      for(const v of this.records.values())if(v.kind==='exam'&&v.observedAt>row.observedAt)return;
+      for(const [k,v]of this.records)if(v.kind==='exam')this.records.delete(k);
+      for(const [k,v]of this.journalPage?.rows??[])if(v.kind==='exam')this.journalPage?.rows.delete(k);
+    }
+    this.journalPage?.rows.delete(key);
+    // A transition can change more than one count. Only the server can
+    // recompute them across every page and linked quest system.
+    if(this.journalPage&&row.observedAt>=this.journalPage.at&&row.kind!=='village'&&row.kind!=='dungeon'){
+      this.journalPage.counts=undefined;
+    }
     this.records.delete(key);
     if(this.records.size>=24)this.records.delete(this.records.keys().next().value!);
     this.records.set(key,row);
@@ -113,9 +127,9 @@ export class RpgProgress {
       return;
     }
     if(v.subjectUuid!==uuid||v.scope!=='self')return;
-    const ingest=(r:Row,kind:Kind,key:string,at=now)=>{
+    const ingest=(r:Row,kind:Kind,key:string,at=now,page?:Map<string,Progress>)=>{
       if(r.worldKey!==undefined&&r.worldKey!==this.world||r.subjectUuid!==undefined&&r.subjectUuid!==uuid)return;
-      const phase=id(r.phase)??id(r.state);
+      const phase=id(r.phase)??id(r.state)??(page?id(r.journalState):null);
       if(!phase)return;
       const runId=id(r.runId);
       const expiresAt=time(r.expiresAt)??time(r.deadlineAt);
@@ -123,11 +137,24 @@ export class RpgProgress {
       const blockedBy=id(r.blockedBy)??(reason&&!['ok','observed','completed','passed'].includes(reason)?reason:null);
       const fields=counters(r,kind);
       // "submitted", "available", "ready" and a historical result are never acceptance.
-      const verified=!!runId&&(!expiresAt||expiresAt>now)&&!blockedBy&&!fields.issuer&&r.durableConfirmed!==false&&
+      const verified=!!(id(r.phase)??id(r.state))&&!!runId&&(!expiresAt||expiresAt>now)&&!blockedBy&&!fields.issuer&&r.durableConfirmed!==false&&
         (!r.state||r.state===phase)&&!(fields.progress!==undefined&&fields.target!==undefined&&fields.progress<fields.target)&&
         (kind==='exam'? phase==='passed' && r.reason!=='timeout':phase==='completed'&&r.durableConfirmed===true);
-      this.store({kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,
-        blockedBy,next:cmd(r.nextCommand),reward:reward(r),verified});
+      const row={kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,
+        ...(page&&id(r.journalState)?{journalState:String(r.journalState)}:{}),
+        blockedBy,next:cmd(r.nextCommand),reward:reward(r),verified};
+      if(!page){this.store(row);return;}
+      const slot=kind+':'+key;
+      // A summary need not repeat attendance, reward or delivery evidence.
+      // Never let a delayed page downgrade a fresh receipt or extend its TTL.
+      for(const [k,v] of this.records){
+        if((k===slot||kind==='exam'&&v.kind==='exam')&&now-v.observedAt<=120000)return;
+      }
+      const prev=this.journalPage?.rows.get(slot);
+      const sameRun=prev?.runId&&prev.runId===row.runId;
+      const closed=prev&&(prev.verified||inactive.has(prev.phase)||prev.expiresAt!==null&&prev.expiresAt<=now);
+      if(prev&&sameRun&&closed&&!row.verified&&!inactive.has(row.phase))page.set(slot,prev);
+      else page.set(slot,row);
     };
     if(wire[1]==='TASK_STATE'){
       const kind=kindOf(v.sourceSystem),key=id(v.sourceId),session=id(v.sessionId),at=time(v.observedAt);
@@ -144,11 +171,32 @@ export class RpgProgress {
     if(wire[1]==='JOURNAL'){
       const args=v.filter==='all'? [String(v.page)] : [String(v.filter),String(v.page)];
       if(!QIANDENGJI_SERVER_QUERIES.find(q=>q.id==='journal')!.matchReply(text,args,username))return;
-      if(v.page===1 && v.pages===1 && v.filter==='all')for(const [k,r] of this.records)if(r.kind!=='village')this.records.delete(k);
+      const at=v.observedAt===undefined?now:time(v.observedAt);
+      if(!at||at>now+5000||now-at>120000||at<(this.journalPage?.at??0))return;
+      const page=new Map<string,Progress>();
       for(const item of v.items as Row[]){
         const kind=kindOf(item.sourceSystem), key=id(item.sourceId);
-        if(kind&&key&&item.itemId===item.sourceSystem+':'+key)ingest(item,kind,key);
+        if(kind&&key&&item.itemId===item.sourceSystem+':'+key)ingest(item,kind,key,at,page);
       }
+      const counts=journalCounts(v);
+      let validUntil=at+120000;
+      for(const row of page.values()){
+        if(row.expiresAt!==null&&row.expiresAt>at)validUntil=Math.min(validUntil,row.expiresAt);
+      }
+      // Legacy servers could return both an accepted contract and an
+      // instruction to accept it again on the corresponding story row.
+      for(const row of page.values()){
+        const accept=row.kind==='main'&&row.next?.match(/^\/mycli guild accept ([\w.:-]+)$/);
+        if(!accept)continue;
+        const key='contract:'+accept[1];
+        const native=this.records.get(key);
+        const contract=native&&now-native.observedAt<=120000?native:page.get(key);
+        if(contract&&['active','accepted','in_progress','paused','ready_to_claim','ready_to_turn_in','blocked'].includes(contract.journalState??contract.phase)){
+          row.next='/mycli guild status';
+        }
+      }
+      const newer=[...this.records.values()].some(r=>r.observedAt>at&&r.kind!=='village'&&r.kind!=='dungeon');
+      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil};
     }
   }
   /** The published dungeon query identifies a recipient, not a subject UUID.
@@ -160,6 +208,7 @@ export class RpgProgress {
     if(v.active===true&&v.participant===false){
       // Another party's encounter is not our current room, even at the same entrance.
       if(prev&&!prev.verified)this.records.delete('dungeon:'+key);
+      this.journalPage?.rows.delete('dungeon:'+key);
       this.visits.delete(key);
       return;
     }
@@ -197,16 +246,26 @@ export class RpgProgress {
         blockedBy:trial.terminal?.reason??null,next:'trial.status',reward:'unknown',
         verified:trial.terminal?.outcome==='won'&&trial.terminal.reason==='cleared'});
     }
-    for(const row of [...this.records.values()].reverse()){
+    const observed=[...(this.journalPage?.rows.values()??[]),...this.records.values()];
+    for(const row of observed.reverse()){
       if(now-row.observedAt>120000||now<row.observedAt-5000)continue;
       rows.push(row.expiresAt!==null&&now>=row.expiresAt&&!row.verified?
         {...row,phase:'expired',blockedBy:'timeout',verified:false,next:row.kind==='exam'?'guild.exam.status':'journal'}:{...row});
     }
     return rows;
   }
-  brief(rows:Progress[]){
-    if(!rows.length)return '';
-    return '[本服当前实证，未验不算完成] '+rows.slice(0,4).map(r=>r.kind+':'+r.id+'@'+(r.runId??'场次待查')+
+  taskCounts(now=Date.now()){
+    const page=this.journalPage;
+    return page?.counts&&page.at<=now+5000&&now<page.validUntil?{...page.counts}:undefined;
+  }
+  brief(rows:Progress[],now=Date.now()){
+    const c=this.taskCounts(now);
+    const totals=c?'[本人任务] '+(c.sourcesPending?'暂见':'')+'已接 '+c.accepted+'（进行中 '+c.in_progress+
+      '、暂停 '+c.paused+'、待交付 '+c.ready_to_turn_in+'、待领奖 '+c.ready_to_claim+'、受阻 '+c.blocked+
+      '） 可接 '+c.available+'，已结束 '+c.closed+(c.sourcesPending?'。另有 '+c.sourcesPending+' 项来源待同步，数量未齐':''):'';
+    if(!rows.length)return totals;
+    const priority=(r:Progress)=>r.issuer||inactive.has(r.phase)?3:r.canSubmit||r.journalState==='ready_to_claim'||r.journalState==='ready_to_turn_in'?0:r.kind==='main'?1:2;
+    const details=[...rows].sort((a,b)=>priority(a)-priority(b)).slice(0,4).map(r=>r.kind+':'+r.id+'@'+(r.runId??'场次待查')+
       (r.floor?' 第'+r.floor+'层':'')+' '+r.phase+(r.verified?' 已验':'')+
       (r.issuer?' 本人发布，等接单者交付':'')+(r.progress===undefined?'':' 进度'+r.progress+'/'+(r.target??'?'))+
       (r.currentStage?' 当前'+r.currentStage:r.stage===undefined?'':' 第'+r.stage+'/'+(r.stages??'?')+'段')+
@@ -214,6 +273,7 @@ export class RpgProgress {
       (r.blockedBy?' 阻碍 '+r.blockedBy:'')+
       (r.kind==='exam'&&inactive.has(r.phase)?' 原考试已失效，撤下旧场次续建计划；先查 guild.exam.status，蓝图名不能当考题 ID。':'')+
       (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+' 下一步 '+(r.next??'journal')).join('\n');
+    return (totals?totals+'\n':'')+'[本服当前实证，未验不算完成] '+details;
   }
   coBuild(building:boolean,now=Date.now()){
     if(!building)return;

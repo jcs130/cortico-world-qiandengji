@@ -707,7 +707,7 @@ const definition = {
           serverGuide: active?.serverPack === 'qiandengji'
             ? [
                 '千灯纪 RPG 专属玩法与工具入口（以服务端实际回执为准）：',
-                '- 主线与任务中心：mc_query {"query":"journal"}（或 tasks.overview）查当前五幕主线/支线双轴任务；/mycli world story status|start <章节> 推进五幕主线；mc_task_action 专用于 journal_submit / learn / migrate。',
+                '- 本人任务 mc_query {"query":"journal","arguments":["mine"]}，ready 待交/领、story 主线树、available 可接、history 已结束。只看 counts.accepted 计在办，total 含非任务。主线引用已接单不重接，验收用 mc_task_action journal_submit。',
                 '- 职业与法术：mc_query {"query":"status"} / "skills.status" / "skills.tree" 查职业、等级、魔力、闲置学习点与天赋树；mc_skills 查技能详情；mc_cast 施放法术；mc_combat_tactic 配置战斗自动施法规则。',
                 '- 公会与委托：用 mc_command "/mycli guild status" / "/mycli guild board" 查委托，"/mycli guild accept <id>" / "/mycli guild claim" 接交委托，"/mycli guild shared" 用公共箱，mc_query {"query":"guild.exam.promotion"} 查晋升进度。近战击杀类委托须本人补刀（女仆击杀不计入）。',
                 '- 共建用 mc_co_build plan 绑定锚点。分工要本人应邀，供料按工地箱实测，整图与同伴验收后经同意署名。',

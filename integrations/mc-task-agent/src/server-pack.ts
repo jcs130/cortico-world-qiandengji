@@ -174,6 +174,18 @@ export function presentPackOutcome(outcome: ToolOutcome, name: string, serverPac
     const line = outcome.text.indexOf('\n');
     if (line === -1) return mapped;
     const header = publicGuideText(outcome.text.slice(0, line));
+    // A journal arrives both as escaped chat text and as parsed data.
+    // Prefer a single complete server page, including counters and tree,
+    // when it fits. Explicit receipt reads retain their own offset contract.
+    const result = mapped.data;
+    if (name === 'mc_query' && result?.phase === 'replied' && result.outcomeUnknown === false
+      && (result.query === 'journal' || result.query === 'tasks.overview')) {
+      const reply = result.reply as {ok?:boolean;dataTruncated?:boolean;data?:{type?:string;scope?:string}}|undefined;
+      if (reply?.ok && !reply.dataTruncated && reply.data?.type === 'journal' && reply.data.scope === 'self') {
+        const text = header + '\n' + JSON.stringify({...result,reply:{ok:true,data:reply.data}});
+        if (text.length <= 7000) return {...mapped,text};
+      }
+    }
     try {
       const data: unknown = JSON.parse(outcome.text.slice(line + 1));
       if (data && typeof data === 'object' && !Array.isArray(data) && 'requestId' in data
