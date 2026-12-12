@@ -16,7 +16,7 @@ test('non-Qiandengji worldTools include generic mc_messages/mc_window and exclud
   const genericNames = new Set(worldTools.map(t => t.name));
   assert.ok(genericNames.has('mc_messages'));
   assert.ok(genericNames.has('mc_window'));
-  for (const rpgOnly of ['mc_cast', 'mc_combat_tactic', 'mc_guide', 'mc_maids', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_task_action']) {
+  for (const rpgOnly of ['mc_cast', 'mc_co_build', 'mc_combat_tactic', 'mc_guide', 'mc_maids', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_task_action']) {
     assert.ok(!genericNames.has(rpgOnly), `${rpgOnly} must NOT leak into generic non-Qiandengji worldTools`);
     assert.ok(qiandengjiTools.some(t => t.name === rpgOnly), `${rpgOnly} must remain in qiandengjiTools`);
   }
@@ -26,7 +26,7 @@ test('the World declares the union of direct gameplay and explicit Qiandengji pa
   const exposed = definition.describe?.tools ?? [];
   const names = exposed.map(tool => tool.name);
   for (const name of baseRequired) assert.ok(names.includes(name), name);
-  for (const name of ['mc_cast', 'mc_combat_tactic', 'mc_guide', 'mc_maids', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_window']) {
+  for (const name of ['mc_cast', 'mc_co_build', 'mc_combat_tactic', 'mc_guide', 'mc_maids', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_window']) {
     assert.ok(names.includes(name), name);
   }
   assert.ok(names.every(name => name.startsWith('mc_')));

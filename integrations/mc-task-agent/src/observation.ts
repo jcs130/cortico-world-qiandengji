@@ -17,6 +17,7 @@ const OBSERVATIONS = new Set([
 // Server-pack RPG parts (nativeRpg, guildState, companions, etc.) are only emitted by packs that support them (0 overhead on vanilla/TIG).
 const SCENE_PARTS = new Set([
   'place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'socialRoster', 'goals', 'explorationPulse', 'travelOptions',
+  'construction', 'commitments', 'lastObstacle', 'rpgProgress', 'coBuild',
   'nativeRpg', 'guildState', 'currentTrial', 'trialHistory', 'companions', 'occupiedSites', 'adventureGatherings', 'communication', 'messages',
 ]);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
@@ -288,7 +289,7 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   const parts = facts?.parts?.filter(part => SCENE_PARTS.has(part.key) && part.text.trim()) ?? [];
   const map: Record<string, string> = {};
   const partLimit = (key: string) =>
-    key === 'nativeRpg' ? 650
+    key === 'rpgProgress' ? 500 : key === 'coBuild' ? 360 : key === 'construction' ? 380 : key === 'nativeRpg' ? 650
       : key === 'goals' ? 520
         : key === 'guildState' || key === 'companions' ? 450
           : key === 'travelOptions' ? 420
@@ -318,6 +319,28 @@ export function currentScene(facts: WorldRequestFacts | null, after: number): st
   return parts && Object.keys(parts).length ? Object.values(parts).join('\n') : null;
 }
 
+/** Preserve the original measurement. Suppress timestamps and bounded jitter, never a phase,
+ * identity, coordinate, proximity threshold, quantity or threat change. */
+function sameSceneReading(key: string, a: string | undefined, b: string): boolean {
+  if (!a || !['nativeRpg','guildState','companions','place','worker','queue','rpgProgress','coBuild'].includes(key)) return false;
+  function stable(text: string): string {
+    if (key === 'nativeRpg' || key === 'guildState' || key === 'companions') {
+      text = text.replace(/(观测时间|采样|[a-z_.]+ )\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/giu, '$1[采样]');
+    }
+    if (key === 'queue') text = text.replace(/(已跑|耗时)\s*\d+(?:\.\d+)?s/gu,'$1…');
+    // Worker counters already exclude reads. Never suppress a real action increment.
+    if ((key === 'companions' || key === 'place') && !/危险|受伤|敌对|濒死|爆炸|苦力怕|岩浆|攻击/u.test(text)) {
+      text = text.replace(/(?<![-\d.])(\d+(?:\.\d+)?) 格(?=有|[，。；）])/gu, (_, n) => {
+        const value = Number(n);
+        const band = [2,4,6,8,12,16,24,32,48,64].find(x => value <= x) ?? Math.ceil(value/16)*16;
+        return '≤' + band + '格';
+      });
+    }
+    return text;
+  }
+  return stable(a) === stable(b);
+}
+
 export function formatSceneUpdate(
   key: string,
   parts: Record<string, string>,
@@ -339,7 +362,7 @@ export function formatSceneUpdate(
   }
   const changed: string[] = [...expired];
   for (const [k, text] of Object.entries(parts)) {
-    if (previous.parts[k] !== text) changed.push(text);
+    if (previous.parts[k] !== text && !sameSceneReading(k, previous.parts[k], text)) changed.push(text);
   }
   if (!changed.length) return null;
   return {

@@ -42,3 +42,26 @@ export function withScopePrefix(scope: MinecraftScope, text: string): string {
 export function sameGeneration(before: Pick<Execution, 'run' | 'generation'>, after: Pick<Execution, 'run' | 'generation'>): boolean {
   return before.run === after.run && before.generation === after.generation;
 }
+
+/** Opaque token from server, account and the actual level. Never infer a level from its dimension type. */
+export function contextScopeKey(scope: MinecraftScope): string | null {
+  return scope.world ? createHash('sha256').update(JSON.stringify([scope.scope, scope.world])).digest('hex') : null;
+}
+export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<string,string> | null, work?: string) {
+  const key = scope && parts && contextScopeKey(scope);
+  if (!key || !scope || !parts) return { scope: null, receipts: [], blockers: ['尚无当前世界的有效读数'], pending: [] };
+  const select = (...values:(string | undefined)[]) => values.filter((v): v is string => !!v).map(v => v.slice(0,280));
+  return {
+    scope: key, goal: scopePrefix(scope) + ' ' + (parts.goals || '当前无已核实的登记目标'),
+    receipts: select(parts.construction, parts.rpgProgress, parts.coBuild, parts.queue),
+    blockers: select(parts.lastObstacle),
+    pending: select(parts.commitments, work ? '执行中，尚未验收：' + work.slice(0,110) : undefined),
+  };
+}
+
+export function terminalChatNoop(tool: string, data: unknown): boolean {
+  if (!/^(?:my)?mc_(?:chat|do)$/.test(tool) || !data || typeof data !== 'object') return false;
+  const d = data as Record<string,unknown>;
+  return d.sent === false && d.terminal === true && d.retryable === false && d.status === 'noop'
+    && ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE','CHAT_RATE_LIMITED'].includes(String(d.code));
+}

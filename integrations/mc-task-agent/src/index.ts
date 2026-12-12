@@ -9,7 +9,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, createMinecraftTaskVerifier, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
-import { minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
+import { contextScopeKey, currentHandoff, terminalChatNoop, minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createMinecraftWorkerDecider, createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
@@ -189,7 +189,7 @@ const definition = {
       { type: EVIDENCE, description: { zh: '带服务器范围和动作编号的原生终态。', en: 'Scoped native action terminal with the original execution ID.' } },
     ],
   },
-  create(context): World & { disclosureSceneHint(): SceneHint; envPromptRevision(): string } {
+  create(context): World & { disclosureSceneHint(): SceneHint; envPromptRevision(): string; handoffState(): ReturnType<typeof currentHandoff> } {
     const { cfg } = context;
     interface ActiveBody {
       reanchorScene(): void;
@@ -205,6 +205,7 @@ const definition = {
       system1: boolean;
       combatDriver?: HostCombatDriver | null;
       worker?: MinecraftTaskWorker;
+      workerOrigin?: { id: string; scope: MinecraftScope };
       workerHost?: Parameters<World['start']>[0];
       desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
@@ -214,6 +215,7 @@ const definition = {
       closingTurn?: Promise<void>;
     }
     let active: ActiveBody | undefined;
+    let lastAckRead = -Infinity;
     let helpWindow = new ToolHelpWindow();
     function presentHelp(run: string, args: Record<string, unknown>, text: string) {
       const shown = helpWindow.present(run, args, {text});
@@ -267,7 +269,7 @@ const definition = {
         if (!travelChanged && lastScene?.key === key && now - lastScene.at < 10_000) return;
         const ticket = { key, at: now, after, transition };
         pendingScene = ticket;
-        const meta: Record<string, unknown> = { ...instanceScope, world: key };
+        const meta: Record<string, unknown> = { ...instanceScope, world: key, contextScope: contextScopeKey({ ...instanceScope, world: key }) };
         worldHost.pushDeferred({
           type: SNAPSHOT, tags: ['snapshot'], senderKey: context.id, origin: 'external', meta,
           render: () => {
@@ -288,7 +290,7 @@ const definition = {
             if (workerSummary) {
               const goalPreview = workerSummary.goal.length > 90
                 ? workerSummary.goal.slice(0, 89) + '…' : workerSummary.goal;
-              parts.worker = `[后台任务执行中] 正在推进「${goalPreview}」（已完成 ${workerSummary.stepCount} 步${workerSummary.lastStep ? `，最近：${workerSummary.lastStep}` : ''}）`;
+              parts.worker = `[后台任务执行中] 正在推进「${goalPreview}」（已执行 ${workerSummary.stepCount} 个动作，目标待验收${workerSummary.lastStep ? `，最近：${workerSummary.lastStep}` : ''}）`;
               if (parts.place && parts.place.includes('我站着没动')) {
                 parts.place = parts.place.replace('我站着没动', '我正后台作业');
               }
@@ -296,7 +298,7 @@ const definition = {
             const update = formatSceneUpdate(key, parts, lastScene, renderNow, { forceFull: ticket.transition });
             if (!update) return null;
             lastScene = update.next;
-            Object.assign(meta, scope);
+            Object.assign(meta, scope, { contextScope: contextScopeKey(scope) });
             return `${scopePrefix(scope)} ${update.header}\n${update.text}`;
           },
         }, { trigger: 'piggyback' });
@@ -395,7 +397,7 @@ const definition = {
               type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
               senderKey: presence?.account ?? observation.senderKey ?? context.id,
               text: withScopePrefix(scope, `${observation.text}${greeting ? '这是可见的近场相遇，安全时可以主动简短打招呼。' : ''}`),
-              meta: { ...scope, ...observation.meta, ...(transition ? { worldTransition: transition } : {}),
+              meta: { ...scope, ...observation.meta, contextScope: contextScopeKey(scope), ...(transition ? { worldTransition: transition } : {}),
                 ...(presence ? { playerPresence: { ...presence, ...(greeting ? { greetingOpportunity: true } : {}) } } : {}),
                 ...(workerOwned ? { workerOwnedExecution: true } : {}),
                 nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
@@ -408,7 +410,7 @@ const definition = {
           void worldHost.pushEvent({
             type: incoming ? GAME_CHAT : GAME_COMMUNICATION, ts: message.ts, source: context.id, origin: message.origin,
             senderKey: message.senderKey, text: withScopePrefix(scope, message.text),
-            meta: { ...message.meta, ...scope, nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor,
+            meta: { ...message.meta, ...scope, contextScope: contextScopeKey(scope), nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor,
               communicationKind: message.kind },
           }, incoming ? { trigger: message.trigger } : { deliver: false })
             .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
@@ -438,6 +440,7 @@ const definition = {
             const meta = event.meta as { goal?: string; resumed?: boolean };
             const goalText = typeof meta.goal === 'string' && meta.goal.trim() ? meta.goal.trim().slice(0, 120) : event.taskId;
             const scope = observedScope(instanceScope, body.status().facts);
+            instance.workerOrigin = { id: event.taskId, scope };
             armScene(scope.world, event.ts, false, true);
             void worldHost.pushEvent({
               type: OBSERVATION,
@@ -446,7 +449,7 @@ const definition = {
               origin: 'external',
               senderKey: context.id,
               text: withScopePrefix(scope, `[MC 执行 Worker 启动] 已在后台${meta.resumed ? '从断点续推' : '接手推进'}：${goalText}`),
-              meta: { ...scope, workerTaskId: event.taskId, workerPhase: meta.resumed ? 'resumed' : 'accepted' },
+              meta: { ...scope, contextScope: contextScopeKey(scope), workerTaskId: event.taskId, workerPhase: meta.resumed ? 'resumed' : 'accepted' },
             }, { trigger: 'piggyback' }).catch(() => {});
             return;
           }
@@ -456,10 +459,11 @@ const definition = {
             && typeof meta.stepCount === 'number' && meta.stepCount > 0 && meta.stepCount % 4 === 0;
           if (!isMilestone && !meta.steered) return;
           const scope = observedScope(instanceScope, body.status().facts);
+          if (instance.workerOrigin?.id !== event.taskId || !scope.world || scope.world !== instance.workerOrigin.scope.world) return;
           armScene(scope.world, event.ts, false, false);
           const msg = meta.steered
             ? `[MC 执行 Worker 改单] 工单 ${event.taskId} 已接收中途纠偏：${meta.steered.slice(0, 140)}`
-            : `[MC 执行 Worker 进度] 工单 ${event.taskId} 已完成第 ${meta.stepCount} 步（最近:${meta.step?.tool ?? 'action'}，${meta.step?.failed ? '失败' : (meta.step?.execution?.phase ?? 'ok')}），后台继续推进中。`;
+            : `[MC 执行 Worker 进度] 工单 ${event.taskId} 已执行 ${meta.stepCount} 个动作（最近:${meta.step?.tool ?? 'action'}，${meta.step?.failed ? '失败' : (meta.step?.execution?.phase ?? 'ok')}），后台继续推进中。`;
           void worldHost.pushEvent({
             type: OBSERVATION,
             ts: event.ts,
@@ -467,7 +471,7 @@ const definition = {
             origin: 'external',
             senderKey: context.id,
             text: withScopePrefix(scope, msg),
-            meta: { ...scope, workerTaskId: event.taskId, workerProgressStep: meta.stepCount },
+            meta: { ...scope, contextScope: contextScopeKey(scope), workerTaskId: event.taskId, workerProgressStep: meta.stepCount },
           }, meta.steered ? { trigger: 'piggyback' } : { trigger: 'piggyback', deliver: false }).catch(() => {});
         },
       }) : undefined;
@@ -524,7 +528,7 @@ const definition = {
           const scopeId = createHash('sha256').update(JSON.stringify([body.journal.run, instanceScope.scope, native.scopeId])).digest('hex');
           const effectiveMode = workerActive && native.mode === 'idle' ? 'busy' : native.mode;
           void worldHost.pushEvent({ type: GAME_ACTIVITY, ts, source: context.id, origin: 'internal',
-            text: '', meta: { ...scope, ...(dimension ? { dimension } : {}),
+            text: '', meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}),
               performanceActivity: { ...native, mode: effectiveMode, scopeId, source: context.id } },
           }, { deliver: false }).catch(error => log.warn('Minecraft performance sample delivery failed', { error: String(error) }));
         }
@@ -576,7 +580,7 @@ const definition = {
             senderKey: context.id,
             text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
               ...contextLines].join('\n'),
-            meta: { ...scope, ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
+            meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
           }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
         }
       };
@@ -634,7 +638,7 @@ const definition = {
               senderKey: context.id,
               text: withScopePrefix(connectedScope, arrivalText),
               meta: {
-                ...connectedScope,
+                ...connectedScope, contextScope: contextScopeKey(connectedScope),
                 serverSwitch: {
                   from: prevServer?.scopeLabel ?? null,
                   fromServerId: prevServer?.serverId ?? null,
@@ -661,6 +665,13 @@ const definition = {
     }
     return {
       id: context.id,
+      handoffState() {
+        const status = active?.body.status();
+        if (!active || !status?.connection?.ready) return currentHandoff(undefined,null);
+        const scope = observedScope(active.scope,status.facts);
+        return currentHandoff(scope, currentSceneParts(status.facts,Date.now() - 10_000),
+          active.worker?.activeSummary()?.goal);
+      },
       disclosureSceneHint: () => {
         const body: (MinecraftAgentClient & SceneHintSource) | undefined = active?.body;
         return body?.disclosureSceneHint?.() ?? null;
@@ -683,6 +694,7 @@ const definition = {
                 '- 主线与任务中心：mc_query {"query":"journal"}（或 tasks.overview）查当前五幕主线/支线双轴任务；/mycli world story status|start <章节> 推进五幕主线；mc_task_action 专用于 journal_submit / learn / migrate。',
                 '- 职业与法术：mc_query {"query":"status"} / "skills.status" / "skills.tree" 查职业、等级、魔力、闲置学习点与天赋树；mc_skills 查技能详情；mc_cast 施放法术；mc_combat_tactic 配置战斗自动施法规则。',
                 '- 公会与委托：用 mc_command "/mycli guild status" / "/mycli guild board" 查委托，"/mycli guild accept <id>" / "/mycli guild claim" 接交委托，"/mycli guild shared" 用公共箱，mc_query {"query":"guild.exam.promotion"} 查晋升进度。近战击杀类委托须本人补刀（女仆击杀不计入）。',
+                '- 共建用 mc_co_build plan 绑定锚点。分工要本人应邀，供料按工地箱实测，整图与同伴验收后经同意署名。',
                 '- 试炼与副本：mc_query {"query":"trial.status"} / "dungeon.list" 查试炼塔与野外遗迹；mc_command "/mycli goto arena" 或 "/mycli goto village" 快捷传送。开试炼须站在集合平台围墙内，若提示练习无收益用 "/mycli arena difficulty apocalypse" 切高收益难度；背包满时用 "/mycli inventory store" 远程入个人箱。',
                 '- 女仆与智能 NPC 互动（支持文字与游戏内语音）：对东方女仆（如肥鱼）用 mc_maids {"action":"chat","maidId":"<uuid>","text":"...","requestId":"<唯一ID>"} 发工作/对话指令，或用 mc_chat / mc_voice 附近喊名字聊日常；对村内智能 NPC（祁岳、老陈、阿莉娅、阿石等）和在线玩家可直接靠近用 mc_chat 或 mc_voice 主动搭话求助。提问后留 8–12 秒等回复，别刚说完就传送离开。',
                 '- 生活与出行：mc_maids 管理东方女仆装备/任务/遗物；/mycli life status 查六大生活技艺；mc_query 查随身大背包与个人仓库（storage.*）或金币交易（trade.*）；mc_flight_plan 规划飞行术；mc_railway 规划铁路；mc_window 读原生菜单。',
@@ -714,6 +726,27 @@ const definition = {
             if (panel === 'activity' && method === 'list' && args.length === 0 && desktopEnabled()) {
               const instance = active;
               return { receipts: instance?.desktopStore ? listReceipts(instance.desktopStore, instance.scope.scope) : [] };
+            }
+            // Operator read-back only. No raw commands, writes, replay, private text or second connection.
+            if (panel === 'account' && method === 'maidAckReceipt' && active?.serverPack === 'qiandengji') {
+              const instance = active;
+              const [maidId,operationId] = args;
+              if (args.length!==2 || typeof maidId!=='string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(maidId)
+                || typeof operationId!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(operationId)) throw Error('Invalid original receipt identifiers');
+              if (instance.body.status().connection?.ready!==true || Date.now()-lastAckRead<10_000) throw Error('Receipt query unavailable');
+              lastAckRead=Date.now();
+              const generation=instance.body.executionState();
+              const call=packCall('mc_maids',{action:'receipt',maidId,operationId,operationAction:'ack'},instance.serverPack);
+              const reply=await instance.body.call(call.name,call.args,{requestId:'ack-read-'+crypto.randomUUID()});
+              if (instance!==active || !sameGeneration(generation,instance.body.executionState())) throw Error('Connection changed');
+              const envelope=reply.data as {ok?:boolean;error?:string;data?:{action?:string;maidId?:string;
+                operationId?:string;status?:string;observation?:{effectsApplied?:boolean};effectsApplied?:boolean}} | undefined;
+              const d=envelope?.data;
+              if (reply.failed||!envelope?.ok||d?.action!=='ack'||d.operationId!==operationId||
+                d.maidId?.toLowerCase()!==maidId.toLowerCase()) return {verified:false,status:'unavailable',retryAllowed:false};
+              const applied=d.observation?.effectsApplied??d.effectsApplied;
+              return {verified:true,operationId,status:typeof d.status==='string'&&/^[a-z_]{1,32}$/i.test(d.status)?d.status:'unknown',
+                effectsApplied:typeof applied==='boolean'?applied:null,retryAllowed:false};
             }
             if (panel !== 'account' || method !== 'status' || args.length !== 0) {
               throw new Error('Unknown Minecraft account panel method.');
@@ -751,6 +784,7 @@ const definition = {
                 || (['mc_map','mc_goal'].includes(tool.name) && !Object.keys(args).length));
               return {
                 text: '游戏连接尚未就绪，本次未执行，无新现场数据。连接层会自动处理，等待上线事件；有其他消息可先回应，否则用 end_turn，不要轮询。',
+                terminalNoRetry: true as const,
                 ...(waiting ? { pendingEventKey: 'mc-connection:' + instance.body.journal.run } : { failed: true }),
               };
             }
@@ -818,6 +852,7 @@ const definition = {
             // Older hosts ignore this optional receipt field. Never start another
             // RPC or hold the body to determine whether polling can yield.
             if (ctx.role !== 'main') return outcome;
+            if (terminalChatNoop(tool.name, reply.data)) return { ...outcome, terminalNoRetry: true as const };
             if (tool.name === 'mc_tool_help' && !outcome.failed && !args.full && args.name && outcome.text)
               return { ...outcome, ...presentHelp(body.journal.run, args, outcome.text) };
             const backgroundPoll = (tool.name === 'mc_observe' ? movingSummaryPoll(body.journal.run,args,reply,facts) : undefined)
@@ -840,7 +875,10 @@ const definition = {
             onSettled: (id, result) => {
               if (active !== instance || !instance.workerHost) return;
               const facts = instance.body.status().facts;
-              const scope = observedScope(instance.scope, facts);
+              const currentScope = observedScope(instance.scope, facts);
+              const origin = instance.workerOrigin?.id === id ? instance.workerOrigin.scope : undefined;
+              const scope = origin ?? instance.scope;
+              const sameWorld = !!origin?.world && origin.world === currentScope.world;
               const summary = result.summary.replace(/\s+/gu, ' ').slice(0, 420);
               const rep = result.report;
               const lines: string[] = [];
@@ -877,12 +915,12 @@ const definition = {
                 text: withScopePrefix(scope, lines.join('\n')),
                 meta: {
                   ...scope,
-                  workerTaskId: id,
+                  contextScope: contextScopeKey(scope), workerTaskId: id,
                   workerStatus: result.status,
                   workerSteps: result.steps.length,
                   ...(rep ? { workerReport: rep } : {}),
                 },
-              }, { trigger: result.status === 'paused' ? 'piggyback' : 'flush' }).catch(error => instance.log.warn('Minecraft worker terminal delivery failed', { id, error: String(error) }));
+              }, { trigger: result.status === 'paused' ? 'piggyback' : 'flush', ...(!sameWorld ? {deliver:false} : {}) }).catch(error => instance.log.warn('Minecraft worker terminal delivery failed', { id, error: String(error) }));
             },
           });
           tools.push({
@@ -892,8 +930,14 @@ const definition = {
             tags: ['act'],
             handler: async (args, ctx) => {
               if (!instance || active !== instance) return { text: 'Minecraft World is not connected.', failed: true };
+              if (['start', 'steer', 'resume'].includes(String(args.action)) && !instance.body.status().connection?.ready) {
+                return { text: '连接未就绪，未派工。等待上线事件，不要重复派单。', failed: true, terminalNoRetry: true as const };
+              }
               const res = await workerTool.handler(args, { role: ctx.role, callId: ctx.callId, signal: ctx.signal, log: ctx.log });
               const base = typeof res === 'string' ? { text: res } : { text: res.text, ...(res.failed ? { failed: true as const } : {}) };
+              if (base.failed && base.text.startsWith('Another goal is running:')) {
+                return { text: '已有工单在执行，未重复派单。等待该工单的回执。', failed: true, terminalNoRetry: true as const };
+              }
               if (ctx.role !== 'main' || base.failed || typeof res === 'string') return base;
               const snap = res.data as { id?: string; status?: string } | undefined;
               if (snap?.status === 'running' && typeof snap.id === 'string') {

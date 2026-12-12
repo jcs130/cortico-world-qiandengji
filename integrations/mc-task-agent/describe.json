@@ -6543,6 +6543,71 @@
       ]
     },
     {
+      "name": "mc_co_build",
+      "description": "千灯纪本地共建账本。plan 绑定 blueprint、at、可选 chest。invite 用 player、role 生成邀约，另发聊天。按项目 project 核对 supply 工地箱、inspect 实测整图、credit 同意署名、close 归档。status 看进度。不会代答、聊天或施工。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "status",
+              "plan",
+              "invite",
+              "supply",
+              "inspect",
+              "credit",
+              "close",
+              "cancel"
+            ]
+          },
+          "project": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{12}$"
+          },
+          "blueprint": {
+            "type": "string",
+            "maxLength": 96
+          },
+          "at": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "integer"
+            }
+          },
+          "chest": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "integer"
+            }
+          },
+          "player": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_]{1,16}$"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "builder",
+              "supplier",
+              "reviewer"
+            ]
+          }
+        }
+      },
+      "tags": [
+        "write"
+      ]
+    },
+    {
       "name": "mc_desktop_result",
       "description": "Read a native Minecraft terminal receipt by the exact execution ID returned by a game tool. An optional event cursor selects one exact receipt. Unknown means no matching terminal has been verified. This does not poll, move, or verify the whole goal.",
       "parameters": {

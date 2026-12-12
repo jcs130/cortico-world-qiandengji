@@ -935,9 +935,10 @@ test('retrying uses one pending read key without claiming writes, then clears on
   const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'called'}));
   await world.start(host);
   try {
-    const invoke=async (name:string,args:Record<string,unknown>={})=>await world.tools().find(x=>x.name===name)!.handler(args,{role:'main',log:host.log}) as {pendingEventKey?:string;failed?:boolean};
+    const invoke=async (name:string,args:Record<string,unknown>={})=>await world.tools().find(x=>x.name===name)!.handler(args,{role:'main',log:host.log}) as {pendingEventKey?:string;failed?:boolean;terminalNoRetry?:boolean};
     for(const name of ['mc_observe','mc_goal','mc_queue','mc_query','mc_map']) {
       const a=await invoke(name);
+      assert.equal(a.terminalNoRetry, true);
       assert.ok(a.pendingEventKey);
       assert.equal((await invoke(name)).pendingEventKey,a.pendingEventKey);
     }
@@ -945,10 +946,32 @@ test('retrying uses one pending read key without claiming writes, then clears on
       const a=await invoke(name,{add:{}});
       assert.ok(a.failed);
       assert.equal(a.pendingEventKey,undefined);
+      assert.equal(a.terminalNoRetry,true);
     }
     assert.equal(call.mock.callCount(),0);
     ready=true;
     assert.equal((await invoke('mc_observe')).pendingEventKey,undefined);
     assert.equal(call.mock.callCount(),1);
   } finally { await world.stop(); }
+});
+
+test('operator reads only a bound companion ACK, once, without access to writes or message contents',async t=>{
+  const {world,host}=fixture(t,false,{},'qiandengji');
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready:true,phase:'online'}}));
+  const maidId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',operationId='test_123';
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async(name:string,args:unknown)=>{
+    assert.equal(name,'mymc_maids');assert.deepEqual(args,{action:'receipt',operationAction:'ack',maidId,operationId});
+    return {text:'untouched',data:{ok:true,data:{action:'ack',maidId,operationId,status:'unknown',
+      observation:{effectsApplied:false},text:'private'}}};
+  });
+  await world.start(host);
+  try{
+    const read=(args:unknown[])=>world.webUi!()!.invoke!('account','maidAckReceipt',args);
+    await assert.rejects(async()=>read([maidId,operationId,'ack']));
+    assert.deepEqual(await read([maidId,operationId]),{verified:true,operationId,status:'unknown',effectsApplied:false,retryAllowed:false});
+    await assert.rejects(async()=>read([maidId,operationId]));
+    assert.equal(call.mock.callCount(),1);
+  }finally{await world.stop();}
 });

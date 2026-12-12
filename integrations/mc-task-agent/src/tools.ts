@@ -7,6 +7,7 @@ import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
 export const independentNames = new Set([
+  'mc_co_build',
   ...communicationNames, 'mc_worker', 'mc_server', 'mc_goal', 'mc_map', 'mc_memory', 'mc_options', 'mc_policy',
   'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt',
   'mc_skills', 'mc_messages', 'mc_cast', 'mc_combat_tactic', 'mc_flight_plan', 'mc_railway', 'mc_photo', 'mc_visual',
@@ -127,7 +128,7 @@ export const outlines = new Map(worldTools.flatMap(tool => {
 // Extra tools come from the mounted server pack's declarations. They are
 // advertised by the extension, and selected at runtime only for this body.
 const qiandengjiNames = new Set([
-  'mymc_cast', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_maids',
+  'mymc_cast', 'mymc_co_build', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_maids',
   'mymc_photo', 'mymc_query', 'mymc_query_receipt', 'mymc_railway', 'mymc_skills', 'mymc_task_action',
   'mymc_visual',
 ]);
