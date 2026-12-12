@@ -4,6 +4,7 @@ import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
 import { OccupiedSiteTracker } from './occupied-sites.ts';
+import { PositionVoiceBindings } from './voice-speaker-binding.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
 import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
@@ -59,6 +60,10 @@ protected maidPort: MaidPort | null = null;
 /** Submission records for this connection; read the server for the actual effect. */
 protected readonly maidWrites = new Map<string, MaidWrite>();
 protected releaseMaidIdentity: (()=>void) | null = null;
+  private voiceBindings?: PositionVoiceBindings;
+  protected extensionPositionVoiceSpeaker(bot: Bot, channelUuid: string): string | undefined {
+    return this.voiceBindings?.resolve(bot,channelUuid);
+  }
   private lastSelfOnlyHint?: { generation: number; revision: number; at: number };
   private lastNearbyRelay?: { text: string; worldRevision: number; connectionGeneration: number; at: number };
   constructor(options: MinecraftWorldOptions) { const tactics = new CombatSpells(new CombatTacticBook(options.dataDir ? join(options.dataDir,'minecraft-combat-tactics.json') : null)); super(options, tactics); this.combatSpells = tactics; }
@@ -93,6 +98,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         const current = new Set(Object.values(bot.entities).flatMap(entity =>
           entity.isValid !== false && typeof entity.uuid === 'string' ? [entity.uuid.toLowerCase()] : []));
         const dialogue = this.maids.nearbySceneSpeech(text, current);
+        if (dialogue) this.voiceBindings?.noteCaption(dialogue.meta.senderUuid);
         if (dialogue && this.maids.queueSceneSpeech(JSON.stringify([world.key,world.revision]),dialogue,()=>{
           const live = readWorldIdentity(bot);
           if(!this.bridge?.connected || this.bridge.bot!==bot || bot._client?.state!=='play' || live.revision!==world.revision)return;
@@ -283,6 +289,7 @@ protected observeMaidReply(reply:MaidReply):void {
     const notice=this.maids.observe(reply);
     if(notice?.publicDialogue){
       const dialogue=notice.publicDialogue;
+      this.voiceBindings?.noteCaption(dialogue.meta.senderUuid);
       const world=readWorldIdentity(this.bridge?.bot),scope=JSON.stringify([world.key,world.revision]);
       if(this.maids.acceptTypedSpeech(scope,dialogue)) {
         const maidName = typeof dialogue.meta.from === 'string' ? dialogue.meta.from : undefined;
@@ -563,6 +570,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionRespawn() { this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
   protected override attachExtension(bot: Bot) {
+    this.voiceBindings?.close();
+    const generation = this.connectionGeneration;
+    this.voiceBindings = new PositionVoiceBindings(bot, () =>
+      !this.shuttingDown && this.bridge?.bot === bot && this.bridge.connected && this.bridge.connectionState?.ready === true &&
+      generation === this.connectionGeneration ? readWorldIdentity(bot) : undefined);
     this.adventureGatherings = undefined;
     this.occupiedSites.reset();
     this.maidPort?.close();this.maidPort=null;this.maids.reset();
