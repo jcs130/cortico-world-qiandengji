@@ -1,6 +1,7 @@
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
+import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { RpgProgress } from './rpg-progress.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
@@ -43,12 +44,45 @@ export const SERVER_TOOLS: ReadonlyArray<Omit<ToolDef,'handler'>> = [QIANDENGJI_
     name: 'mc_skills', tags: ['read'],
     description: 'Read this connection and class\'s native available profession spells, common spells and learnable nodes. Optional id selects its membership; a learnable/passive node is not a castable spell. No queries, point spending, preparation or casting are performed. Unknown cost/cooldown/effect remain null. Read mc_query skills.info for the current full definition, mc_combat_tactic for observed combat constraints and Agent-authored combinations, and actual server receipts for effects.',
     parameters: { type: 'object', properties: { id: { type: 'string', pattern: '^[a-z][a-z0-9_:-]{0,63}$' } } },
-  }, SERVER_QUERY_DECLARATION, QIANDENGJI_MAIDS_TOOL];
+  }, SERVER_QUERY_DECLARATION, QIANDENGJI_MAIDS_TOOL, CO_BUILD_TOOL];
 export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
 protected arenaFloor: { floor: number; total: number } | null = null;
 protected readonly trialSearch = new TrialSearchState();
+  private coBuild?:CoBuild;
+  private coBuildHere(){
+    const bot=this.bridge?.bot;
+    if(!bot||!this.bridge?.connected||this.bridge.connectionState?.ready!==true)return;
+    const world=readWorldIdentity(bot).key;
+    const uuid=bot.player?.uuid??bot._client?.uuid;
+    if(!world||!uuid)return;
+    const scope=this.realmKey();
+    if(!this.coBuild||this.coBuild.scope!==scope||this.coBuild.owner!==uuid||this.coBuild.world!==world){
+      this.coBuild=new CoBuild(this.dataDir,scope,world,uuid);
+    }
+    return this.coBuild;
+  }
+  private handleCoBuild(args:Record<string,unknown>):ToolOutcome {
+    const bot=this.bridge?.bot;
+    if(!bot?.entity||!this.coBuildHere())return {failed:true,text:'请在登录完成后核实工地。'};
+    this.syncRealm();
+    return this.coBuild!.run(args,{
+      player:name=>bot.players?.[name]?.uuid,
+      design:key=>{
+        const design=this.blueprints.get(key);
+        return design?{version:design.versionId,anchor:this.blueprints.binding(key)?.anchor??null}:undefined;
+      },
+      inventory:([x,y,z])=>{
+        const rec=this.chestBook().get(String(bot.game?.dimension??'overworld'),{x,y,z});
+        if(!rec?.observedAt||rec.partner||rec.slots!==27||!['chest','barrel','trapped_chest'].includes(rec.name??''))return;
+        const items:Record<string,number>=Object.create(null);
+        for(const stack of rec.items)items[stack.name]=(items[stack.name]??0)+stack.count;
+        return {at:rec.observedAt,items};
+      },
+      survey:key=>this.goalDoneSurvey(key)
+    });
+  }
   private readonly rpgProgress = new RpgProgress();
   private progressHere(){
     const bot=this.bridge?.bot;
@@ -100,6 +134,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     // Legacy chat packets may have no player identity and no server attestation.
     // Keep the alert as an unverified observation without elevating its command.
     const body = options?.meta?.chatBody;
+    if (type==='minecraft.chat'&&typeof body==='string'&&/共建|署名|验收通过/.test(body))this.coBuildHere()?.chat(options!.meta!,Date.now(),(name,id,[x,y,z])=>{
+      const player=bot?.players?.[name], entity=player?.entity;
+      const at=entity?.position;
+      return !!at&&player?.uuid===id&&entity?.uuid===id&&entity.isValid!==false&&Math.hypot(at.x-x,at.y-y,at.z-z)<=16;
+    });
     if (type === 'minecraft.chat' && options?.deliver !== false && !args[4]
       && options?.meta?.channel === 'public' && !options.meta.senderUuid && !options.meta.uname
       && typeof body === 'string' && text === '[MC] ' + body) {
@@ -168,7 +207,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       meta: { nativeSkillsCurrent: this.nativeRpg.hasCurrentSkills(),
         nativeProfessionSkillObserved: typeof args.id === 'string' && this.nativeRpg.hasProfessionSkillInfo(args.id),
         nativeSkillRouteObserved:this.nativeRpg.hasInvocationInfo(typeof args.id==='string'?args.id:undefined) },
-    })}, {...QIANDENGJI_MAIDS_TOOL, handler: (args,ctx) => this.invokeMaidTool(args,ctx)}]; }
+    })}, {...QIANDENGJI_MAIDS_TOOL, handler: (args,ctx) => this.invokeMaidTool(args,ctx)},
+      {...CO_BUILD_TOOL,handler:async(args,ctx)=>{ctx.signal?.throwIfAborted();return this.handleCoBuild(args);}}]; }
 
   private async invokeMaidTool(args:Record<string,unknown>,ctx:ToolCallContext):Promise<ToolOutcome> {
     let native:Record<string,unknown>, entry:MaidCommand;
@@ -470,6 +510,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.combatSpells.noteTargetFeedback(text);
     this.trialSearch.observe(text,this.bridge?.bot?.username??'');
     this.guildEvidence?.observe(text);
+    if (/^MC_(PROTECT|LAND_ACCESS|GUILD_CHEST_EVENT) /.test(text))this.coBuildHere()?.observe(text);
     if (text.startsWith('MC_')) {
       const bot=this.bridge?.bot;
       this.progressHere()?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
@@ -506,7 +547,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const currentTrial=this.trialSearch.facts();
     const rpg=this.progressHere();
     const rows=rpg?.facts(currentTrial)??[];
-    const coBuild=rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
+    const coBuild=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const preparedSkillWithoutRule=this.preparedRuleGap();
     const gatherings=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.adventureGatherings?.current() ?? [];
     const occupiedRevisit=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.occupiedSites.due();
@@ -617,6 +658,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       !this.shuttingDown && this.bridge?.bot === bot && this.bridge.connected && this.bridge.connectionState?.ready === true &&
       generation === this.connectionGeneration ? readWorldIdentity(bot) : undefined);
     this.adventureGatherings = undefined;
+    this.coBuild=undefined;
     this.rpgProgress?.reset();
     this.occupiedSites.reset();
     this.maidPort?.close();this.maidPort=null;this.maids.reset();

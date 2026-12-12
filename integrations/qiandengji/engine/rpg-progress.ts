@@ -138,7 +138,7 @@ export class RpgProgress {
     if(!building)return;
     const site=this.site&&now-this.site.checkedAt<60000?this.site:undefined;
     const supply=this.supply&&now-this.supply.at<120000?this.supply:undefined;
-    return {site,supply,text:'[共建] '+(site?site.at.join(',')+(site.allowed?' 单格可能允许':' 禁放 '+site.reason)+'。':'')+
+    return {site,supply,text:'[共建] mc_co_build plan 绑定项目。'+(site?site.at.join(',')+(site.allowed?' 单格可能允许':' 禁放 '+site.reason)+'。':'')+
       '选址先查 /mycli protect place X Y Z --verbose --json，确认地基范围及授权。问清伙伴意愿，分别认领供料、主体、验收，约定写入目标。'+
       (supply?'本人公箱已存 '+supply.materials.join('、')+'，不等于工地签收。':'供料按同箱存取回执核对。')+
       '按锚点核对实测缺格，考试另验。获同意后用告示牌署名实际贡献者。'};
