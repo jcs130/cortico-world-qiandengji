@@ -5,15 +5,37 @@ import type { TrialSearchState } from './trial-search.ts';
 type Goal={kind?:string|null;text:string;target?:string|null};
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
-type Kind='main'|'contract'|'exam'|'village'|'trial';
+type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
 type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;
+  progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
+  issuer?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
 const obj=(v:unknown):v is Row=>!!v && typeof v==='object' && !Array.isArray(v);
 const id=(v:unknown)=>typeof v==='string'&&/^[\w:.-]{1,100}$/u.test(v)?v:null;
 const time=(n:unknown)=>Number.isSafeInteger(n)&&Number(n)>0&&Number(n)<8640000000000000?Number(n):null;
 const cmd=(s:unknown)=>typeof s==='string'&&/^\/mycli [\w .:-]{1,112}$/u.test(s)?s:null;
-const kindOf=(v:unknown):Kind|undefined=>v==='assessment'?'exam':v==='contract'?'contract':
+const count=(n:unknown)=>Number.isSafeInteger(n)&&Number(n)>=0?Number(n):undefined;
+const kindOf=(v:unknown):Kind|undefined=>v==='assessment'?'exam':v==='contract'||v==='commission'||v==='dungeon'?v:
   v==='story'||v==='mainline'||v==='main'?'main':undefined;
+const inactive=new Set(['expired','interrupted','failed','lost','aborted','unavailable','cancelled','not_started','history']);
+/** Keep only typed server values. Never project freeform titles, author names or arbitrary player instructions. */
+function counters(r:Row,kind:Kind):Partial<Progress>{
+  const result:Partial<Progress>={};
+  for(const field of ['progress','target','stage','remainingMobs'] as const){
+    const value=count(r[field]);
+    if(value!==undefined)result[field]=value;
+  }
+  if(Array.isArray(r.stages)){
+    const current=r.stages.filter(stage=>obj(stage)&&stage.current===true);
+    if(current.length===1&&id(current[0].id))result.currentStage=current[0].id;
+    result.stages=r.stages.length;
+  }else if(count(r.stages)!==undefined)result.stages=Number(r.stages);
+  if(kind==='commission'&&r.nextAction==='本人发布的托管委托，等待接单者实际交付')result.issuer=true;
+  if(time(r.acceptedAt))result.acceptedAt=Number(r.acceptedAt);
+  if(typeof r.canSubmit==='boolean')result.canSubmit=r.canSubmit;
+  if(Array.isArray(r.missingProofs))result.missingProofs=r.missingProofs.filter(x=>!!id(x)).slice(0,8);
+  return result;
+}
 function reward(r:Row){
   return r.rewardClaimed===true?'claimed':r.rewardClaimed===false?'unclaimed':id(r.rewardStatus)??'unknown';
 }
@@ -22,8 +44,10 @@ function goalKind(goal:Goal):Kind|undefined{
   if(/trial_tower|试炼塔/.test(value))return 'trial';
   if(/公会考试|公会实操|晋级考|\b(?:exam|assessment)\b/.test(value))return 'exam';
   if(/村民委托|村庄委托|\bvq_/.test(value))return 'village';
+  if(/玩家委托|托管委托|\bcommission\b|\bpc_[a-z0-9]+\b/.test(value))return 'commission';
+  if(/(?:打通|通关|完成|打完).{0,12}副本|副本.{0,24}(?:打通|通关|领奖|领取奖励)|\bdungeon\b/.test(value))return 'dungeon';
   if(/公会委托|\bcontract\b/.test(value))return 'contract';
-  if(/主线任务|主线第|\bmainline\b/.test(value))return 'main';
+  if(/主线任务|主线第|\bmainline\b|\bstory:|\bact\d+_/.test(value))return 'main';
 }
 
 /** Receives only trusted server notices, scoped to one live connection and actual world.
@@ -31,10 +55,11 @@ function goalKind(goal:Goal):Kind|undefined{
 export class RpgProgress {
   private records=new Map<string,Progress>();
   private sequence=new Map<string,number>();
+  private visits=new Map<string,{run:string;seen:number}>();
   private world='';
   private site?:{checkedAt:number;at:number[];allowed:boolean;reason:string|null};
   private supply?:{at:number;category:string;materials:string[]};
-  reset(){this.records.clear();this.sequence.clear();this.site=undefined;this.supply=undefined;this.world='';}
+  reset(){this.records.clear();this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
   bind(world:string){
     if(world!==this.world){this.reset();this.world=world;}
   }
@@ -48,7 +73,7 @@ export class RpgProgress {
   }
   observe(text:string,username:string,uuid:string|undefined,now=Date.now()){
     if(!this.world||!uuid||!username||text.length>65536)return;
-    const wire=/^MC_(GUILD_EXAM|JOURNAL|TASK_STATE|VILLAGE_GUILD|GUILD_CHEST_EVENT|LAND_ACCESS) (\{[^\r\n]*\})$/u.exec(text);
+    const wire=/^MC_(GUILD_EXAM|JOURNAL|TASK_STATE|SITE_DUNGEON_STATE|VILLAGE_GUILD|GUILD_CHEST_EVENT|LAND_ACCESS) (\{[^\r\n]*\})$/u.exec(text);
     if(!wire)return;
     let v:unknown;
     try{v=JSON.parse(wire[2]);}catch{return;}
@@ -59,7 +84,14 @@ export class RpgProgress {
         this.site={checkedAt:now,at:[Number(v.x),Number(v.y),Number(v.z)],allowed:v.allowed===true,reason:id(v.reason)};
       return;
     }
-    if(v.schemaVersion!==1)return;
+    if(v.schemaVersion!==1||v.worldKey!==undefined&&v.worldKey!==this.world)return;
+    if(wire[1]==='SITE_DUNGEON_STATE'){
+      if(v.subjectUuid!==undefined&&v.subjectUuid!==uuid)return;
+      const key=id(v.id);
+      if(!key||!QIANDENGJI_SERVER_QUERIES.find(q=>q.id==='dungeon.status')!.matchReply(text,[key],username)?.ok)return;
+      this.observeDungeon(v,key,now);
+      return;
+    }
     if(wire[1]==='GUILD_CHEST_EVENT'){
       if(v.type!=='guild_chest_access'||v.actorUuid!==uuid||v.action!=='deposit'||!Array.isArray(v.deposited))return;
       const materials=v.deposited.slice(0,4).flatMap(x=>obj(x)&&id(x.material)&&time(x.quantity)?[String(x.material)+'×'+x.quantity]:[]);
@@ -78,18 +110,21 @@ export class RpgProgress {
       return;
     }
     if(v.subjectUuid!==uuid||v.scope!=='self')return;
-    if(v.worldKey!==undefined&&v.worldKey!==this.world)return;
     const ingest=(r:Row,kind:Kind,key:string,at=now)=>{
+      if(r.worldKey!==undefined&&r.worldKey!==this.world||r.subjectUuid!==undefined&&r.subjectUuid!==uuid)return;
       const phase=id(r.phase)??id(r.state);
       if(!phase)return;
       const runId=id(r.runId);
-      const expired=!!time(r.expiresAt)&&Number(r.expiresAt)<=now;
+      const expiresAt=time(r.expiresAt)??time(r.deadlineAt);
       const reason=id(r.reason);
+      const blockedBy=id(r.blockedBy)??(reason&&!['ok','observed','completed','passed'].includes(reason)?reason:null);
+      const fields=counters(r,kind);
       // "submitted", "available", "ready" and a historical result are never acceptance.
-      const verified=!!runId&&!expired&&r.durableConfirmed!==false&&
+      const verified=!!runId&&(!expiresAt||expiresAt>now)&&!blockedBy&&!fields.issuer&&r.durableConfirmed!==false&&
+        (!r.state||r.state===phase)&&!(fields.progress!==undefined&&fields.target!==undefined&&fields.progress<fields.target)&&
         (kind==='exam'? phase==='passed' && r.reason!=='timeout':phase==='completed'&&r.durableConfirmed===true);
-      this.store({kind,id:key,runId,phase,observedAt:at,expiresAt:time(r.expiresAt)??time(r.deadlineAt),
-        blockedBy:reason&&reason!=='ok'?reason:id(r.blockedBy),next:cmd(r.nextCommand),reward:reward(r),verified});
+      this.store({kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,
+        blockedBy,next:cmd(r.nextCommand),reward:reward(r),verified});
     };
     if(wire[1]==='TASK_STATE'){
       const kind=kindOf(v.sourceSystem),key=id(v.sourceId),session=id(v.sessionId),at=time(v.observedAt);
@@ -109,9 +144,47 @@ export class RpgProgress {
       if(v.page===1 && v.pages===1 && v.filter==='all')for(const [k,r] of this.records)if(r.kind!=='village')this.records.delete(k);
       for(const item of v.items as Row[]){
         const kind=kindOf(item.sourceSystem), key=id(item.sourceId);
-        if(kind&&key)ingest(item,kind,key);
+        if(kind&&key&&item.itemId===item.sourceSystem+':'+key)ingest(item,kind,key);
       }
     }
+  }
+  /** The published dungeon query identifies a recipient, not a subject UUID.
+   * Its lastOutcome often refers to a prior visit. A win needs live participation
+   * in the same run and a complete, recent end receipt including attendance. */
+  private observeDungeon(v:Row,key:string,now:number){
+    const phase=id(v.phase),prev=this.records.get('dungeon:'+key);
+    if(!phase)return;
+    if(v.active===true&&v.participant===false){
+      // Another party's encounter is not our current room, even at the same entrance.
+      if(prev&&!prev.verified)this.records.delete('dungeon:'+key);
+      this.visits.delete(key);
+      return;
+    }
+    if(v.active===true&&v.participant===true&&id(v.run)&&v.participantRun===v.run){
+      if(prev?.verified&&prev.runId===v.run)return;
+      if(!this.visits.has(key)&&this.visits.size>=24)this.visits.delete(this.visits.keys().next().value!);
+      this.visits.set(key,{run:String(v.run),seen:now});
+      const seconds=count(v.remainingSeconds);
+      this.store({kind:'dungeon',id:key,runId:String(v.run),phase,observedAt:now,...counters(v,'dungeon'),
+        expiresAt:seconds!==undefined&&seconds<=86400&&v.paused!==true?now+seconds*1000:null,
+        blockedBy:id(v.pauseReason)??(v.paused===true?'paused':null),next:cmd(v.nextCommand)??cmd(v.statusCommand),
+        reward:'unknown',verified:false});
+      return;
+    }
+    if(v.active!==false||v.participant!==false||v.outcomeKnown!==true||phase!=='ended'||
+        !obj(v.lastOutcome)||v.lastOutcome.id!==key||!id(v.lastOutcome.run))return;
+    const last=v.lastOutcome,ended=time(last.endedAt),required=count(last.requiredRooms);
+    if(!ended||v.endedAt!==ended||ended>now+5000||v.endReason!==last.reason)return;
+    const visit=this.visits.get(key);
+    if(prev&&prev.runId!==last.run&&prev.phase!=='history'&&now-prev.observedAt<=120000)return;
+    const fresh=!!visit&&visit.run===last.run&&now-ended<=120000&&ended>=visit.seen-5000;
+    const verified=fresh&&last.reason==='completed'&&last.lifecycle==='ended'&&last.active===false&&
+      !!required&&last.clearedRooms===required&&last.attendance===required&&
+      [last.missingRooms,last.unverifiedRooms].every(a=>Array.isArray(a)&&a.length===0);
+    this.store({kind:'dungeon',id:key,runId:String(last.run),phase:fresh?id(last.reason)??'ended':'history',
+      observedAt:now,expiresAt:null,progress:count(last.clearedRooms),target:required,verified,
+      blockedBy:!fresh?'historical':verified?null:'completion_unverified',reward:reward(last),
+      next:fresh&&Array.isArray(last.nextCommands)?cmd(last.nextCommands[0]):null});
   }
   facts(trial:Trial,now=Date.now()){
     const rows:Progress[]=[];
@@ -130,8 +203,12 @@ export class RpgProgress {
   }
   brief(rows:Progress[]){
     if(!rows.length)return '';
-    return '[本服当前实证，奖励未知不作已领] '+rows.slice(0,4).map(r=>r.id+'@'+(r.runId??'场次待查')+
-      (r.floor?' 第'+r.floor+'层':'')+' '+r.phase+(r.blockedBy?' 阻碍 '+r.blockedBy:'')+
+    return '[本服当前实证，未验不算完成] '+rows.slice(0,4).map(r=>r.kind+':'+r.id+'@'+(r.runId??'场次待查')+
+      (r.floor?' 第'+r.floor+'层':'')+' '+r.phase+(r.verified?' 已验':'')+
+      (r.issuer?' 本人发布，等接单者交付':'')+(r.progress===undefined?'':' 进度'+r.progress+'/'+(r.target??'?'))+
+      (r.currentStage?' 当前'+r.currentStage:r.stage===undefined?'':' 第'+r.stage+'/'+(r.stages??'?')+'段')+
+      (r.remainingMobs===undefined?'':' 余怪'+r.remainingMobs)+(r.canSubmit===false?' 不可提交':r.canSubmit?' 可提交':'')+
+      (r.blockedBy?' 阻碍 '+r.blockedBy:'')+
       (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+' 下一步 '+(r.next??'journal')).join('\n');
   }
   coBuild(building:boolean,now=Date.now()){
@@ -148,7 +225,9 @@ export class RpgProgress {
     const kind=goalKind(goal);
     const rows=this.facts(trial,now).filter(r=>r.kind===kind);
     const target=goal.target?.trim();
-    const explicit=rows.filter(r=>r.id===target||goal.text.split(/[^a-z0-9_.:-]+/i).includes(r.id));
+    const tokens=goal.text.split(/[^a-z0-9_.:-]+/i);
+    const explicit=rows.filter(r=>[r.id,r.kind+':'+r.id,...(r.kind==='main'?['story:'+r.id]:r.kind==='exam'?['assessment:'+r.id]:[])]
+      .some(k=>target?k===target:tokens.includes(k)));
     if(explicit.length===1)return explicit[0];
     if(kind==='trial')return rows[0];
     if(kind==='exam'&&!/\b[a-z]+_[a-z]+\b/.test(goal.text)&&!target&&rows.length===1)return rows[0];
@@ -156,16 +235,17 @@ export class RpgProgress {
   }
   scope(goal:Goal,trial:Trial,now=Date.now()){
     const row=this.match(goal,trial,now);
-    if(!row?.runId||['expired','interrupted','failed','lost','aborted'].includes(row.phase))return;
+    if(!row?.runId||inactive.has(row.phase))return;
     return row.kind+':'+createHash('sha256').update(JSON.stringify([this.world,row.kind,row.id,row.runId])).digest('hex');
   }
   rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now()){
     const kind=goalKind(goal);
     if(!kind)return null;
     const text=action==='done'?goal.text:milestone??'';
-    if(action==='milestone'&&!/验收|通关|通过考试|交付委托|第\s*\d+\s*层|领奖/.test(text))return null;
+    if(action==='milestone'&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text))return null;
     const row=this.match(goal,trial,now);
-    const query=kind==='trial'?'trial.status':kind==='exam'?'guild.exam.status':'journal';
+    const query=kind==='trial'?'trial.status':kind==='exam'?'guild.exam.status':
+      kind==='dungeon'&&row?'dungeon.status '+row.id:'journal';
     const reject=(why:string)=>why+'。先查 mc_query '+query+'，按原任务和场次核对，不能把完成一步、历史成绩或已提交当验收。';
     if(!row?.runId||row.phase==='expired')return reject('没有该目标的有效场次');
     if(binding&&!['failed','lost','aborted','interrupted'].includes(row.phase)&&this.scope(goal,trial,now)!==binding)return reject('场次已变更');

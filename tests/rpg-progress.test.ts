@@ -83,3 +83,91 @@ it('exposes journal incompatibility without adopting an unbound history as a val
  expect(r.facts(none,1501)).toMatchObject([{kind:'exam',blockedBy:'exam_contract_incompatible',verified:false}]);
  expect(r.scope({text:'通过公会考试 exam_a'},none,1502)).toBeUndefined();
 });
+
+// Sanitized wire shapes: the publisher of a commission has no delivery task,
+// and a journal stage count is not a dungeon clear or a reward claim.
+const journal=(items:Record<string,unknown>[])=>'MC_JOURNAL '+JSON.stringify({
+ schemaVersion:1,type:'journal',scope:'self',readOnly:true,subjectUuid:uuid,filter:'all',groups:['guild','skills'],
+ page:1,pages:1,pageSize:7,items:items.map(row=>({group:'guild',itemId:row.sourceSystem+':'+row.sourceId,
+ state:'active',nextCommand:'/mycli journal',reason:'observed',...row}))});
+it('disambiguates issued commissions from obligations and retains exact zero counts and the current story stage',()=>{
+ const r=create();
+ r.observe(journal([
+  {sourceSystem:'commission',sourceId:'pc_123',phase:'accepted',acceptedAt:500,progress:0,target:6,
+   nextAction:'本人发布的托管委托，等待接单者实际交付',nextCommand:'/mycli guild commission info pc_123'},
+  {sourceSystem:'story',sourceId:'act3_test',phase:'active',stages:[
+   {id:'first',current:false,done:true},{id:'second',current:true,done:false}]},
+  {sourceSystem:'contract',sourceId:'errand',phase:'active',progress:0,target:1,remaining:1},
+  {sourceSystem:'dungeon',sourceId:'cave',phase:'fighting',runId:'visit',stage:3,stages:3}
+ ]),'me',uuid,1200);
+ const rows=r.facts(none,1300);
+ expect(rows).toMatchObject([
+  {kind:'dungeon',stage:3,stages:3,verified:false},
+  {kind:'contract',target:1,progress:0,blockedBy:null},
+  {kind:'main',currentStage:'second',stages:2,verified:false},
+  {kind:'commission',issuer:true,progress:0,target:6,acceptedAt:500,blockedBy:null,verified:false}]);
+ expect(r.brief(rows)).toContain('本人发布，等接单者交付 进度0/6');
+ expect(r.rejection({text:'玩家委托 pc_123'},'done',none,undefined,undefined,1300)).toContain('没有');
+ expect(r.rejection({text:'通关副本',target:'dungeon:cave'},'done',none,undefined,undefined,1300)).toContain('fighting');
+});
+it('fails closed on a foreign nested subject, a mismatched journal entry, and conflicting durable results',()=>{
+ const r=create();
+ const base={sourceSystem:'commission',sourceId:'pc_456',phase:'completed',state:'completed',runId:'a',
+  progress:3,target:4,durableConfirmed:true};
+ r.observe(journal([{...base,subjectUuid:'other'},{...base,itemId:'commission:other'},
+   {...base,worldKey:'minecraft:other'}]),'me',uuid,1500);
+ expect(r.facts(none,1501)).toEqual([]);
+ r.observe(journal([base]),'me',uuid,1600);
+ expect(r.facts(none,1601)[0].verified).toBe(false);
+ r.observe(journal([{...base,progress:4,deadlineAt:1599}]),'me',uuid,1600);
+ expect(r.facts(none,1601)[0]).toMatchObject({verified:false,phase:'expired'});
+ r.observe(journal([{...base,progress:4,state:'unavailable'}]),'me',uuid,1610);
+ expect(r.facts(none,1611)[0].verified).toBe(false);
+});
+const site=(payload:Record<string,unknown>)=>'MC_SITE_DUNGEON_STATE '+JSON.stringify({
+ schemaVersion:1,activityType:'site_dungeon',commandRoot:'/mycli dungeon',recipient:'me',id:'cave',...payload});
+const active={phase:'moving',active:true,participant:true,run:'one',participantRun:'one',stage:3,stages:3,
+ remainingSeconds:800,remainingMobs:0,statusCommand:'/mycli dungeon status cave --json'};
+const ended={phase:'ended',active:false,participant:false,outcomeKnown:true,endedAt:1800,endReason:'completed',
+ lastOutcome:{id:'cave',active:false,lifecycle:'ended',run:'one',endedAt:1800,reason:'completed',rewardStatus:'ready',
+  requiredRooms:3,clearedRooms:3,attendance:3,missingRooms:[],unverifiedRooms:[],nextCommands:['/mycli dungeon claim cave']}};
+it('requires participant-bound dungeon evidence before accepting the same completed run; ready is not claimed',()=>{
+ const r=create(),goal={text:'通关副本 cave'};
+ const observe=(v:Record<string,unknown>,ts=1200)=>r.observe(site(v),'me',uuid,ts);
+ observe({...active,recipient:'other'});observe({...active,participantRun:'other'});
+ observe({...active,subjectUuid:'other'});observe({...active,worldKey:'other'});
+ expect(r.facts(none,1201)).toEqual([]);
+ observe(active);
+ expect(r.facts(none,1300)[0]).toMatchObject({kind:'dungeon',runId:'one',phase:'moving',stage:3,stages:3,
+  remainingMobs:0,expiresAt:801200,verified:false});
+ const scope=r.scope(goal,none,1300);
+ expect(scope).toMatch(/^dungeon:/);
+ observe({...ended,lastOutcome:{...ended.lastOutcome,run:'old'}},1900);
+ expect(r.facts(none,1901)[0].phase).toBe('moving');
+ observe({...ended,lastOutcome:{...ended.lastOutcome,attendance:2,missingRooms:[1]}},1950);
+ expect(r.facts(none,1951)[0].verified).toBe(false);
+ observe(ended,1990);
+ expect(r.rejection(goal,'done',none,undefined,scope,2000)).toBeNull();
+ const claim={text:'副本 cave 领取奖励'};
+ expect(r.rejection(claim,'done',none,undefined,scope,2000)).toContain('未确认奖励');
+ observe({...ended,lastOutcome:{...ended.lastOutcome,rewardStatus:'claimed'}},2010);
+ expect(r.rejection(claim,'done',none,undefined,scope,2011)).toBeNull();
+ r.bind('minecraft:another');
+ observe(ended,2100);
+ expect(r.facts(none,2101)[0]).toMatchObject({phase:'history',verified:false});
+});
+it('does not turn historical results, even recently re-read ones, into wins',()=>{
+ const r=create();
+ r.observe(site(active),'me',uuid,1200);
+ r.observe(site(ended),'me',uuid,200000);
+ expect(r.facts(none,200001)[0]).toMatchObject({phase:'history',verified:false,next:null});
+ expect(r.scope({text:'通关副本 cave'},none,200001)).toBeUndefined();
+});
+it('stops showing our active room when the site is occupied by a different party',()=>{
+ const r=create();
+ r.observe(site(active),'me',uuid,1200);
+ r.observe(site({...active,participant:false,participantRun:'',run:'two'}),'me',uuid,1300);
+ expect(r.facts(none,1301)).toEqual([]);
+ r.observe(site(ended),'me',uuid,1900);
+ expect(r.facts(none,1901)[0]).toMatchObject({phase:'history',verified:false});
+});
