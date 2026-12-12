@@ -172,12 +172,9 @@ export class MaidState {
     const speaker = match[1].trim();
     const body = match[2].trim();
     if (!speaker || !body) return;
-    const allNamed = [...this.rows.values()].filter(row => row.name === speaker);
-    const presentNamed = allNamed.filter(row => currentEntityUuids.has(row.maidId.toLowerCase()));
-    const known = presentNamed.length > 0 ? presentNamed : allNamed.filter(row => row.lifeState !== 'dead');
+    const known = [...this.rows.values()].filter(row => row.name === speaker && row.lifeState !== 'dead'
+      && currentEntityUuids.has(row.maidId.toLowerCase()));
     if (known.length !== 1) return;
-    const presentOrAlive = currentEntityUuids.has(known[0].maidId.toLowerCase()) || known[0].lifeState !== 'dead';
-    if (!presentOrAlive) return;
     const { maidId, name } = known[0];
     return { text: `[MC 同伴] ${name}: ${body}`, senderKey: `maid:${maidId}`,
       meta: { from:name, body, senderDisplayName:name, chatBody:body, senderUuid:maidId, senderKind:'companion', channel:'public',
@@ -196,7 +193,7 @@ export class MaidState {
    * receipt. Give that receipt preference without delaying normal HUD events. */
   queueSceneSpeech(scope:string,dialogue:MaidDialogue,deliver:()=>void):boolean {
     const key=this.speechKey(scope,dialogue), recent=this.recentSpeech(key);
-    if(recent){if(recent.kind==='typed')this.captions.delete(key);return true;}
+    if(recent)return true;
     if(this.captions.size>=64)return false;
     const row:{kind:'caption';at:number;timer?:NodeJS.Timeout}={kind:'caption',at:Date.now()};
     row.timer=setTimeout(()=>{
@@ -212,9 +209,9 @@ export class MaidState {
   acceptTypedSpeech(scope:string,dialogue:MaidDialogue):boolean {
     const key=this.speechKey(scope,dialogue),recent=this.recentSpeech(key);
     if(recent?.kind==='caption'){
-      this.captions.delete(key);
       if(!recent.timer)return false;
       clearTimeout(recent.timer);
+      this.captions.set(key,{kind:'typed',at:Date.now()});
       return true;
     }
     if(!recent && this.captions.size<64)this.captions.set(key,{kind:'typed',at:Date.now()});
@@ -238,7 +235,8 @@ export class MaidState {
     const changes:MaidNotice[]=[];
     for(const row of candidates){
       if(!object(row)||typeof row.maidId!=='string'||!uuid.test(row.maidId)
-        ||typeof row.ownerId!=='string'||row.ownerId.toLowerCase()!==reply.recipientUuid.toLowerCase())continue;
+        ||typeof row.ownerId!=='string'||row.ownerId.toLowerCase()!==reply.recipientUuid.toLowerCase()
+        ||row.maidId.toLowerCase()===row.ownerId.toLowerCase())continue;
       const maidKey=row.maidId.toLowerCase();
       const previous=this.rows.get(maidKey);
       if(previous&&Date.parse(previous.sampledAt)>Date.parse(reply.sampledAt))continue;

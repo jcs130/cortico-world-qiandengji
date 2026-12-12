@@ -11,7 +11,7 @@ const binding = {
   schemaVersion: 1, type:'speaker_binding', transport:'simple_voice_chat_position',
   recipientUuid:'20000000-0000-4000-8000-000000000001', channelId:'30000000-0000-4000-8000-000000000001',
   speakerUuid:'10000000-0000-4000-8000-000000000001', speakerKind:'maid', speechRequestId:'r_example',
-  intent:'dialogue', world:'minecraft:overworld', validForMs:35000,
+  intent:'reply', world:'minecraft:overworld', validForMs:35000,
   projectedEntityUuid:'40000000-0000-4000-8000-000000000001', projectedEntityId:42,
 };
 
@@ -57,11 +57,90 @@ it('ignores wrong recipient, world, payload, version, channel, malformed IDs, se
   client.emit('custom_payload',{channel:'mcagent:voice',data:Buffer.alloc(4200,1)});
   expect(speaker()).toBeUndefined();
   for (const input of [{recipientUuid:binding.speakerUuid},{schemaVersion:2},{transport:'other'},{type:'nearby_voice'},
-    {intent:'combat'},{speakerUuid:binding.recipientUuid},{speakerUuid:'display-name'},{speakerKind:'unknown'},
+    {intent:'combat'},{intent:'ambient'},{intent:'dialogue'},{intent:'unknown'},
+    {speakerUuid:binding.recipientUuid},{speakerUuid:'display-name'},{speakerKind:'unknown'},
     {world:'minecraft:world_new'},{validForMs:0},{validForMs:35001},{validForMs:1.5},
     {projectedEntityId:null},{projectedEntityUuid:null},{speechRequestId:''}]) {
     send(input); expect(speaker()).toBeUndefined();
   }
+  table.close();
+});
+
+it.each(['reply','social_reply','owner_reply'])('allows only a live %s and revokes a channel reused for ambient sound',intent=>{
+  const {actor,send,speaker,table}=given();
+  send({intent});
+  expect(table.speakerForProjection(actor.uuid)).toBe(binding.speakerUuid);
+  expect(speaker()).toBe(actor.uuid);
+  send({intent:'ambient'});
+  expect(speaker()).toBeUndefined();
+  expect(table.speakerForProjection(actor.uuid)).toBeUndefined();
+  table.close();
+});
+
+it('requires one unambiguous speaker for the projected body and rejects self even with another UUID',()=>{
+  const {actor,send,speaker,table,bot}=given();
+  send();
+  send({channelId:'90000000-0000-4000-8000-000000000001',speakerUuid:'90000000-0000-4000-8000-000000000002'});
+  expect(speaker()).toBeUndefined();
+  expect(table.speakerForProjection(actor.uuid)).toBeUndefined();
+  bot.entity.id=actor.id;
+  send();
+  expect(speaker()).toBeUndefined();
+  table.close();
+});
+
+it('suppresses caption-first projection audio only in the same world revision',()=>{
+  const {actor,send,speaker,table,live}=given();
+  table.noteCaption(actor.uuid);
+  send();
+  expect(speaker()).toBeUndefined();
+  live.revision++;
+  send();
+  expect(speaker()).toBe(actor.uuid);
+  table.close();
+});
+
+it('uses server identity for a Citizens PLAYER even without tab entry, never a display-name guess',()=>{
+  const {actor,send,speaker,table,bot,live}=given();
+  Object.assign(actor,{type:'player',name:'player',username:'[伙伴] wrong'});
+  const identity=(id=actor.uuid)=>table.identity(bot as unknown as MinecraftBot,id,()=>undefined);
+  expect(identity()).toBeUndefined();
+  send({projectionKind:'player',speakerName:'访客'});
+  expect(identity()).toEqual({name:'访客'});
+  expect(identity(binding.recipientUuid)).toBeUndefined();
+  expect(speaker()).toBe(actor.uuid);
+  send({projectedEntityUuid:null,projectedEntityId:null});
+  expect(identity()).toBeNull();
+  send({projectionKind:'player',speakerName:'invalid\nname'});
+  expect(identity()).toBeNull();
+  send({projectionKind:'player',speakerName:'访客'});
+  live.now=35_000;
+  expect(identity()).toBeNull();
+  table.close();
+});
+
+it('joins only an authenticated nearby observation with the exact projected id and UUID, not its operation ID',()=>{
+  const {actor,send,table,bot,live}=given();
+  Object.assign(actor,{type:'player',name:'player'});
+  const identity=()=>table.identity(bot as unknown as MinecraftBot,actor.uuid,()=>undefined);
+  const nearby=(delta:Record<string,unknown>={},recipientUuid=binding.recipientUuid)=>table.observeNearby({
+    schema:1,protocol:'qiandengji-maids/v1',recipientUuid,ok:true,sampledAt:new Date().toISOString(),
+    action:'nearby',requestId:'other-request',data:{maids:[{maidId:binding.speakerUuid,name:'同伴',
+      projectedEntityUuid:actor.uuid,projectedEntityId:actor.id,projectionKind:'player',...delta}]},
+  });
+  send();
+  expect(identity()).toBeNull();
+  nearby({},binding.speakerUuid);
+  expect(identity()).toBeNull();
+  nearby({projectedEntityId:actor.id+1});
+  expect(identity()).toBeNull();
+  nearby({projectedEntityUuid:binding.speakerUuid});
+  expect(identity()).toBeNull();
+  nearby();
+  expect(identity()).toEqual({name:'同伴'});
+  live.revision++;
+  send();
+  expect(identity()).toBeNull();
   table.close();
 });
 
@@ -135,9 +214,11 @@ it('the pack uses the active world, one authenticated transport and the native c
     bridge.connectionState.ready=true;
     expect(resolve()).toBeUndefined();
     send(); expect(resolve()).toBe(actor.uuid);
+    expect(engine.extensionPositionVoiceIdentity(bot,actor.uuid)).toEqual({name:'example'});
     const text='[MC 系统] [附近·女仆] example：早上好';
     engine.emit('minecraft.chat',text,false,{trigger:'piggyback',meta:{executionFeedback:executionFeedbackContext(text)}});
     expect(resolve()).toBeUndefined();
+    expect(engine.extensionPositionVoiceIdentity(bot,actor.uuid)).toBeNull();
     await vi.advanceTimersByTimeAsync(400);
     expect(pushEvent).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(3000);

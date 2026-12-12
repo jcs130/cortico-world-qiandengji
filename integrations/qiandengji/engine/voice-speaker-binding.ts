@@ -1,16 +1,23 @@
 import type { MinecraftBot as Bot } from 'agent-mc-world/extension';
+import type { MaidReply } from './maid-port.mjs';
 
 const CHANNEL = 'mcagent:voice';
 const MAX_CHANNELS = 64;
 const MAX_VALID_MS = 35_000;
 const CAPTION_MS = 2500;
+// Only these intents represent actual conversation in the server protocol.
+// Ambient and combat audio may play, but must never trigger a voice reply.
+const DIALOGUE_INTENTS = new Set(['reply', 'social_reply', 'owner_reply']);
 const uuid = (value: unknown): string | undefined => typeof value === 'string' &&
   /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value) &&
   value !== '00000000-0000-0000-0000-000000000000' ? value.toLowerCase() : undefined;
 const decoder = new TextDecoder('utf-8', {fatal:true});
+const validName = (v:unknown):string|undefined => typeof v==='string' && /^[^\u0000-\u001f\u007f§]{1,64}$/u.test(v)
+  && v.trim() && !uuid(v.trim()) ? v.trim() : undefined;
 type Scope = {key:string|null; revision:number};
 type Binding = {
   speaker: string; recipient: string; request: string; projection: string; entityId: number;
+  speakerName?: string;
   world: string; revision: number; expires: number; captioned: boolean; timer: NodeJS.Timeout;
 };
 
@@ -21,6 +28,8 @@ type Binding = {
  */
 export class PositionVoiceBindings {
   private readonly channels = new Map<string, Binding>();
+  private readonly projections = new Map<string, Scope>();
+  private readonly names = new Map<string,{scope:Scope; name:string; projection:string; entityId:number; sampledAt:number}>();
   private readonly captions = new Map<string, {at:number; scope:Scope}>();
   private closed = false;
   private registered = false;
@@ -65,48 +74,152 @@ export class PositionVoiceBindings {
     const speaker = uuid(row.speakerUuid), projection = uuid(row.projectedEntityUuid);
     const {projectedEntityId:entityId, validForMs:ttl, speechRequestId:request, intent} = row;
     if (row.speakerKind !== 'maid' || !speaker || speaker === recipient || !projection || projection === recipient ||
+        channel === projection || speaker === uuid(this.bot.entity?.uuid) || projection === uuid(this.bot.entity?.uuid) ||
         typeof entityId !== 'number' || !Number.isSafeInteger(entityId) || entityId < 0 ||
+        entityId === this.bot.entity?.id ||
         typeof request !== 'string' || !/^[\w.:-]{1,128}$/.test(request) ||
-        typeof intent !== 'string' || !/^[a-z_]{1,48}$/.test(intent) || intent === 'combat' ||
-        typeof ttl !== 'number' || !Number.isSafeInteger(ttl) || ttl < 1 || ttl > MAX_VALID_MS ||
-        this.channels.size >= MAX_CHANNELS) return;
+        typeof ttl !== 'number' || !Number.isSafeInteger(ttl) || ttl < 1 || ttl > MAX_VALID_MS) return;
+    this.rememberProjection(projection, scope);
+    if (typeof intent !== 'string' || !DIALOGUE_INTENTS.has(intent) || this.channels.size >= MAX_CHANNELS) return;
     const now = this.now();
     const repeated = old?.speaker === speaker && old.request === request && old.revision === scope.revision && old.world === scope.key;
     const expires = Math.min(now + ttl, repeated ? old.expires : Infinity);
     if (expires <= now) return;
-    const recent = this.captions.get(speaker);
-    const captioned = (repeated && old.captioned) || Boolean(recent && recent.scope.key === scope.key &&
-      recent.scope.revision === scope.revision && now - recent.at < CAPTION_MS);
+    // A native operationId and an SVC speechRequestId are different namespaces.
+    const captioned = (repeated && old.captioned) || [speaker, projection].some(id => {
+      const recent = this.captions.get(id);
+      return recent && recent.scope.key === scope.key && recent.scope.revision === scope.revision &&
+        now - recent.at < CAPTION_MS;
+    });
     const timer = setTimeout(()=>this.channels.delete(channel), Math.ceil(expires-now));
     timer.unref();
-    this.channels.set(channel,{speaker,recipient,request,projection,entityId,world:scope.key,revision:scope.revision,
+    const speakerName = row.projectionKind === 'player' ? validName(row.speakerName) : undefined;
+    this.channels.set(channel,{speaker,recipient,request,projection,entityId,speakerName,world:scope.key,revision:scope.revision,
       expires,captioned,timer});
   };
 
+  private rememberProjection(id: string, scope: Scope) {
+    this.projections.delete(id);
+    if (this.projections.size >= MAX_CHANNELS) this.projections.delete(this.projections.keys().next().value!);
+    this.projections.set(id,scope);
+  }
+
+  /** A public nearby observation is distinct from the authenticated owner's roster.
+   * Keep only the exact projected body, never grant ownership or mint player identities. */
+  observeNearby(reply: MaidReply): void {
+    const scope = this.current();
+    const recipient = uuid(reply.recipientUuid);
+    const sampledAt = Date.parse(reply.sampledAt);
+    if (this.closed || !scope?.key || !reply.ok || reply.action !== 'nearby' || !Number.isFinite(sampledAt)
+        || reply.protocol !== 'qiandengji-maids/v1' || reply.schema !== 1 || !recipient ||
+        recipient !== uuid(this.bot.player?.uuid ?? this.bot._client.uuid) || !Array.isArray(reply.data?.maids)) return;
+    for (const row of reply.data.maids.slice(0,12)) {
+      const speaker = uuid(row?.maidId);
+      if (!speaker || speaker === recipient || sampledAt < (this.names.get(speaker)?.sampledAt ?? 0)) continue;
+      this.names.delete(speaker);
+      const projection = uuid(row.projectedEntityUuid);
+      const entityId = row.projectedEntityId;
+      if (!projection || projection === recipient || !Number.isSafeInteger(entityId) || entityId < 0 ||
+          row.projectionKind !== 'player' || row.lifeState === 'dead') continue;
+      this.rememberProjection(projection,scope);
+      const name = validName(row.name);
+      if (!name) continue;
+      if (this.names.size >= MAX_CHANNELS) this.names.delete(this.names.keys().next().value!);
+      this.names.set(speaker,{scope,projection,entityId,name,sampledAt});
+    }
+  }
+
+  /** A known projection must never fall through to the player / tab list path,
+   * including after its binding expires, is revoked or was already captioned. */
+  identity(bot: Bot, entityUuid: string, ownerName: (speaker: string) => string | undefined):
+    {name:string} | null | undefined {
+    const projection = uuid(entityUuid);
+    if (!projection || bot !== this.bot) return;
+    const observed = this.projections.get(projection);
+    if (!observed) return;
+    const scope = this.current();
+    if (!scope?.key || observed.key !== scope.key || observed.revision !== scope.revision) return null;
+    const speaker = this.speakerForProjection(projection);
+    if (!speaker) return null;
+    const row = this.names.get(speaker);
+    for (const binding of this.channels.values()) {
+      if (binding.projection !== projection || binding.speaker !== speaker ||
+          binding.captioned || !this.currentActor(binding)) continue;
+      const name = binding.speakerName ?? (row && row.scope.key === scope.key && row.scope.revision === scope.revision &&
+        row.entityId === binding.entityId && row.projection === projection
+        ? row.name : validName(ownerName(speaker)));
+      if (name && name.toLowerCase() !== bot.username?.toLowerCase()) return {name};
+    }
+    return null;
+  }
+
   /** Native speech can precede the binding or arrive while ASR runs. */
+  captionSpeakers(): Set<string> {
+    const speakers = new Set<string>();
+    const scope = this.current();
+    if (!scope?.key || this.closed || this.bot._client.state !== 'play') return speakers;
+    for (const [speaker, row] of this.names) {
+      const actor = this.bot.entities?.[row.entityId];
+      if (row.scope.key !== scope.key || row.scope.revision !== scope.revision || !actor ||
+          actor === this.bot.entity || actor.isValid === false || actor.id !== row.entityId ||
+          uuid(actor.uuid) !== row.projection) continue;
+      speakers.add(speaker);
+    }
+    for (const binding of this.channels.values()) {
+      if (this.currentActor(binding) && this.speakerForProjection(binding.projection) === binding.speaker) {
+        speakers.add(binding.speaker);
+      }
+    }
+    return speakers;
+  }
+
   noteCaption(senderUuid: unknown): void {
     const speaker = uuid(senderUuid), scope = this.current();
     if (!speaker || this.closed || !scope?.key) return;
     if (this.captions.size >= MAX_CHANNELS) this.captions.delete(this.captions.keys().next().value!);
     this.captions.set(speaker,{at:this.now(),scope});
     for (const binding of this.channels.values()) {
-      if (binding.speaker === speaker || binding.projection === speaker) binding.captioned = true;
+      if (scope.key === binding.world && scope.revision === binding.revision &&
+          (binding.speaker === speaker || binding.projection === speaker)) binding.captioned = true;
     }
   }
 
   resolve(bot: Bot, channelId: string): string | undefined {
-    if (this.closed || bot !== this.bot || bot._client.state !== 'play') return;
+    if (bot !== this.bot) return;
     const channel = uuid(channelId), binding = channel ? this.channels.get(channel) : undefined;
-    if (!binding || binding.captioned || this.now() >= binding.expires) return;
+    if (!binding || binding.captioned || this.speakerForProjection(binding.projection) !== binding.speaker ||
+      !this.currentActor(binding)) return;
+    return binding.projection;
+  }
+
+  /** Only a unique, live, server-attested pair can join a projection to its native roster row. */
+  speakerForProjection(entityUuid: unknown): string | undefined {
+    const projection = uuid(entityUuid);
+    if (!projection) return;
+    let found: string | undefined;
+    for (const binding of this.channels.values()) {
+      if (binding.projection !== projection || !this.currentActor(binding)) continue;
+      if (found && found !== binding.speaker) return;
+      found = binding.speaker;
+    }
+    return found;
+  }
+
+  private currentActor(binding: Binding): boolean {
+    const bot = this.bot;
+    if (this.closed || bot._client.state !== 'play' || this.now() >= binding.expires) return false;
     const scope = this.current();
     if (scope?.key !== binding.world || scope.revision !== binding.revision ||
-        uuid(bot.player?.uuid ?? bot._client.uuid) !== binding.recipient) return;
+        uuid(bot.player?.uuid ?? bot._client.uuid) !== binding.recipient) return false;
     const actor = bot.entities?.[binding.entityId];
-    if (actor && actor !== bot.entity && actor.isValid !== false && actor.id === binding.entityId &&
-      uuid(actor.uuid) === binding.projection) return binding.projection;
+    return !!actor && actor !== bot.entity && actor.id !== bot.entity?.id && actor.isValid !== false &&
+      actor.id === binding.entityId && uuid(actor.uuid) === binding.projection;
   }
 
   private readonly gone = (entity: Bot['entity']) => {
+    for (const [speaker,row] of this.names) {
+      if (entity.id === row.entityId && (!entity.uuid || uuid(entity.uuid) === row.projection)) this.names.delete(speaker);
+    }
     for (const [channel,binding] of this.channels) {
       if (entity.id === binding.entityId && (!entity.uuid || uuid(entity.uuid) === binding.projection)) this.forget(channel);
     }
@@ -121,6 +234,8 @@ export class PositionVoiceBindings {
   private readonly reset = () => {
     for (const key of this.channels.keys()) this.forget(key);
     this.captions.clear();
+    this.projections.clear();
+    this.names.clear();
   };
 
   readonly close = () => {

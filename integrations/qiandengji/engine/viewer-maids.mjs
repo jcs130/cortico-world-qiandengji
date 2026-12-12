@@ -154,7 +154,9 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
   let catalogLoad = null;
   const catalogDir = assetsDir ? path.join(assetsDir, 'tlm-bedrock-catalog') : '';
   const records = new Map(); // maidUuid -> record
-  const mountedEntityUuids = new Set(); // entity UUIDs currently mounted with maidAppearanceState
+  // A UUID may have a new live entity ID before the old entityGone arrives.
+  // Only remove an appearance actually installed by this bridge.
+  const mounted = new Map(); // entity UUID -> last mounted payload
   const listeners = new Set();
   const assetCache = new Map(); // sha256 -> Buffer
   const seenChats = new Map(); // dedupe key -> timestamp
@@ -170,8 +172,7 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
             catalog = parsed;
             if (!disposed) {
               for (const payload of snapshot()) {
-                mountedEntityUuids.add(payload.uuid);
-                emit('maidAppearanceState', payload);
+                mount(payload);
               }
             }
           }
@@ -190,27 +191,35 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     }
   };
 
+  const mount = payload => {
+    if (mounted.has(payload.uuid) && JSON.stringify(mounted.get(payload.uuid)) === JSON.stringify(payload)) return;
+    mounted.set(payload.uuid, payload);
+    emit('maidAppearanceState', payload);
+  };
+
   const unmountEntityUuid = uuid => {
-    if (!uuid || !mountedEntityUuids.has(uuid)) return;
-    mountedEntityUuids.delete(uuid);
+    if (!uuid || !mounted.delete(uuid)) return;
     emit('maidAppearanceRemove', { schemaVersion: 1, uuid });
   };
 
+  const matchesEntity = (row, entity) => {
+    if (!entity || entity.isValid === false || typeof entity.uuid !== 'string' || entity === bot.entity) return false;
+    const uuid = entity.uuid.toLowerCase();
+    if (!row.projectedEntityUuid) return row.uuid === uuid;
+    return row.projectedEntityUuid === uuid && (row.projectedEntityId == null || row.projectedEntityId === entity.id);
+  };
+
   const findEntity = row => {
-    let companionMatch = null;
+    const active = mounted.get(row.projectedEntityUuid || row.uuid);
+    if (active?.maidId === row.uuid && matchesEntity(row, bot.entities?.[active.entityId])) return bot.entities[active.entityId];
     for (const entity of Object.values(bot.entities ?? {})) {
-      if (!entity || entity.isValid === false || typeof entity.uuid !== 'string') continue;
-      const eUuid = entity.uuid.toLowerCase();
-      if (eUuid === row.uuid || (row.projectedEntityUuid && eUuid === row.projectedEntityUuid)) return entity;
-      if (!companionMatch && row.name && companionPlayerEntityName(entity) === row.name) {
-        companionMatch = entity;
-      }
+      if (matchesEntity(row, entity)) return entity;
     }
-    return companionMatch;
+    return null;
   };
 
   const buildPayloadForEntity = (row, entity) => {
-    if (!row || row.lifeState === 'dead' || !entity || typeof entity.uuid !== 'string') return null;
+    if (!row || row.lifeState === 'dead' || !matchesEntity(row, entity)) return null;
     const isPlayerProjection = entity.type === 'player';
     if (isPlayerProjection) {
       // Never hide a player-projected companion's real server skin or YSM 3D actor behind a default TLM model.
@@ -272,31 +281,10 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
   };
 
   const findRecordForEntity = entity => {
-    const uuid = typeof entity?.uuid === 'string' ? entity.uuid.toLowerCase() : '';
-    if (uuid && records.has(uuid)) return records.get(uuid);
-    if (uuid) {
-      for (const row of records.values()) {
-        if (row.projectedEntityUuid === uuid) return row;
-      }
-    }
-    const compName = companionPlayerEntityName(entity);
-    if (!compName) return null;
     for (const row of records.values()) {
-      if (row.name === compName) return row;
+      if (matchesEntity(row, entity)) return row;
     }
-    return {
-      uuid,
-      projectedEntityUuid: uuid,
-      projectionKind: entity.type === 'player' ? 'player' : '',
-      name: compName,
-      usesPlayerOrYsm: false,
-      modelCandidates: [],
-      explicitTlmCandidates: [],
-      sitting: false,
-      taskId: null,
-      lifeState: 'alive',
-      updatedAt: now(),
-    };
+    return null;
   };
 
   const emitBound = row => {
@@ -305,8 +293,7 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     const eUuid = entity.uuid.toLowerCase();
     const bound = buildPayloadForEntity(row, entity);
     if (bound) {
-      mountedEntityUuids.add(bound.uuid);
-      emit('maidAppearanceState', bound);
+      mount(bound);
     } else {
       unmountEntityUuid(eUuid);
     }
@@ -317,23 +304,34 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     for (const [k, at] of seenChats) if (ts - at > 3000) seenChats.delete(k);
     const key = `${sender}\0${body}`;
     if (seenChats.has(key)) return false;
+    if (seenChats.size >= 128) seenChats.delete(seenChats.keys().next().value);
     seenChats.set(key, ts);
     return true;
   };
 
   const handleMaidReply = reply => {
-    if (disposed || !reply || !reply.ok || !isObj(reply.data)) return;
+    if (disposed || !reply || !reply.ok || !isObj(reply.data) ||
+        typeof reply.recipientUuid !== 'string' || reply.recipientUuid.toLowerCase() !== selfUuid()?.toLowerCase()) return;
     const d = reply.data;
     const rows = (reply.action === 'list' || reply.action === 'nearby') && Array.isArray(d.maids) ? d.maids.slice(0, 12)
       : ['context', 'lifecycle'].includes(reply.action) ? [d] : [];
     for (const row of rows) {
-      if (!isObj(row) || typeof row.maidId !== 'string' || !UUID.test(row.maidId)) continue;
+      if (!isObj(row) || typeof row.maidId !== 'string' || !UUID.test(row.maidId)
+          || row.maidId.toLowerCase() === reply.recipientUuid.toLowerCase()) continue;
       const uuid = row.maidId.toLowerCase();
       const prev = records.get(uuid);
+      const sampledAt = Date.parse(reply.sampledAt);
+      if (prev && sampledAt < prev.sampledAt) continue;
       const info = extractAppearanceInfo(row);
+      // Partial lifecycle packets omit the projection. Explicit null revokes it.
+      const projectedEntityUuid = Object.hasOwn(row, 'projectedEntityUuid')
+        ? info.projectedEntityUuid : (prev?.projectedEntityUuid ?? '');
       const next = {
         uuid,
-        projectedEntityUuid: info.projectedEntityUuid || prev?.projectedEntityUuid || '',
+        sampledAt: Number.isFinite(sampledAt) ? sampledAt : prev?.sampledAt,
+        projectedEntityUuid,
+        projectedEntityId: Number.isSafeInteger(row.projectedEntityId) ? row.projectedEntityId
+          : projectedEntityUuid === prev?.projectedEntityUuid ? prev?.projectedEntityId : undefined,
         projectionKind: info.projectionKind || prev?.projectionKind || '',
         appearanceType: info.hasAppearanceField ? info.appearanceType : (prev?.appearanceType ?? ''),
         ysmModelId: info.hasAppearanceField ? info.ysmModelId : (prev?.ysmModelId ?? ''),
@@ -349,14 +347,14 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
       };
       if (records.size < 32 || records.has(uuid)) {
         records.set(uuid, next);
-        if (next.lifeState === 'dead') {
-          mountedEntityUuids.delete(uuid);
-          emit('maidAppearanceRemove', { schemaVersion: 1, uuid });
-          if (next.projectedEntityUuid && next.projectedEntityUuid !== uuid) {
-            mountedEntityUuids.delete(next.projectedEntityUuid);
-            emit('maidAppearanceRemove', { schemaVersion: 1, uuid: next.projectedEntityUuid });
+        for (const [boundUuid, bound] of mounted) {
+          if (bound.maidId === uuid && (next.lifeState === 'dead' || boundUuid !== (projectedEntityUuid || uuid)
+              || (projectedEntityUuid && next.projectedEntityId != null && next.projectedEntityId !== bound.entityId
+                && !matchesEntity(next, bot.entities?.[next.projectedEntityId])))) {
+            unmountEntityUuid(boundUuid);
           }
-        } else {
+        }
+        if (next.lifeState !== 'dead') {
           void loadCatalog();
           emitBound(next);
         }
@@ -365,10 +363,10 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     if (reply.action === 'chat-result' && d.status === 'replied' && typeof d.maidId === 'string' && onChat) {
       const uuid = d.maidId.toLowerCase();
       const obs = isObj(d.observation) ? d.observation : {};
-      const spoken = cleanText(obs.reply, 400);
-      if (spoken) {
-        const sender = records.get(uuid)?.name || cleanText(obs.maidName, 64) || '伙伴';
-        if (recordChatDedupe(sender, spoken)) {
+      const spoken = cleanText(obs.reply, 500);
+      const sender = records.get(uuid)?.name;
+      if (spoken && sender && d.operationId === reply.requestId && obs.maidId === d.maidId) {
+        if (recordChatDedupe(uuid, spoken)) {
           onChat({
             kind: 'chat',
             sender,
@@ -397,10 +395,6 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
       if (reply) handleMaidReply(reply);
       return;
     }
-    // Dedupe public [附近·女仆] or <肥鱼> caption against chat-result so Web Viewer never shows double lines.
-    const pub = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,400})$/u.exec(raw.trimStart())
-      ?? /^<([^>\r\n]{1,64})>\s+([^\r\n]{1,400})$/u.exec(raw.trimStart());
-    if (pub) recordChatDedupe(pub[1].trim(), pub[2].trim());
   };
 
   const onEntitySpawn = entity => {
@@ -409,8 +403,7 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     void loadCatalog();
     const bound = buildPayloadForEntity(row, entity);
     if (bound) {
-      mountedEntityUuids.add(bound.uuid);
-      emit('maidAppearanceState', bound);
+      mount(bound);
     } else if (typeof entity?.uuid === 'string') {
       unmountEntityUuid(entity.uuid.toLowerCase());
     }
@@ -419,24 +412,24 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
   const onEntityGone = entity => {
     const uuid = typeof entity?.uuid === 'string' ? entity.uuid.toLowerCase() : '';
     if (!uuid) return;
-    if (mountedEntityUuids.delete(uuid) || records.has(uuid)) {
-      emit('maidAppearanceRemove', { schemaVersion: 1, uuid });
-    }
+    const current = bot.entities?.[entity.id];
+    if (current && current !== entity && current.isValid !== false && current.uuid?.toLowerCase() === uuid) return;
+    if (mounted.get(uuid)?.entityId === entity.id) unmountEntityUuid(uuid);
   };
 
   const reset = () => {
     epoch = randomUUID();
-    mountedEntityUuids.clear();
+    mounted.clear();
+    seenChats.clear();
     emit('maidAppearanceReset', { schemaVersion: 1 });
     for (const payload of snapshot()) {
-      mountedEntityUuids.add(payload.uuid);
-      emit('maidAppearanceState', payload);
+      mount(payload);
     }
   };
 
   const onPlayerSkin = player => {
     const uuid = typeof player?.uuid === 'string' ? player.uuid.toLowerCase() : '';
-    if (!uuid || !mountedEntityUuids.has(uuid)) return;
+    if (!uuid || !mounted.has(uuid)) return;
     const entity = Object.values(bot.entities ?? {}).find(
       e => e && e.isValid !== false && typeof e.uuid === 'string' && e.uuid.toLowerCase() === uuid,
     );
@@ -459,15 +452,6 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
       const bound = buildPayload(row);
       if (bound) byEntityUuid.set(bound.uuid, bound);
     }
-    for (const entity of Object.values(bot.entities ?? {})) {
-      if (!entity || entity.isValid === false || typeof entity.uuid !== 'string') continue;
-      const eUuid = entity.uuid.toLowerCase();
-      if (byEntityUuid.has(eUuid)) continue;
-      const compName = companionPlayerEntityName(entity);
-      if (!compName) continue;
-      const bound = buildPayloadForEntity(findRecordForEntity(entity), entity);
-      if (bound) byEntityUuid.set(eUuid, bound);
-    }
     return [...byEntityUuid.values()];
   };
 
@@ -479,14 +463,20 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     return false;
   };
 
-  const isKnownCompanionName = name => {
-    for (const row of records.values()) {
-      if (row.name === name) return true;
+  const caption = (sender, body, explicit) => {
+    const rows = [...records.values()].filter(row => row.name === sender && row.lifeState !== 'dead');
+    // Only mark a line delivered at the actual viewer sink. The raw message
+    // observer can fire before this classifier, or after the structured reply.
+    if (rows.length === 1) {
+      if (!recordChatDedupe(rows[0].uuid, body)) return 'suppress';
+    } else if (!explicit) {
+      // An observed companion nametag can label the HUD only. Never infer a
+      // model binding, ownership, ASR speaker or response permission from it.
+      const visible = Object.values(bot.entities ?? {}).filter(entity => companionPlayerEntityName(entity) === sender);
+      if (visible.length !== 1 || rows.length > 1) return null;
+      if (!recordChatDedupe(visible[0].uuid, body)) return 'suppress';
     }
-    for (const entity of Object.values(bot.entities ?? {})) {
-      if (companionPlayerEntityName(entity) === name) return true;
-    }
-    return false;
+    return { kind: 'chat', sender, body, text: `[伙伴] ${sender}: ${body}`, senderKind: 'companion' };
   };
 
   /**
@@ -504,15 +494,15 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
       const sender = maidMatch[1].trim();
       const body = maidMatch[2].trim();
       if (sender && body) {
-        return { kind: 'chat', sender, body, text: `[伙伴] ${sender}: ${body}`, senderKind: 'companion' };
+        return caption(sender, body, true);
       }
     }
     const angleMatch = /^<([^>\r\n]{1,64})>\s+([^\r\n]{1,500})$/u.exec(trimmed);
     if (angleMatch) {
       const sender = angleMatch[1].trim();
       const body = angleMatch[2].trim();
-      if (sender && body && !isKnownPlayerName(sender) && isKnownCompanionName(sender)) {
-        return { kind: 'chat', sender, body, text: `[伙伴] ${sender}: ${body}`, senderKind: 'companion' };
+      if (sender && body && !isKnownPlayerName(sender) && sender.toLowerCase() !== bot.username?.toLowerCase()) {
+        return caption(sender, body, false);
       }
     }
     return null;
@@ -543,7 +533,7 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
       listeners.add(fn);
       fn('maidAppearanceReset', { schemaVersion: 1 });
       for (const row of snapshot()) {
-        mountedEntityUuids.add(row.uuid);
+        mounted.set(row.uuid, row);
         fn('maidAppearanceState', row);
       }
       return () => listeners.delete(fn);
@@ -560,7 +550,7 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
       bot.off('playerUpdated', onPlayerSkin);
       bot.off('respawn', reset);
       records.clear();
-      mountedEntityUuids.clear();
+      mounted.clear();
       listeners.clear();
       assetCache.clear();
       seenChats.clear();

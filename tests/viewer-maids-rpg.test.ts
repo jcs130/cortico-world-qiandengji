@@ -47,6 +47,77 @@ describe('Qiandengji Web Viewer maid bridge & RPG skills state', () => {
     expect(merged2.rpg).toMatchObject({ className: '骑士（坦克）', level: 18, balance: 1444 });
   });
 
+  function projectionFixture() {
+    const owner = '10000000-0000-4000-8000-000000000001';
+    const maidId = '20000000-0000-4000-8000-000000000001';
+    const actor = {id:4,uuid:'30000000-0000-4000-8000-000000000001',name:'allay',isValid:true};
+    const bot = Object.assign(new EventEmitter(), {
+      player:{uuid:owner}, _client:Object.assign(new EventEmitter(),{uuid:owner}),
+      entities:{4:actor} as Record<number,typeof actor>,
+    });
+    const chats:unknown[]=[];
+    const bridge=createViewerMaidBridge(bot as never,{onChat:msg=>chats.push(msg)});
+    const events:Array<[string,any]>=[];
+    bridge.subscribeSocket({emit:(name:string,row:unknown)=>events.push([name,row])} as never);
+    const send=(data:Record<string,unknown>,action='context',sampledAt='2026-11-01T12:01:00Z')=>seedMaidReply(bot as never,{
+      schema:1,protocol:'qiandengji-maids/v1',recipientUuid:owner,action,requestId:'sample',ok:true,
+      sampledAt,data:{ownerId:owner,maidId,name:'同行者',...data},
+    });
+    send({projectedEntityUuid:actor.uuid,projectedEntityId:actor.id});
+    return {send,events,bridge,bot,actor,maidId,chats};
+  }
+
+  it('ignores stale removals after a tracked body respawns, without keeping a removed body on screen',()=>{
+    const {bot,actor,send,events,bridge}=projectionFixture();
+    try {
+      const next={...actor,id:5};
+      bot.entities[5]=next;
+      send({projectedEntityUuid:next.uuid,projectedEntityId:next.id});
+      bot.emit('entitySpawn',next);
+      bot.emit('entityGone',actor);
+      send({lifeState:'dead'},'lifecycle','2026-11-01T12:00:00Z');
+      expect(events.filter(([name])=>name==='maidAppearanceRemove')).toHaveLength(0);
+      expect(events.filter(([name])=>name==='maidAppearanceState').map(([,p])=>p.entityId)).toEqual([4,5]);
+      expect(bridge.snapshot()).toMatchObject([{entityId:5}]);
+      next.isValid=false;
+      bot.emit('entityGone',next);
+      send({lifeState:'dead'});
+      expect(events.filter(([name])=>name==='maidAppearanceRemove')).toHaveLength(1);
+      expect(bridge.snapshot()).toEqual([]);
+    } finally {bridge.dispose();}
+  });
+
+  it('revokes a projection explicitly, without matching a different player by display name',()=>{
+    const {bot,actor,send,events,bridge}=projectionFixture();
+    try {
+      const stranger={...actor,id:8,uuid:'40000000-0000-4000-8000-000000000001',type:'player',username:'[伙伴] 同行者'};
+      bot.entities[8]=stranger;
+      bot.emit('entitySpawn',stranger);
+      send({projectedEntityId:null,projectedEntityUuid:null});
+      bot.emit('entitySpawn',actor);
+      expect(events.filter(([name])=>name==='maidAppearanceRemove')).toHaveLength(1);
+      expect(bridge.snapshot()).toEqual([]);
+    } finally {bridge.dispose();}
+  });
+
+  it.each(['caption','receipt'])('deduplicates a companion HUD line when %s arrives first',first=>{
+    const {bot,send,bridge,maidId,chats}=projectionFixture();
+    try {
+      const caption=()=>{
+        bot.emit('message','<同行者> 你好','system');
+        return bridge.classifySystemChat?.('<同行者> 你好');
+      };
+      const receipt=()=>send({operationId:'sample',status:'replied',observation:{maidId,reply:'你好'}},'chat-result');
+      if(first==='caption'){
+        expect(caption()).toMatchObject({sender:'同行者'});
+        receipt(); expect(chats).toHaveLength(0);
+      } else {
+        receipt(); expect(chats).toHaveLength(1);
+        expect(caption()).toBe('suppress');
+      }
+    } finally {bridge.dispose();}
+  });
+
   it('seeds maid appearance into viewer sockets, serves verified TLM bundle, and forwards companion chat replies', async () => {
     const owner = '822d173a-7181-3b9b-be60-804f29b24ecc';
     const maidId = 'af86ae0c-c524-467b-a28c-8da5af88d45e';

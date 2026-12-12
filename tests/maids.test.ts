@@ -110,11 +110,45 @@ it.each(['caption-first','typed-first','typed-late'])('forwards one native utter
     f.emit();
     if(order==='typed-late')await vi.advanceTimersByTimeAsync(800);
     if(order!=='typed-first')f.structured('speech-001');
+    f.emit(); // A second transport may deliver the same caption again.
     await vi.advanceTimersByTimeAsync(450);
     expect(f.pushEvent).toHaveBeenCalledTimes(1);
     const [event]=f.pushEvent.mock.calls[0] as unknown as [{meta:Record<string,unknown>}];
     expect(event.meta.chatRoutingSource).toBe(order==='typed-late'?'native-maid-scene':'native-maid-reply');
   }finally{f.dispose();vi.useRealTimers();}
+});
+
+it('does not promote a stale roster name or a player collision into a replyable companion chat',async()=>{
+  vi.useFakeTimers();
+  const f=maidSpeechFixture();
+  try {
+    f.bot.entities[2].isValid=false;
+    f.emit();
+    f.bot.entities[2].isValid=true;
+    Object.assign(f.bot,{players:{'同行者':{username:'同行者'}}});
+    f.emit('[MC 系统] <同行者> 你好');
+    await vi.advanceTimersByTimeAsync(450);
+    expect(f.pushEvent).toHaveBeenCalledTimes(2);
+    for(const [event] of f.pushEvent.mock.calls as unknown as [{meta:Record<string,unknown>}][]) {
+      expect(event.meta.senderKind).not.toBe('companion');
+      expect(event.meta.replyEligibility).not.toBe('eligible');
+    }
+  } finally {f.dispose();vi.useRealTimers();}
+});
+
+it('keeps ambient acknowledgments passive even if a structured reply supersedes the caption',async()=>{
+  vi.useFakeTimers();
+  const f=maidSpeechFixture();
+  try{
+    const body='这只僵尸倒下了，干得漂亮！';
+    f.emit('[MC 系统] <同行者> '+body);
+    (f.engine as any).observeMaidReply(reply('chat-result',{maidId:id,operationId:'ambient-1',status:'replied',
+      observation:{maidId:id,conversation:'nearby_visitor',reply:body}},'ambient-1'));
+    await vi.advanceTimersByTimeAsync(450);
+    expect(f.pushEvent).toHaveBeenCalledTimes(1);
+    expect(f.pushEvent).toHaveBeenCalledWith(expect.objectContaining({type:'minecraft.event',
+      meta:expect.objectContaining({replyEligibility:'system'})}),expect.objectContaining({trigger:'piggyback'}));
+  } finally {f.dispose();vi.useRealTimers();}
 });
 
 it('does not promote an untrusted or unloaded speaker caption, or forward one after changing worlds',async()=>{

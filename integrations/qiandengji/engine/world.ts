@@ -30,6 +30,8 @@ import { watchAgentFriendFlight } from './agentfriend-flight.ts';
 import { trialBodyState, TRIAL_DOWNED_REASON } from './trial-body-state.ts';
 import { TacticalMinecraftWorld, COMBAT_TACTIC_TOOL, BATTLEFIELD_CHANNEL } from 'agent-mc-world/tactics';
 export const SERVER_QUERY_DECLARATION = serverQueryTool(QIANDENGJI_SERVER_QUERIES);
+const isAmbientMaidCaption = (body: unknown) => typeof body === 'string'
+  && /^这只[^，。！？?!\r\n]{1,120}倒下了，干得漂亮！$/u.test(body);
 type MaidWrite = {
   entry: MaidCommand;
   reply?: MaidReply;
@@ -64,6 +66,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   protected extensionPositionVoiceSpeaker(bot: Bot, channelUuid: string): string | undefined {
     return this.voiceBindings?.resolve(bot,channelUuid);
   }
+  protected extensionPositionVoiceIdentity(bot: Bot, uuid: string): {name:string} | null | undefined {
+    return this.voiceBindings?.identity(bot,uuid,speaker => this.maids.identity(speaker)?.name);
+  }
   private lastSelfOnlyHint?: { generation: number; revision: number; at: number };
   private lastNearbyRelay?: { text: string; worldRevision: number; connectionGeneration: number; at: number };
   constructor(options: MinecraftWorldOptions) { const tactics = new CombatSpells(new CombatTacticBook(options.dataDir ? join(options.dataDir,'minecraft-combat-tactics.json') : null)); super(options, tactics); this.combatSpells = tactics; }
@@ -95,9 +100,15 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       && hasExecutionFeedbackContext(text, feedback)) {
       const world = readWorldIdentity(bot);
       if (world.key) {
-        const current = new Set(Object.values(bot.entities).flatMap(entity =>
-          entity.isValid !== false && typeof entity.uuid === 'string' ? [entity.uuid.toLowerCase()] : []));
-        const dialogue = this.maids.nearbySceneSpeech(text, current);
+        const current = this.voiceBindings?.captionSpeakers() ?? new Set<string>();
+        for (const entity of Object.values(bot.entities)) {
+          if (entity === bot.entity || entity.isValid === false || typeof entity.uuid !== 'string') continue;
+          current.add(entity.uuid.toLowerCase());
+        }
+        const angle = /^\[MC (?:系统|插件)\] <([^>\r\n]{1,64})>\s/u.exec(text)?.[1].trim().toLowerCase();
+        const playerCollision = angle && (angle === bot.username?.toLowerCase()
+          || Object.keys(bot.players ?? {}).some(account => account.toLowerCase() === angle));
+        const dialogue = !playerCollision && this.maids.nearbySceneSpeech(text, current);
         if (dialogue) this.voiceBindings?.noteCaption(dialogue.meta.senderUuid);
         if (dialogue && this.maids.queueSceneSpeech(JSON.stringify([world.key,world.revision]),dialogue,()=>{
           const live = readWorldIdentity(bot);
@@ -105,7 +116,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           const {executionFeedback: _feedback,...meta}=options?.meta??{};
           const maidName = typeof dialogue.meta.from === 'string' ? dialogue.meta.from : undefined;
           // An ambient defeat caption is not a question, a direct address or a kill receipt.
-          if (typeof dialogue.meta.body === 'string' && /^这只[^，。！？?!\r\n]{1,120}倒下了，干得漂亮！$/u.test(dialogue.meta.body)) {
+          if (isAmbientMaidCaption(dialogue.meta.body)) {
             super.emit('minecraft.event', dialogue.text, false, {trigger:'piggyback',
               meta:{...dialogue.meta, channel:'system', replyEligibility:'system', deliveryWorld:world,
                 deliveryWorldKey:world.key, companionSpeech:{kind:'ambient-caption',originalSha256:feedback.originalSha256}}}, dialogue.senderKey);
@@ -282,6 +293,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       data:{...outcome?.data,maidOperation:operation},...(['not_dispatched','unknown'].includes(status ?? '') ? {failed:true as const} : {})};
   }
 protected observeMaidReply(reply:MaidReply):void {
+    this.voiceBindings?.observeNearby(reply);
     seedMaidReply(this.bridge?.bot, reply);
     const original=this.maidWrites.get(reply.requestId);
     if (!reply.ok && original && matchesMaidReply(reply,original.entry))
@@ -292,6 +304,11 @@ protected observeMaidReply(reply:MaidReply):void {
       this.voiceBindings?.noteCaption(dialogue.meta.senderUuid);
       const world=readWorldIdentity(this.bridge?.bot),scope=JSON.stringify([world.key,world.revision]);
       if(this.maids.acceptTypedSpeech(scope,dialogue)) {
+        if (isAmbientMaidCaption(dialogue.meta.body)) {
+          this.emit('minecraft.event',dialogue.text,false,{trigger:'piggyback',meta:{...dialogue.meta,...notice.meta,
+            channel:'system',replyEligibility:'system',companionSpeech:{kind:'ambient-caption'}}},dialogue.senderKey);
+          return;
+        }
         const maidName = typeof dialogue.meta.from === 'string' ? dialogue.meta.from : undefined;
         this.noteDirectChatAddress(maidName, 'public');
         this.emit('minecraft.chat',dialogue.text,true,{trigger:'flush',meta:{...dialogue.meta,...notice.meta,replyEligibility:'eligible'}},dialogue.senderKey);
