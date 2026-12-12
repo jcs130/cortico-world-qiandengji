@@ -3,6 +3,7 @@ import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
+import { OccupiedSiteTracker } from './occupied-sites.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 import {ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
 import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
@@ -44,6 +45,7 @@ protected readonly combatSpells: CombatSpells;
 protected arenaFloor: { floor: number; total: number } | null = null;
 protected readonly trialSearch = new TrialSearchState();
   private adventureGatherings?: AdventureGatherings;
+  protected readonly occupiedSites = new OccupiedSiteTracker();
 protected readonly observedCommands = new ObservedCommandCatalog();
 protected readonly nativeRpg = new NativeRpgState();
 protected readonly chatPolicy = new ChatPolicyState();
@@ -351,9 +353,17 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (/第\s*(\d+)\s*\/\s*\1\s*层已通关/.test(text)) this.arenaFloor=null;
     return false;
   }
+  protected override queryServer(args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome> {
+    if ((args.query === 'dungeon.status' || args.query === 'dungeon.info')
+      && Array.isArray(args.arguments) && typeof args.arguments[0] === 'string') {
+      this.occupiedSites.noteStatusChecked(args.arguments[0]);
+    }
+    return super.queryServer(args, signal);
+  }
   protected override extensionServerFeedback(text: string): void {
     this.combatSpells.noteTargetFeedback(text);
     this.trialSearch.observe(text,this.bridge?.bot?.username??'');
+    this.occupiedSites.observe(text);
     if (text.startsWith('MC_COACH ')) {
       (this.adventureGatherings ??= new AdventureGatherings()).observe(text,this.bridge?.bot?.player?.uuid??this.bridge?.bot?._client?.uuid);
     }
@@ -385,6 +395,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const currentTrial=this.trialSearch.facts();
     const preparedSkillWithoutRule=this.preparedRuleGap();
     const gatherings=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.adventureGatherings?.current() ?? [];
+    const occupiedRevisit=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.occupiedSites.due();
     const companions=this.maids.decisionSummary(Date.now(),Array.isArray(observations)?observations as IdentityObservation[]:[],facts.decisionBoundary);
     const nameCounts=new Map<string,number>();
     const observedNames=new Set<string>();
@@ -403,8 +414,12 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       parts=[{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
+        {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
+          const mins=Math.max(1,Math.round((Date.now()-s.observedAt)/60_000));
+          return `${s.label} (${s.siteId}${s.task?`, 委托 ${s.task}`:''}) 于 ${mins} 分钟前因其他队伍占用暂时避让；当前空闲时可用 mc_query {"query":"dungeon.status","arguments":["${s.siteId}"]} 复查是否已空闲并继续收尾。`;
+        }).join(' '):''},
         {key:'communication',text:this.chatPolicy.brief()}].filter(p=>p.text);
-    return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'companions','nativeRpg','communication','currentTrial','adventureGatherings'])],
+    return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites'])],
       ...(facts.executionPartKeys?{executionPartKeys:[...new Set([...facts.executionPartKeys,'currentTrial'])]}:{}),
       text: [...companionParts.map(p=>p.text),facts.text,...parts.map(p=>p.text)].join('\n'),
       ...(facts.parts ? { parts: [...companionParts, ...facts.parts, ...parts] } : {}),
@@ -414,6 +429,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         ...(nearbyRelayResponse ? { nearbyRelayResponse } : {}),
         ...(preparedSkillWithoutRule?{preparedSkillWithoutRule}:{}),
         ...(gatherings.length?{adventureGatherings:gatherings}:{}),
+        ...(occupiedRevisit.length?{occupiedSiteRevisit:occupiedRevisit}:{}),
         ...(companions.length?{companionObservations:companions}:{})}}}:{}) };
   }
   protected override extensionChatAudience(text:string,rendered?:string,direction:'incoming'|'outgoing'='outgoing'){
@@ -469,6 +485,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionRespawn() { this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
   protected override attachExtension(bot: Bot) {
     this.adventureGatherings = undefined;
+    this.occupiedSites.reset();
     this.maidPort?.close();this.maidPort=null;this.maids.reset();
     this.maidWrites.clear();
     this.releaseMaidIdentity?.();
@@ -484,7 +501,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     };
     bot._client.on('custom_payload',onMaid);
     bot._client.once('end',()=>{bot._client.off('custom_payload',onMaid);port?.close();releaseIdentity();
-      if(this.releaseMaidIdentity===releaseIdentity){this.releaseMaidIdentity=null;this.maidPort=null;this.maids.reset();this.maidWrites.clear();this.adventureGatherings=undefined;}});
+      if(this.releaseMaidIdentity===releaseIdentity){this.releaseMaidIdentity=null;this.maidPort=null;this.maids.reset();this.maidWrites.clear();this.adventureGatherings=undefined;this.occupiedSites.reset();}});
     this.nativeRpg.reset();
     this.chatPolicy.reset();
     this.observedCommands.clear();
@@ -504,6 +521,30 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
     return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps);
+  }
+  protected override extensionAdmissionNote(steps: readonly SkillCall[]): string | null {
+    const bot = this.bridge?.bot;
+    const pos = bot?.entity?.position;
+    if (!pos) return null;
+    const curDim = String(bot.game?.dimension ?? '').replace(/^minecraft:/, '');
+    let maxDist = 0;
+    for (const step of steps) {
+      if (step.skill !== 'goto') continue;
+      const stepDim = typeof (step as { dimension?: unknown }).dimension === 'string'
+        ? String((step as { dimension?: string }).dimension).replace(/^minecraft:/, '')
+        : '';
+      if (curDim && stepDim && stepDim !== curDim) continue;
+      const at = (step as { at?: unknown }).at;
+      if (!Array.isArray(at) || (at.length !== 2 && at.length !== 3)) continue;
+      const x = typeof at[0] === 'number' && Number.isFinite(at[0]) ? at[0] : null;
+      const zRaw = at.length === 2 ? at[1] : at[2];
+      const z = typeof zRaw === 'number' && Number.isFinite(zRaw) ? zRaw : null;
+      if (x === null || z === null) continue;
+      const dist = Math.hypot(x - pos.x, z - pos.z);
+      if (dist > maxDist) maxDist = dist;
+    }
+    if (maxDist < 500) return null;
+    return `[千灯纪长途提示] 这一单包含直线约 ${Math.round(maxDist)} 格的长途步行；本服支持公共传送点与远征传送，出发前可先用 mc_command {"action":"run","command":"/mycli waypoint"} 核对就近传送点，或按委托提示使用 /mycli guild travel <ID> 直达。`;
   }
   protected override createBridge(options: ConstructorParameters<typeof QiandengjiBridge>[0]) { return new QiandengjiBridge(options); }
 }
