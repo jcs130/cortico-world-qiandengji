@@ -133,14 +133,62 @@ describe('Qiandengji Web Viewer maid bridge & RPG skills state', () => {
     }
   });
 
-  it('binds Qiandengji player-projected companion NPCs (§b[伙伴] §f肥鱼) by live entity UUID even before maid list arrives', async () => {
+  it('preserves player skins & YSM headroom for player-projected companions (肥鱼 & 结衣) without fallback Reimu overwrite', async () => {
     const owner = '822d173a-7181-3b9b-be60-804f29b24ecc';
-    const npcUuid = 'e1f6f2b0-5944-3801-8aab-34d5870d6876';
+    const feiyuMaidId = 'af86ae0c-c524-467b-a28c-8da5af88d45e';
+    const feiyuNpcUuid = 'e1f6f2b0-5944-2801-8aab-34d5870d6876';
+    const yuiNpcUuid = 'd016043b-9982-219f-aea1-34d14df4163d';
+    const skinProp = (url: string) => [{
+      name: 'textures',
+      value: Buffer.from(JSON.stringify({ textures: { SKIN: { url, metadata: { model: 'slim' } } } }), 'utf8').toString('base64'),
+    }];
     const bot = Object.assign(new EventEmitter(), {
       player: { uuid: owner },
+      players: {
+        '§b[伙伴] §f肥鱼': {
+          uuid: feiyuNpcUuid,
+          properties: skinProp('http://textures.mymc.net/texture/f59da9a5d77d99c45d77cf89e4b645d36d632226e229ada17e6f0c0fa6b87647'),
+        },
+        '§b[伙伴] §f结衣': {
+          uuid: yuiNpcUuid,
+          properties: skinProp('http://textures.mymc.net/texture/d8c68d4b05a1b147b51b68148038f81f07d3413f2b1ec24acc2e1ed6fa76573a'),
+        },
+      },
       _client: Object.assign(new EventEmitter(), { uuid: owner }),
       entities: {
-        89300: { id: 89300, type: 'player', name: 'player', username: '§b[伙伴] §f肥鱼', uuid: npcUuid, isValid: true },
+        89300: { id: 89300, type: 'player', name: 'player', username: '§b[伙伴] §f肥鱼', uuid: feiyuNpcUuid, isValid: true },
+        89301: { id: 89301, type: 'player', name: 'player', username: '§b[伙伴] §f结衣', uuid: yuiNpcUuid, isValid: true },
+      },
+    });
+    seedMaidReply(bot as never, {
+      schema: 1 as const,
+      protocol: 'qiandengji-maids/v1' as const,
+      recipientUuid: owner,
+      action: 'nearby',
+      requestId: 'req-nearby-1',
+      ok: true,
+      sampledAt: new Date().toISOString(),
+      data: {
+        maids: [{
+          maidId: feiyuMaidId,
+          name: '肥鱼',
+          owned: true,
+          projectedEntityId: 89300,
+          projectedEntityUuid: feiyuNpcUuid,
+          projectionKind: 'player',
+          projectedDisplayName: '§b[伙伴] §f肥鱼',
+          appearance: {
+            type: 'player_skin_avatar',
+            modelId: 'qd_dafeiyu',
+            tlmModelId: 'touhou_little_maid:hakurei_reimu',
+            ysmModelId: 'qd_dafeiyu',
+            texture: 'pearl',
+            fallbackModelId: 'touhou_little_maid:hakurei_reimu',
+            playerSkinId: 'afu_dafeiyu',
+            playerSkinLabel: '大肥鱼 · 蓝色鲸鱼娘',
+            playerSkinTextureUrl: 'http://textures.mymc.net/texture/f59da9a5d77d99c45d77cf89e4b645d36d632226e229ada17e6f0c0fa6b87647',
+          },
+        }],
       },
     });
     const assetsDir = 'I:\\Cormy\\assets\\live-viewer\\1.21.1';
@@ -152,12 +200,36 @@ describe('Qiandengji Web Viewer maid bridge & RPG skills state', () => {
       const unsub = bridge.subscribeSocket(socket as never);
       await new Promise(r => setTimeout(r, 30));
       const states = emitted.filter(([n]) => n === 'maidAppearanceState').map(([, p]) => p);
-      expect(states.length).toBeGreaterThanOrEqual(1);
-      expect(states.at(-1)).toMatchObject({ uuid: npcUuid, entityId: 89300, name: '肥鱼' });
-      if (hasCatalog) {
-        expect(states.at(-1).asset).toMatchObject({ available: true, format: 'tlm-bedrock-original' });
-      }
-      // Scoped system-chat classifier: suppresses QD_*, promotes known maid <肥鱼>, NEVER mislabels <Server> or real players
+      // Neither player-projected companion should be overwritten with default Reimu TLM model!
+      expect(states).toEqual([]);
+      expect(bridge.snapshot()).toEqual([]);
+
+      // Also verify context with appearance.type='ysm' + fallbackModelId does NOT trigger fallback Reimu
+      seedMaidReply(bot as never, {
+        schema: 1 as const,
+        protocol: 'qiandengji-maids/v1' as const,
+        recipientUuid: owner,
+        action: 'context',
+        requestId: 'req-ctx-ysm',
+        ok: true,
+        sampledAt: new Date().toISOString(),
+        data: {
+          maidId: feiyuMaidId,
+          name: '肥鱼',
+          lifeState: 'alive',
+          modelId: 'touhou_little_maid:hakurei_reimu',
+          appearance: {
+            type: 'ysm',
+            modelId: '大肥鱼.ysm',
+            texture: 'texture',
+            fallbackModelId: 'touhou_little_maid:hakurei_reimu',
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 20));
+      expect(emitted.filter(([n]) => n === 'maidAppearanceState')).toEqual([]);
+
+      // Scoped system-chat classifier still recognizes BOTH 肥鱼 and 结衣, suppresses QD_*, never mislabels <Server>
       expect(bridge.classifySystemChat?.('QD_MAID {"schemaVersion":1}')).toBe('suppress');
       expect(bridge.classifySystemChat?.('<肥鱼> 欢迎回来！')).toEqual({
         kind: 'chat',
@@ -166,8 +238,94 @@ describe('Qiandengji Web Viewer maid bridge & RPG skills state', () => {
         text: '[伙伴] 肥鱼: 欢迎回来！',
         senderKind: 'companion',
       });
+      expect(bridge.classifySystemChat?.('<结衣> 早上好！')).toEqual({
+        kind: 'chat',
+        sender: '结衣',
+        body: '早上好！',
+        text: '[伙伴] 结衣: 早上好！',
+        senderKind: 'companion',
+      });
       expect(bridge.classifySystemChat?.('<Server> Restarting soon')).toBeNull();
       expect(bridge.classifySystemChat?.('<[VIP] Alice> hi')).toBeNull();
+      unsub();
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('mounts explicit TLM model on skinless player-projected maid and unmounts cleanly if upgraded to player_skin_avatar', async () => {
+    const owner = '822d173a-7181-3b9b-be60-804f29b24ecc';
+    const maidId = '11111111-2222-3333-4444-555555555555';
+    const npcUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const assetsDir = 'I:\\Cormy\\assets\\live-viewer\\1.21.1';
+    const hasCatalog = existsSync(`${assetsDir}\\tlm-bedrock-catalog\\catalog.json`);
+    if (!hasCatalog) return;
+    const bot = Object.assign(new EventEmitter(), {
+      player: { uuid: owner },
+      players: {},
+      _client: Object.assign(new EventEmitter(), { uuid: owner }),
+      entities: {
+        777: { id: 777, type: 'player', name: 'player', username: '§b[伙伴] §f铃仙', uuid: npcUuid, isValid: true },
+      },
+    });
+    const bridge = createViewerMaidBridge(bot as never, { assetsDir });
+    try {
+      const emitted: Array<[string, any]> = [];
+      const socket = { emit: (name: string, payload: unknown) => emitted.push([name, payload]) };
+      const unsub = bridge.subscribeSocket(socket as never);
+      await new Promise(r => setTimeout(r, 30));
+      // Before any explicit TLM reply, do NOT slap fallback Reimu onto a player entity
+      expect(emitted.filter(([n]) => n === 'maidAppearanceState')).toEqual([]);
+
+      // Explicit non-YSM TLM model without player skin -> mounts exact TLM model
+      seedMaidReply(bot as never, {
+        schema: 1 as const,
+        protocol: 'qiandengji-maids/v1' as const,
+        recipientUuid: owner,
+        action: 'context',
+        requestId: 'req-tlm-1',
+        ok: true,
+        sampledAt: new Date().toISOString(),
+        data: {
+          maidId,
+          name: '铃仙',
+          lifeState: 'alive',
+          projectedEntityUuid: npcUuid,
+          modelId: 'authors_and_credits:wine_fox_maid',
+        },
+      });
+      await new Promise(r => setTimeout(r, 20));
+      const mounted = emitted.filter(([n]) => n === 'maidAppearanceState').map(([, p]) => p);
+      expect(mounted.length).toBeGreaterThanOrEqual(1);
+      expect(mounted.at(-1)).toMatchObject({ uuid: npcUuid, modelId: 'authors_and_credits:wine_fox_maid' });
+
+      // Subsequent nearby reply upgrades to player_skin_avatar -> emits maidAppearanceRemove
+      seedMaidReply(bot as never, {
+        schema: 1 as const,
+        protocol: 'qiandengji-maids/v1' as const,
+        recipientUuid: owner,
+        action: 'nearby',
+        requestId: 'req-nearby-upgrade',
+        ok: true,
+        sampledAt: new Date().toISOString(),
+        data: {
+          maids: [{
+            maidId,
+            name: '铃仙',
+            projectedEntityUuid: npcUuid,
+            projectionKind: 'player',
+            appearance: {
+              type: 'player_skin_avatar',
+              modelId: 'qd_reisen',
+              tlmModelId: 'touhou_little_maid:hakurei_reimu',
+              playerSkinTextureUrl: 'http://textures.mymc.net/texture/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            },
+          }],
+        },
+      });
+      const removes = emitted.filter(([n]) => n === 'maidAppearanceRemove').map(([, p]) => p);
+      expect(removes).toContainEqual({ schemaVersion: 1, uuid: npcUuid });
+      expect(bridge.snapshot()).toEqual([]);
       unsub();
     } finally {
       bridge.dispose();
