@@ -1,4 +1,5 @@
 import type { ServerQueryDefinition } from 'agent-mc-world/extension';
+import { housingReply } from './housing.ts';
 import { nativeRpgMessage, readNativeRpgStatus, readNativeSkills, readNativeTalentTree } from './native-rpg.ts';
 import { inventoryBatchPreviews, STORAGE_TRADE_QUERIES } from './storage-trade-query.ts';
 import { TRIAL_ARENA_TRAVEL } from './travel-points.ts';
@@ -296,6 +297,17 @@ const sharedQueries: readonly ServerQueryDefinition[] = [
   ...STORAGE_TRADE_QUERIES,
 ];
 
+function housingStatus(uuid?:string):ServerQueryDefinition {
+  return {
+    id:'housing.status', argumentsSchema:noArguments,
+    description:'只读查询本人住宅地块，按 worldKey、plotId、min/max 选址，未分配或过期不能施工。不会分配或传送。',
+    command:args=>args.length===0?'/mycli housing status --json':null,
+    matchReply(text,args,username) {
+      const d=username && !args.length && housingReply(text,uuid);
+      return d ? {ok:true,data:d} : null;
+    },
+  };
+}
 export function qiandengjiServerQueriesForPlayer(uuid?: string): readonly ServerQueryDefinition[] {
   return [...sharedQueries.map(query => {
     if(!uuid)return query;
@@ -306,7 +318,7 @@ export function qiandengjiServerQueriesForPlayer(uuid?: string): readonly Server
       return match&&object(match.data)&&match.data.subjectUuid===uuid?match:null;
     }};
   }),
-    ...inventoryBatchPreviews(uuid)];
+    ...inventoryBatchPreviews(uuid), housingStatus(uuid)];
 }
 
 /** Static discovery has no player identity. Account-scoped batch receipts

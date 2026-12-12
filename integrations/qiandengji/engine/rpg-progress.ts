@@ -212,6 +212,7 @@ export class RpgProgress {
       (r.currentStage?' 当前'+r.currentStage:r.stage===undefined?'':' 第'+r.stage+'/'+(r.stages??'?')+'段')+
       (r.remainingMobs===undefined?'':' 余怪'+r.remainingMobs)+(r.canSubmit===false?' 不可提交':r.canSubmit?' 可提交':'')+
       (r.blockedBy?' 阻碍 '+r.blockedBy:'')+
+      (r.kind==='exam'&&inactive.has(r.phase)?' 原考试已失效，撤下旧场次续建计划；先查 guild.exam.status，蓝图名不能当考题 ID。':'')+
       (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+' 下一步 '+(r.next??'journal')).join('\n');
   }
   coBuild(building:boolean,now=Date.now()){
@@ -219,7 +220,7 @@ export class RpgProgress {
     const site=this.site&&now-this.site.checkedAt<60000?this.site:undefined;
     const supply=this.supply&&now-this.supply.at<120000?this.supply:undefined;
     return {site,supply,text:'[共建] mc_co_build plan 绑定项目。'+(site?site.at.join(',')+(site.allowed?' 单格可能允许':' 禁放 '+site.reason)+'。':'')+
-      '选址先查 /mycli protect place X Y Z --verbose --json，确认地基范围及授权。问清伙伴意愿，分别认领供料、主体、验收，约定写入目标。'+
+      '建房先查 mc_query housing.status，含地基和外围都要在本人地块，不能占公会道路。邀约后分工供料、施工、验收。'+
       (supply?'本人公箱已存 '+supply.materials.join('、')+'，不等于工地签收。':'供料按同箱存取回执核对。')+
       '按锚点核对实测缺格，考试另验。获同意后用告示牌署名实际贡献者。'};
   }
@@ -250,7 +251,7 @@ export class RpgProgress {
     const query=kind==='trial'?'trial.status':kind==='exam'?'guild.exam.status':
       kind==='dungeon'&&row?'dungeon.status '+row.id:'journal';
     const reject=(why:string)=>why+'。先查 mc_query '+query+'，按原任务和场次核对，不能把完成一步、历史成绩或已提交当验收。';
-    if(!row?.runId||row.phase==='expired')return reject('没有该目标的有效场次');
+    if(!row?.runId||row.phase==='expired')return reject(kind==='exam'?'未匹配当前考试场次，蓝图名不是考题 ID，旧场次不可续用':'没有该目标的有效场次');
     if(binding&&!['failed','lost','aborted','interrupted'].includes(row.phase)&&this.scope(goal,trial,now)!==binding)return reject('场次已变更');
     if(/领奖|领取奖励/.test(text)&&row.reward!=='claimed')return reject('未确认奖励领取');
     if(kind==='trial'){

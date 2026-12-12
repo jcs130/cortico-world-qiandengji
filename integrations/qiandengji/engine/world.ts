@@ -2,6 +2,7 @@ import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
+import { Housing } from './housing.ts';
 import { RpgProgress } from './rpg-progress.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
@@ -51,6 +52,22 @@ protected readonly combatSpells: CombatSpells;
 protected arenaFloor: { floor: number; total: number } | null = null;
 protected readonly trialSearch = new TrialSearchState();
   private coBuild?:CoBuild;
+  private readonly housing = new Housing();
+  private housingViewer(){
+    const bot=this.bridge?.bot;
+    if(!bot || !this.bridge?.connected || !this.bridge.connectionState?.ready)return;
+    const {key,revision}=readWorldIdentity(bot);
+    const ownerUuid=bot.player?.uuid??bot._client?.uuid;
+    if(key && ownerUuid)return {ownerUuid,worldKey:key,revision,connection:this.connectionGeneration};
+  }
+  private checkHousing(steps:readonly SkillCall[],projectChest?:unknown){
+    if (!steps.some(s=>(s.skill==='build'||s.skill==='level')&&!s.dryRun))return null;
+    return this.housing.admit(steps,this.housingViewer(),key=>{
+      this.syncRealm();
+      const d=this.blueprints.get(key);
+      return d?{size:d.blueprint.size_xyz,anchor:this.blueprints.binding(key)?.anchor}:undefined;
+    },Date.now(),projectChest);
+  }
   private coBuildHere(){
     const bot=this.bridge?.bot;
     if(!bot||!this.bridge?.connected||this.bridge.connectionState?.ready!==true)return;
@@ -67,6 +84,12 @@ protected readonly trialSearch = new TrialSearchState();
     const bot=this.bridge?.bot;
     if(!bot?.entity||!this.coBuildHere())return {failed:true,text:'请在登录完成后核实工地。'};
     this.syncRealm();
+    if (args.action==='plan' && typeof args.blueprint==='string') {
+      if (args.at!=null && (!Array.isArray(args.at)||args.at.length!==3||!args.at.every(Number.isSafeInteger)))
+        return {failed:true,text:'请使用绝对位置 [x,y,z] 核对工地。'};
+      const refusal=this.checkHousing([{skill:'build',blueprint:args.blueprint,at:args.at as [number,number,number]|undefined}],args.chest);
+      if(refusal)return {failed:true,text:refusal};
+    }
     return this.coBuild!.run(args,{
       player:name=>bot.players?.[name]?.uuid,
       design:key=>{
@@ -507,6 +530,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     return false;
   }
   protected override extensionServerFeedback(text: string): void {
+    if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     this.combatSpells.noteTargetFeedback(text);
     this.trialSearch.observe(text,this.bridge?.bot?.username??'');
     this.guildEvidence?.observe(text);
@@ -547,7 +571,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const currentTrial=this.trialSearch.facts();
     const rpg=this.progressHere();
     const rows=rpg?.facts(currentTrial)??[];
-    const coBuild=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
+    const home=this.housing?.brief(this.housingViewer());
+    const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
+    const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
     const preparedSkillWithoutRule=this.preparedRuleGap();
     const gatherings=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.adventureGatherings?.current() ?? [];
     const occupiedRevisit=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.occupiedSites.due();
@@ -650,8 +676,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       }).catch(error=>this.diag.write({lane:'link',event:'maid-discovery-failed',msg:String(error)}));
     },1500).unref();
   }
-  protected override extensionRespawn() { this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
+  protected override extensionRespawn() { this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
   protected override attachExtension(bot: Bot) {
+    this.housing?.clear();
     this.voiceBindings?.close();
     const generation = this.connectionGeneration;
     this.voiceBindings = new PositionVoiceBindings(bot, () =>
@@ -699,7 +726,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     });
   }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
-    return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps);
+    return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps);
   }
   protected override extensionAdmissionNote(steps: readonly SkillCall[]): string | null {
     const bot = this.bridge?.bot;

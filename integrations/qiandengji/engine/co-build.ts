@@ -211,7 +211,7 @@ export class CoBuild {
         if(p.blueprint!==bp||p.version!==d.version||!same(p.anchor,anchor)||JSON.stringify(chest)!==JSON.stringify(p.chest))
           return fail('已有在办项目，先按原编号查验或取消。');
       }else p={project:token(),blueprint:bp,version:d.version,anchor:[...anchor],chest:chest as Point|undefined,createdAt:now,peers:[]};
-      note='仅登记计划。用 /mycli protect place '+p.anchor.join(' ')+' 核对该格，另核对整块地基与授权。仅接受可核验 UUID 的在线玩家文字应邀及现场复核，NPC 和语音不代签。';
+      note='仅登记计划。按 housing.status 核验整地后，用 /mycli protect place '+p.anchor.join(' ')+' 核对该格，地块变化即停工。仅接受可核验 UUID 的在线玩家文字应邀及现场复核，NPC 和语音不代签。';
     }else{
       if(!p)return action==='status'?{text:'尚无共建项目。用 plan 指定 blueprint、at 和可选 chest。'}:fail('尚未登记项目。');
       if((action!=='status'||args.project!==undefined)&&args.project!==p.project)return fail('请用原项目 project，先查 status。');

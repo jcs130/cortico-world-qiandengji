@@ -22,6 +22,8 @@ it('rejects stale, expired, quoted or mismatched evidence and distinguishes subm
  r.observe(line(),'me',uuid,1100);
  const binding=r.scope(goal,none,1100);
  expect(r.rejection(goal,'done',none,undefined,binding,1200)).toContain('submitted');
+ expect(r.brief(r.facts(none,3001))).toContain('旧场次续建');
+ expect(r.rejection({kind:'build',target:'exam-cabin',text:'通过公会考试'},'done',none,undefined,undefined,2000)).toContain('蓝图名不是考题 ID');
  expect(r.facts(none,3001)[0]).toMatchObject({phase:'expired',next:'guild.exam.status',verified:false});
  r.observe(line({state:'passed',runId:'exam2'}),'me',uuid,2000);
  expect(r.rejection(goal,'done',none,undefined,binding,2050)).toContain('场次已变更');

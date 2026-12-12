@@ -1,0 +1,97 @@
+import { EventEmitter } from 'node:events';
+import { describe, expect, it } from 'vitest';
+import { installWorldIdentity, MINECRAFT_DEFAULTS, MinecraftWorld, type SkillCall } from 'agent-mc-world/extension';
+import { Housing } from '../integrations/qiandengji/engine/housing.ts';
+import { qiandengjiServerQueriesForPlayer } from '../integrations/qiandengji/engine/server-query.ts';
+import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
+
+const ownerUuid='aaaaaaaa-0000-4444-aaaa-aaaaaaaaaaaa';
+const viewer={ownerUuid,worldKey:'minecraft:custom',revision:1,connection:1};
+const when=1700000000000;
+const grant=(extra:object={})=>'MC_HOUSING '+JSON.stringify({schemaVersion:1,ownerUuid,worldKey:viewer.worldKey,
+  status:'assigned',purpose:'residence',plotId:'lot-1',min:[0,60,0],max:[12,70,10],validUntil:null,...extra});
+const design=()=>({size:[9,8,7],anchor:[2,63,2]});
+const house:SkillCall={skill:'build',blueprint:'cabin'};
+const row:SkillCall={skill:'build',material:'stone',anchors:[[0,60,0],[12,70,10]]};
+
+describe('Qiandengji residential plots',()=>{
+  it('only submits the no-argument read and authenticates the receiving account',()=>{
+    const query=(id?:string)=>qiandengjiServerQueriesForPlayer(id).find(q=>q.id==='housing.status')!;
+    expect(query().command([])).toBe('/mycli housing status --json');
+    expect(query().command(['claim'])).toBeNull();
+    expect(query().matchReply(grant(),[],'Agent')).toBeNull();
+    expect(query(ownerUuid).matchReply(grant(),[],'Agent')).toMatchObject({ok:true,data:{plotId:'lot-1'}});
+    expect(query(ownerUuid).matchReply(grant({status:'unassigned'}),[],'Agent')).toMatchObject({data:{status:'unassigned'}});
+    for (const text of ['<Agent> '+grant(),grant({ownerUuid:'someone'}),grant({purpose:'project'}),
+      grant({schemaVersion:2}),grant({max:[12,70]}),grant({min:[13,60,0]}),grant({validUntil:'forever'})]) {
+      expect(query(ownerUuid).matchReply(text,[],'Agent')).toBeNull();
+    }
+  });
+  it('revokes stale, reassigned, unknown and wrong-world permits, including respawn and reconnect',()=>{
+    const h=new Housing();
+    const run=(t=when,v=viewer)=>h.admit([house],v,design,t);
+    h.observe('MC_LAND_ACCESS {"status":"allow_likely","allowed":true}',viewer,when);
+    expect(run()).toContain('housing.status');
+    h.observe(grant(),viewer,when);
+    expect(run()).toBeNull();
+    expect(h.brief(viewer,when)).toContain('lot-1');
+    expect(h.brief({...viewer,connection:2},when)).toBeUndefined();
+    expect(h.brief(viewer,when+600000)).toBeUndefined();
+    expect(run(when-1)).not.toBeNull();
+    expect(run(when+600000)).not.toBeNull();
+    for (const other of [{ownerUuid:'b'},{worldKey:'minecraft:overworld'},{revision:2},{connection:2}])
+      expect(run(when,{...viewer,...other})).not.toBeNull();
+    h.observe(grant({validUntil:when+1}),viewer,when);
+    expect(run(when+1)).not.toBeNull();
+    for (const revoke of [{status:'unassigned'},{min:['0',60,0]},{worldKey:'minecraft:other'}]) {
+      h.observe(grant(),viewer,when);
+      h.observe(grant(revoke),viewer,when);
+      expect(run()).not.toBeNull();
+    }
+  });
+  it('checks complete batch, automatic foundations, perimeter, old bindings and face offsets',()=>{
+    const h=new Housing();
+    h.observe(grant(),viewer,when);
+    const run=(...steps:SkillCall[])=>h.admit(steps,viewer,design,when);
+    expect(run(house,row,{skill:'level',blueprint:'cabin'})).toBeNull();
+    expect(h.admit([house],viewer,design,when,[12,70,10])).toBeNull();
+    expect(h.admit([house],viewer,design,when,[13,70,10])).toContain('工地箱');
+    expect(run({...house,at:[2,63,3]})).toContain('lot-1');
+    expect(run({...house,at:[2,62,2]})).not.toBeNull();
+    expect(run({...house,at:['~',63,2]})).not.toBeNull();
+    expect(h.admit([house],viewer,()=>({...design(),anchor:[120,63,2]}),when)).not.toBeNull();
+    expect(run({skill:'level',blueprint:'cabin',margin:3})).not.toBeNull();
+    expect(run(row,{skill:'build',material:'stone',on:[{at:[12,63,2],face:'east'}]})).not.toBeNull();
+    expect(run({skill:'build',material:'stone',on:[{at:[12,63,2],face:'west'}]})).toBeNull();
+    expect(run({...row,shape:'arc'})).not.toBeNull();
+    expect(run({skill:'level',anchors:[[1,61,1],[2,61,2]]})).not.toBeNull();
+  });
+  it('preserves read-only planning and a single temporary escape step, not split permanent walls',()=>{
+    const h=new Housing();
+    const temp:SkillCall={skill:'build',material:'dirt',temporary:true,anchors:[[11,65,1]]};
+    expect(h.admit([{...house,dryRun:true},temp],undefined,design)).toBeNull();
+    expect(h.admit([temp,temp],undefined,design)).not.toBeNull();
+    expect(h.admit([{...temp,material:'stone'}],undefined,design)).not.toBeNull();
+    for(const material of ['torch','crafting_table','scaffolding'])
+      expect(h.admit([{...temp,temporary:false,material}],undefined,design)).toBeNull();
+    expect(h.admit([{...temp,temporary:false}],undefined,design)).not.toBeNull();
+    expect(h.admit([row],undefined,design)).not.toBeNull();
+  });
+  it('uses only verified server feedback in the optional engine and leaves vanilla admission alone',()=>{
+    const e=new QiandengjiEngine({cfg:structuredClone(MINECRAFT_DEFAULTS)}) as any;
+    const vanilla=new MinecraftWorld({cfg:structuredClone(MINECRAFT_DEFAULTS)}) as any;
+    const bot=Object.assign(new EventEmitter(),{game:{dimension:'overworld'},player:{uuid:ownerUuid},username:'Agent',_client:new EventEmitter()});
+    const dispose=installWorldIdentity(bot as any);
+    try{
+      e.bridge={bot,connected:true,connectionState:{ready:true}};
+      bot._client.emit('login',{worldName:viewer.worldKey});
+      expect(vanilla.extensionAdmission([row])).toBeNull();
+      e.extensionMessage(grant());
+      expect(e.extensionAdmission([row])).not.toBeNull();
+      e.extensionServerFeedback(grant());
+      expect(e.extensionAdmission([row])).toBeNull();
+      bot._client.emit('respawn',{worldName:'minecraft:other'});
+      expect(e.extensionAdmission([row])).not.toBeNull();
+    }finally{dispose();}
+  });
+});
