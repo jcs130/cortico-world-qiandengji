@@ -86,7 +86,7 @@ export class NearbyProtectionBackoff {
   }
 }
 
-const CHANNEL = 'mcagent:protection';
+export const PROTECTION_CHANNEL = 'mcagent:protection';
 const PREFIX = 'MC_PROTECT';
 const TIMEOUT_MS = 4000;
 const QUERY_GAP_MS = 1500;
@@ -105,7 +105,7 @@ export function parseProtectReply(raw: unknown, channel?: string): ProtectReply 
   else if (raw instanceof Uint8Array) text = Buffer.from(raw).toString('utf8');
   else if (raw && typeof raw === 'object' && 'toString' in raw) text = String(raw);
   else return null;
-  const start = channel === CHANNEL ? text.indexOf('{') : text.indexOf(PREFIX);
+  const start = channel === PROTECTION_CHANNEL ? text.indexOf('{') : text.indexOf(PREFIX);
   if (start < 0) return null;
   const jsonStart = text.indexOf('{', start);
   if (jsonStart < 0) return null;
@@ -119,13 +119,21 @@ export function parseProtectReply(raw: unknown, channel?: string): ProtectReply 
     && normDimension(obj.dimension) !== normDimension(obj.world)) return null;
   const c = obj.coordinates && typeof obj.coordinates === 'object'
     ? obj.coordinates as Record<string, unknown> : obj;
-  const x = Number(c.x), y = Number(c.y), z = Number(c.z);
+  const x = c.x, y = c.y, z = c.z;
   if ((action !== 'break' && action !== 'place')
     || (status !== 'deny' && status !== 'unknown' && status !== 'allow_likely')
     || typeof dimension !== 'string'
-    || ![x, y, z].every(Number.isInteger)) return null;
-  return { action, dimension: normDimension(dimension), x, y, z, status,
+    || typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number'
+    || ![x, y, z].every(Number.isSafeInteger)) return null;
+  // Legacy MC_PROTECT uses status only. Contradictions invalidate any earlier positive reading.
+  const conflict = Object.hasOwn(obj, 'allowed') && obj.allowed !== (status === 'allow_likely');
+  return { action, dimension: normDimension(dimension), x, y, z, status: conflict ? 'unknown' : status,
     reason: typeof obj.reason === 'string' ? obj.reason : '' };
+}
+
+export function landAccessStatus(v: Record<string,unknown>): ProtectStatus {
+  if (v.status === 'deny' && (v.allowed === false || !Object.hasOwn(v, 'allowed'))) return 'deny';
+  return v.status === 'allow_likely' && v.allowed === true ? 'allow_likely' : 'unknown';
 }
 
 interface ProtectBot {
@@ -149,7 +157,7 @@ export class AgentFriendProtection {
       this.accept(parseProtectReply(message));
     });
     bot._client?.on('custom_payload', (packet: { channel?: string; data?: unknown }) => {
-      if (packet?.channel === CHANNEL) this.accept(parseProtectReply(packet.data, CHANNEL));
+      if (packet?.channel === PROTECTION_CHANNEL) this.accept(parseProtectReply(packet.data, PROTECTION_CHANNEL));
     });
   }
 

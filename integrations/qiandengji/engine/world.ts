@@ -24,7 +24,7 @@ import { QiandengjiBridge } from './bridge.ts';
 import { NativeRpgState } from './native-rpg.ts';
 import {GuildEvidence} from './guild-evidence.ts';
 import {ChatPolicyState} from './chat-policy.ts';
-import { parseProtectReply } from './agentfriend-protection.ts';
+import { parseProtectReply, PROTECTION_CHANNEL } from './agentfriend-protection.ts';
 import { CombatSpells, type CombatSpell } from './combat-spells.ts';
 import { CombatTacticBook } from './combat-tactics.ts';
 import { publishViewerCastCommand } from './viewer-cast.ts';
@@ -688,6 +688,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     bot.on('forcedMove',()=>this.trialSearch.reset());
     bot._client.on('custom_payload',(packet:{channel?:unknown;data?:unknown})=>{
       if (this.shuttingDown || this.bridge?.bot !== bot) return;
+      if(packet.channel===PROTECTION_CHANNEL){
+        if(generation===this.connectionGeneration)this.coBuildHere()?.observePayload(packet.channel,packet.data);
+        return;
+      }
       if (this.nativeRpg.packet(packet.channel, packet.data)) this.publishNativeRpg();
       const state=parseSkillsPayload(packet.channel,packet.data);if(!state)return;
       if(packet.channel===VIEWER_STATE_CHANNEL){this.combatSpells.noteMana(state.mana?.current??null);this.combatSpells.noteAbilities(state.abilities);this.selfHealAvailable=this.combatSpells.hasAbility('selfheal');}

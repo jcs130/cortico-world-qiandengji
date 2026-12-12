@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import { QIANDENGJI_SERVER_QUERIES } from './server-query.ts';
+import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 
 type Goal={kind?:string|null;text:string;target?:string|null};
@@ -79,9 +80,11 @@ export class RpgProgress {
     try{v=JSON.parse(wire[2]);}catch{return;}
     if(!obj(v))return;
     if(wire[1]==='LAND_ACCESS'){
-      if(v.action==='place'&&v.world===this.world&&[v.x,v.y,v.z].every(Number.isSafeInteger)
-        &&(v.status==='deny'&&v.allowed===false||v.status==='allow_likely'&&v.allowed===true))
-        this.site={checkedAt:now,at:[Number(v.x),Number(v.y),Number(v.z)],allowed:v.allowed===true,reason:id(v.reason)};
+      if(v.action==='place'&&v.world===this.world&&[v.x,v.y,v.z].every(Number.isSafeInteger)){
+        const status=landAccessStatus(v);
+        this.site=status==='unknown'?undefined:{checkedAt:now,at:[Number(v.x),Number(v.y),Number(v.z)],
+          allowed:status==='allow_likely',reason:id(v.reason)};
+      }
       return;
     }
     if(v.schemaVersion!==1||v.worldKey!==undefined&&v.worldKey!==this.world)return;

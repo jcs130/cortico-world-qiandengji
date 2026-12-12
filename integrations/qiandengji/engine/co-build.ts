@@ -2,7 +2,7 @@ import {createHash, randomBytes} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {ToolDef,ToolOutcome} from 'agent-mc-world/contracts';
-import {parseProtectReply} from './agentfriend-protection.ts';
+import {landAccessStatus,parseProtectReply,PROTECTION_CHANNEL,type ProtectReply} from './agentfriend-protection.ts';
 
 const pos={type:'array',minItems:3,maxItems:3,items:{type:'integer'}};
 const roles=['builder','supplier','reviewer'] as const;
@@ -101,14 +101,19 @@ export class CoBuild {
     delete record.signed;
     this.record(record);
   }
+  private protection(check:ProtectReply|null,now:number){
+    if(check?.action==='place'&&check.dimension===this.world.replace(/^minecraft:/,''))this.permission={
+      at:[check.x,check.y,check.z],status:check.status,checkedAt:now};
+  }
+  observePayload(channel:unknown,data:unknown,now=Date.now()){
+    if(channel===PROTECTION_CHANNEL)this.protection(parseProtectReply(data,channel),now);
+  }
   /** Called only by the core's trusted server feedback path. Old guild events
    * lack coordinates. Preserve that uncertainty: never credit by category. */
   observe(text:string,now=Date.now()){
     if(this.broken||text.length>8192)return;
     if(text.startsWith('MC_PROTECT ')){
-      const check=parseProtectReply(text);
-      if(check?.action==='place'&&check.dimension===this.world.replace(/^minecraft:/,''))this.permission={
-        at:[check.x,check.y,check.z],status:check.status,checkedAt:now};
+      this.protection(parseProtectReply(text),now);
       return;
     }
     const m=/^MC_(LAND_ACCESS|GUILD_CHEST_EVENT) (\{[^\n\r]*\})$/.exec(text);
@@ -119,8 +124,7 @@ export class CoBuild {
     const at=[v.x,v.y,v.z];
     if(!xyz(at))return;
     if(m[1]==='LAND_ACCESS'){
-      if(v.action==='place'&&(v.status==='deny'||v.status==='allow_likely'||v.status==='unknown'))
-        this.permission={at,status:v.status,checkedAt:now};
+      if(v.action==='place')this.permission={at,status:landAccessStatus(v),checkedAt:now};
       return;
     }
     const p=this.active;
@@ -207,7 +211,7 @@ export class CoBuild {
         if(p.blueprint!==bp||p.version!==d.version||!same(p.anchor,anchor)||JSON.stringify(chest)!==JSON.stringify(p.chest))
           return fail('已有在办项目，先按原编号查验或取消。');
       }else p={project:token(),blueprint:bp,version:d.version,anchor:[...anchor],chest:chest as Point|undefined,createdAt:now,peers:[]};
-      note='仅登记计划。用 /mycli protect place '+p.anchor.join(' ')+' 核对该格，另核对整块地基与授权。';
+      note='仅登记计划。用 /mycli protect place '+p.anchor.join(' ')+' 核对该格，另核对整块地基与授权。仅接受可核验 UUID 的在线玩家文字应邀及现场复核，NPC 和语音不代签。';
     }else{
       if(!p)return action==='status'?{text:'尚无共建项目。用 plan 指定 blueprint、at 和可选 chest。'}:fail('尚未登记项目。');
       if((action!=='status'||args.project!==undefined)&&args.project!==p.project)return fail('请用原项目 project，先查 status。');
@@ -236,7 +240,7 @@ export class CoBuild {
           if(!d.anchor)return fail('尚未实地绑定工地锚点。');
           const ok=this.inspect(p,port,now);
           if(!ok)note='未验收，不可完工或署名。';
-          else if(action==='inspect')note='整图通过。请已接受的复核人在锚点 16 格内现场检查，确认后回复「验收通过 '+p.inspection!.challenge+'」。不代表通过考试。';
+          else if(action==='inspect')note='整图通过。请已应邀的在线玩家复核人在锚点 16 格内现场检查，确认后文字回复「验收通过 '+p.inspection!.challenge+'」。NPC 和语音不能代签，不代表通过考试。';
           else{
             const names=p.peers.filter(x=>x.accepted&&!x.withdrawn&&x.consent&&x.credit).map(x=>x.name+' '+x.credit);
             if(action==='credit'){

@@ -50,10 +50,36 @@ it('checks single-cell authority without granting blanket land rights',()=>{
  expect(run('status').data?.anchorOnly).toBe('deny');
  expect(run('status',{},40000).data?.anchorOnly).toBe('unknown');
 });
+it('requires consistent placement permission and also accepts native protection payloads for the exact site',()=>{
+ const {book,run}=setup();
+ const cell={action:'place',status:'allow_likely',world,x:1,y:62,z:5};
+ const status=()=>run('status').data?.anchorOnly;
+ const feed=(fields:Record<string,unknown>)=>book.observe('MC_LAND_ACCESS '+JSON.stringify({...cell,...fields}),1200);
+ feed({allowed:true});
+ expect(status()).toBe('allow_likely');
+ feed({allowed:false});
+ expect(status()).toBe('unknown');
+ feed({});
+ expect(status()).toBe('unknown');
+ feed({status:'deny',allowed:true});
+ expect(status()).toBe('unknown');
+ const wire=(fields:Record<string,unknown>={})=>Buffer.from(JSON.stringify({...cell,...fields}));
+ book.observePayload('other:protection',wire(),1250);
+ book.observePayload('mcagent:protection',wire({world:'minecraft:other'}),1250);
+ book.observePayload('mcagent:protection',wire({action:'break'}),1250);
+ expect(status()).toBe('unknown');
+ book.observePayload('mcagent:protection',wire(),1300);
+ expect(status()).toBe('allow_likely');
+ book.observePayload('mcagent:protection',wire({allowed:false}),1400);
+ expect(status()).toBe('unknown');
+ book.observe('MC_PROTECT '+JSON.stringify({...cell,status:'deny'}),1500);
+ expect(status()).toBe('deny');
+});
 it('requires packet UUID, nonce, acceptance, review and separate consent before credit; withdrawal revokes it',()=>{
  const {run,invite,reply}=setup(),nonce=invite('reviewer');
  const msg='同意共建 '+nonce;
- for(const spoof of [{senderUuid:owner},{identityEvidence:'alias'},{sourceWorld:'else'},{messageId:''},{address:'other'}])reply(msg,spoof);
+ for(const spoof of [{senderUuid:owner},{identityEvidence:'alias'},{sourceWorld:'else'},{messageId:''},{address:'other'},
+    {identityEvidence:'qiandengji-maids/v1'},{identityEvidence:'player-list-format'},{utteranceId:'voice'}])reply(msg,spoof);
  reply('我不同意共建 '+nonce);
  expect(run('status').data?.peers).toMatchObject([{accepted:false}]);
  reply(msg);

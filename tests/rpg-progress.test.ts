@@ -72,6 +72,11 @@ it('limits single-cell and supply observations to the site context and never inf
  expect(r.coBuild(true,1300)?.text).toContain('禁放');
  expect(r.coBuild(true,1300)?.text).toContain('stone×3');
  expect(r.coBuild(true,121151)?.supply).toBeUndefined();
+ const check={action:'place',world:'minecraft:overworld',x:1,y:2,z:3,status:'allow_likely'};
+ r.observe('MC_LAND_ACCESS '+JSON.stringify({...check,allowed:true}),'me',uuid,1400);
+ expect(r.coBuild(true,1401)?.site?.allowed).toBe(true);
+ r.observe('MC_LAND_ACCESS '+JSON.stringify({...check,allowed:false}),'me',uuid,1402);
+ expect(r.coBuild(true,1403)?.site).toBeUndefined();
 });
 
 it('exposes journal incompatibility without adopting an unbound history as a valid exam',()=>{
