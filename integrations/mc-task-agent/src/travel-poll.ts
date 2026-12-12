@@ -123,3 +123,65 @@ export function movingSummaryPoll(run:string, args:Dict, reply:{failed?:boolean;
     route.positionEpoch,a.id,a.stepIndex,a.skill,travel.dimension,target,q.waiting])).digest('hex');
   return {key,progress:-Math.floor(distance/2)};
 }
+
+
+// This governs the next model request only. The SDK still serves every read,
+// including any other calls already issued in the same batch.
+export class ObservationDisclosure {
+  private key = '';
+  private samples: { at: number; same: boolean }[] = [];
+  private until = 0;
+  epoch = 0;
+
+  available(now=Date.now()) { return now >= this.until; }
+
+  reset() {
+    this.epoch++;
+    this.key = '';
+    this.until = 0;
+    this.samples = [];
+  }
+
+  record(epoch:number, scope:string|undefined, args:Dict, result:unknown, now=Date.now()) {
+    if (epoch !== this.epoch || !scope) return false;
+    const data=object(result), anchor=data?.query_anchor;
+    if (!data || args.cursor!=null || args.format==='dense' || (args.detail??'summary')!=='summary'
+        || (data.detail??'summary')!=='summary' || !Array.isArray(anchor) || anchor.length!==3
+        || !anchor.every(Number.isSafeInteger)) {
+      this.reset();
+      return false;
+    }
+    const key=JSON.stringify([scope,anchor]);
+    if (key!==this.key) { this.samples=[]; this.until=0; this.key=key; }
+    const repeated=data.changed===false && ['unchanged','throttled','reused'].includes(String(data.status));
+    this.samples=this.samples.filter(s=>now>=s.at && now-s.at<=30000).slice(-15);
+    this.samples.push({at:now,same:repeated});
+    // Never retire the tool on a page boundary or on fresh evidence.
+    if (data.next_safe_read!=null || data.next_cursor!=null || object(data.readout)?.continuationAvailable===true
+        || !repeated) {
+      this.until=0;
+      return false;
+    }
+    if (this.samples.length<8 || (data.status!=='throttled' && this.samples.filter(s=>s.same).length<2)) return false;
+    this.until=now+25000;
+    this.samples=[];
+    return true;
+  }
+}
+
+
+// Non-navigation jobs (e.g. fetching materials) may walk for a long time.
+// Register a subscription, not a progress claim. Only a second matching
+// single-tool request may yield, after delivering its current position.
+export function runningQueueSubscription(run:string,scope:{scope:string;realm?:string;world?:string},
+  args:Dict,result:unknown,now=Date.now()) {
+  const d=object(result), q=object(d?.current), r=object(q?.running);
+  if (!run || !scope.scope || !scope.world || args.taskId!=null || (args.detail??'summary')!=='summary'
+      || d?.protocol!=='agent-mc/task-queue-read/v1' || d.requestedId!==null || !('last' in d)
+      || !q || q.hold || !Array.isArray(q.waiting) || !r || !Number.isSafeInteger(r.id)
+      || !Number.isSafeInteger(r.stepIndex) || typeof q.observedAt!=='number' || !Number.isFinite(q.observedAt)
+      || q.observedAt>now+1000 || now-q.observedAt>5000) return;
+  const {pos,elapsedMs,taskElapsedMs,...step}=r;
+  return createHash('sha256').update(JSON.stringify([run,scope.scope,scope.realm,scope.world,
+    canonical(step),canonical(q.waiting),canonical(d.last)])).digest('hex');
+}

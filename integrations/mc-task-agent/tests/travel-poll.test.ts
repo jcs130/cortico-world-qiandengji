@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { travelPoll } from '../src/travel-poll.ts';
+import { travelPoll, ObservationDisclosure, runningQueueSubscription } from '../src/travel-poll.ts';
 const q = { observedAt: 10000, hold: null, waiting: [], running: { id: 1, stepIndex: 0,
   pos: { x: 40, z: 0 }, travel: { dimension: 'custom', destination: [0,70,0] } } };
 function poll(current: unknown, args = {}) {
@@ -120,4 +120,44 @@ test('ordinary moving summaries compare confirmed travel progress without anchor
   const stale=sample(460);stale.facts.decision.sampledAtMs=-5000;assert.equal(read(stale),undefined);
   const other=sample(460);other.facts.world.key='other';assert.equal(read(other),undefined);
   const danger=sample(460);danger.facts.decision.state.danger.hostileCount=1;assert.equal(read(danger),undefined);
+});
+
+
+test('only fresh matching ongoing queue samples can wait for a task event',()=>{
+  const s={scope:'a',realm:'1',world:'w'};
+  const active={id:9,skill:'take',stepIndex:0,count:{done:0,total:2}};
+  const q={observedAt:4000,waiting:[],running:active};
+  const d={protocol:'agent-mc/task-queue-read/v1',requestedId:null,current:q,last:null};
+  const key=runningQueueSubscription('r',s,{},d,5000);
+  assert.ok(key);
+  const changed=(r:object)=>runningQueueSubscription('r',s,{}, {...d,current:{...q,running:{...active,...r}}},5000);
+  assert.equal(changed({pos:{x:1},elapsedMs:10,taskElapsedMs:44}),key);
+  for(const change of [{id:10},{stepIndex:1},{count:{done:1,total:2}}])assert.notEqual(changed(change),key);
+  assert.notEqual(runningQueueSubscription('r',{...s,realm:'2'},{},d,5000),key);
+  for(const args of [{taskId:9},{detail:'full'}])assert.equal(runningQueueSubscription('r',s,args,d,5000),undefined);
+  for(const change of [{running:null},{hold:'paused'},{observedAt:-1000}])
+    assert.equal(runningQueueSubscription('r',s,{},{...d,current:{...q,...change}},5000),undefined);
+});
+test('alternating scans retire only on confirmed repeats, never on fresh reads, pages or changed anchors',()=>{
+  const sample={query_anchor:[1,2,3],changed:false,status:'unchanged'};
+  const g=new ObservationDisclosure();
+  const scans=()=>{for(let i=0;i<7;i++)assert.equal(g.record(g.epoch,'a',{mode:i%2?'rays':'sites'},
+    i===4?sample:{...sample,status:'partial',changed:true},1000+i),false)};
+  scans();
+  assert.equal(g.record(g.epoch,'a',{},sample,1008),true);
+  assert.equal(g.available(26007),false);
+  assert.equal(g.available(26008),true);
+  g.reset();
+  for (const fresh of [{changed:true},{query_anchor:[2,3,4]},{next_safe_read:{}},{readout:{continuationAvailable:true}}]){
+    scans();assert.equal(g.record(g.epoch,'a',{},{...sample,...fresh},1008),false);g.reset();
+  }
+  for(const args of [{cursor:'c'},{detail:'full'},{format:'dense'}]){
+    scans();assert.equal(g.record(g.epoch,'a',args,sample,1008),false);g.reset();
+  }
+  scans();
+  assert.equal(g.record(g.epoch,'b',{},sample,1008),false);
+  const previous=g.epoch;
+  g.reset();scans();
+  assert.equal(g.record(previous,'a',{},sample,1008),false);
+  assert.equal(g.record(g.epoch,'a',{},sample,50000),false);
 });

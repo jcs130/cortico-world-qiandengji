@@ -1,4 +1,4 @@
-import { travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
+import { runningQueueSubscription, ObservationDisclosure, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -215,6 +215,7 @@ const definition = {
       closingTurn?: Promise<void>;
       publicQuietUntil?: number;
       chatEpoch?: number;
+      observations: ObservationDisclosure;
     }
     let active: ActiveBody | undefined;
     let lastAckRead = -Infinity;
@@ -333,7 +334,9 @@ const definition = {
       let idleHeld = false;
       let nativeIdleScope: string | undefined;
       let recentBlock: { id: string; at: number } | undefined;
+      const observations = new ObservationDisclosure();
       const noteBodyActivity = (terminalAtMs?: number, acceptedId?: string) => {
+        observations.reset();
         if (acceptedId && acceptedId === recentBlock?.id) return;
         resetIdleClock();
         idleSinceMs = terminalAtMs ?? null;
@@ -355,6 +358,8 @@ const definition = {
           if (!current() || event.run !== body.journal.run) return;
           const normalized = packHostEvent(event, serverPack);
           const transition = nativeWorldTransition(normalized);
+          if ((normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method')
+              && normalized.execution?.terminal) observations.reset();
           if (transition) {
             recentLessons.clear();
             if (active) { active.publicQuietUntil = 0; active.chatEpoch = (active.chatEpoch ?? 0) + 1; }
@@ -392,6 +397,7 @@ const definition = {
             const suppressWorkerSubstep = workerOwned && (normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method');
             const workerRunning = Boolean(active?.worker?.activeSummary());
             const isCriticalSurvival = /掉血|濒死|阵亡|死亡|岩浆|溺水|窒息|苦力怕要炸|\[反射\]/u.test(observation.text);
+            if (isCriticalSurvival) observations.reset();
             const effectiveTrigger = workerRunning && normalized.type === 'minecraft.event'
               && !transition && !isCriticalSurvival && observation.trigger !== 'piggyback'
               ? 'piggyback' : observation.trigger;
@@ -410,6 +416,7 @@ const definition = {
           const incoming = message.kind === 'incoming';
           const scope = observedScope(instanceScope, facts(), message.meta.deliveryWorld);
           if (incoming) {
+            observations.reset();
             // A fresh input can be a private reply. Weather, status and speech
             // playback must not re-arm an unsolicited public draft.
             if (active) { active.publicQuietUntil = 0; active.chatEpoch = (active.chatEpoch ?? 0) + 1; }
@@ -484,7 +491,7 @@ const definition = {
         },
       }) : undefined;
       const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, activeServerId, configPath, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
-        combatDriver, worker, workerHost: worldHost, noteBodyActivity, holdIdleWake,
+        combatDriver, worker, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake,
         reanchorScene() {
           const key = lastScene?.key ?? observedScope(instanceScope, body.status().facts).world;
           lastScene = undefined;
@@ -503,6 +510,7 @@ const definition = {
         const now = Date.now();
         const ready = status.connection?.ready === true;
         if (!ready) {
+          observations.reset();
           pendingScene = undefined;
           lastScene = undefined;
           transitionResample = undefined;
@@ -781,6 +789,9 @@ const definition = {
           ...(tool.name === 'mc_chat' ? {
             availableToModel: () => !instance || instance !== active || Date.now() >= (instance.publicQuietUntil ?? 0),
           } : {}),
+          ...(tool.name === 'mc_observe' ? {
+            availableToModel: () => !instance || instance !== active || instance.observations.available(),
+          } : {}),
           ...(cfg.deferToolParameters && outlines.has(tool.name) ? {
             description: outlines.get(tool.name)!.description,
             parameters: outlines.get(tool.name)!.parameters,
@@ -837,6 +848,7 @@ const definition = {
             }
             const generation = body.executionState();
             const startingEpoch = instance.chatEpoch;
+            const readEpoch = instance.observations.epoch;
             const call = packCall(tool.name, args, mountedPack);
             const reply = await body.call(call.name, call.args, {
               requestId: ctx.callId,
@@ -864,6 +876,10 @@ const definition = {
             // Older hosts ignore this optional receipt field. Never start another
             // RPC or hold the body to determine whether polling can yield.
             if (ctx.role !== 'main') return outcome;
+            if (tool.name === 'mc_observe' && receivedScope?.world
+                && instance.observations.record(readEpoch,JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]),args,reply.data)) {
+              return { ...outcome, text: outcome.text + '\n[现场] 同地多次扫描，当前读数重复。观察暂收起 25 秒，可依据已有证据行动或结束本轮；新任务或新消息会提前恢复。' };
+            }
             if (terminalChatNoop(tool.name, reply.data)) {
               const data = reply.data as Record<string, unknown>;
               if (tool.name === 'mc_chat' && data.code === 'PUBLIC_CHAT_SUPPRESSED' &&
@@ -880,7 +896,9 @@ const definition = {
               ?? travelPoll(body.journal.run, tool.name, args, reply,
               () => (body as { liveQueue?: () => unknown }).liveQueue?.());
             const repeat = repeatReadKey(body.journal.run,tool.name,args,reply,receivedScope);
-            const pending = pendingEventKey(body.journal.run,tool.name,reply);
+            const pending = pendingEventKey(body.journal.run,tool.name,reply)
+              ?? (tool.name === 'mc_queue' && receivedScope?.world && !reply.failed && !backgroundPoll
+                ? runningQueueSubscription(body.journal.run,receivedScope,args,reply.data) : undefined);
             return backgroundPoll || repeat || pending ? { ...outcome,
               ...(backgroundPoll ? { backgroundPoll } : {}),
               ...(repeat ? { repeatReadKey: repeat } : {}),
