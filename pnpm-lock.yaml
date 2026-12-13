@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  agent-mc-world: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.355/agent-mc-world-0.5.7-rc.160-preview.355.tgz
+  agent-mc-world: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.356/agent-mc-world-0.5.7-rc.160-preview.356.tgz
   vec3: 0.2.0
 
 importers:
@@ -13,8 +13,8 @@ importers:
   .:
     dependencies:
       agent-mc-world:
-        specifier: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.355/agent-mc-world-0.5.7-rc.160-preview.355.tgz
-        version: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.355/agent-mc-world-0.5.7-rc.160-preview.355.tgz
+        specifier: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.356/agent-mc-world-0.5.7-rc.160-preview.356.tgz
+        version: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.356/agent-mc-world-0.5.7-rc.160-preview.356.tgz
       vec3:
         specifier: 0.2.0
         version: 0.2.0
@@ -721,9 +721,9 @@ packages:
   aes-js@3.1.2:
     resolution: {integrity: sha512-e5pEa2kBnBOgR4Y/p20pskXI74UEz7de8ZGVo58asOtvSVG5YAbJeELPZxOmt+Bnz3rX753YKhfIn4X4l1PPRQ==}
 
-  agent-mc-world@https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.355/agent-mc-world-0.5.7-rc.160-preview.355.tgz:
-    resolution: {integrity: sha512-0Sb8dwQmtRW66IaB+ZsgTetpQn3ue6Hqp21V2MYC6h7Ob5KO7o3qj2d+iBFAyh/I9pqttq6bRTYB5u0xDpT2zg==, tarball: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.355/agent-mc-world-0.5.7-rc.160-preview.355.tgz}
-    version: 0.5.7-rc.160-preview.355
+  agent-mc-world@https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.356/agent-mc-world-0.5.7-rc.160-preview.356.tgz:
+    resolution: {integrity: sha512-G5HWTDucDmVoI1NNGEy0MPtb/S97e90otyTngO/CbHnzdpHztFo3e6+EB+UlqhkIY0g6gRCqMYXOLL0KbfcYrQ==, tarball: https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.356/agent-mc-world-0.5.7-rc.160-preview.356.tgz}
+    version: 0.5.7-rc.160-preview.356
     engines: {node: '>=22'}
     hasBin: true
 
@@ -2424,7 +2424,7 @@ snapshots:
 
   aes-js@3.1.2: {}
 
-  agent-mc-world@https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.355/agent-mc-world-0.5.7-rc.160-preview.355.tgz:
+  agent-mc-world@https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.356/agent-mc-world-0.5.7-rc.160-preview.356.tgz:
     dependencies:
       '@mcap/core': 2.3.0
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.6)

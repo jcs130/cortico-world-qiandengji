@@ -1,3 +1,8 @@
+## 0.1.0-rc.152
+
+- Verify new shelters against their actual footprint and repair unambiguous construction links on restored exploration goals.
+- Pin Viewer SDK preview.356 for confirmed cursor slots, guarded mic requests, water navigation continuity and tall tree checks.
+
 ## 0.1.0-rc.151
 
 - Prioritize confirmed progress over intent when reporting a personal goal.
