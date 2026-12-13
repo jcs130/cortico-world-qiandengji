@@ -1,3 +1,4 @@
+import { gameDraft } from './personal-activity.ts';
 import type { WorldDefinition } from 'cortico/world.ts';
 import { createMinecraftChatModel, createMinecraftSceneModel, createResponsesTaskDecider, type Logger, type MinecraftAgentClient, type MinecraftClientOptions, type MinecraftTaskOptions } from 'agent-mc-world/client';
 import { createDecisionPort, HostCombatDriver, type CombatDecisionConfig, type UnifiedDecisionSettings } from 'agent-mc-world/decisions';
@@ -173,10 +174,11 @@ export function wrapMinecraftDraftChat(
 ): MinecraftClientOptions['draftChat'] {
   if (!baseDraft) return undefined;
   return async (input, signal) => {
+    const draftOnce = async (request: typeof input) => gameDraft(await baseDraft(request, signal));
     const ctx = input.context;
-    if (!ctx || typeof host.fastChatContext !== 'function') return baseDraft(input, signal);
+    if (!ctx || typeof host.fastChatContext !== 'function') return draftOnce(input);
     const resolved = await readFastChatContext(host, ctx, signal);
-    if (!resolved) return baseDraft(input, signal);
+    if (!resolved) return draftOnce(input);
 
     let instruction = input.instruction;
     const summary = resolved.persona?.summary?.trim();
@@ -189,7 +191,7 @@ export function wrapMinecraftDraftChat(
       }
     }
     const payload = contactHints(ctx, input.payload, resolved);
-    const draft = await baseDraft({ ...input, instruction, payload }, signal);
+    const draft = await draftOnce({ ...input, instruction, payload });
     if (payload !== input.payload) {
       const current = await readFastChatContext(host, ctx, signal);
       if (!current || contactHints(ctx, input.payload, current) !== payload) return '{"kind":"handoff"}';

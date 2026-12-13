@@ -1,3 +1,9 @@
+## 0.1.0-rc.150
+
+- Keep activity updates in first person. Check chat, fast drafts and game voice before delivery, preserving real player contributions.
+- Expose a bounded recovery cue for a stationary, unowned inventory cursor without enabling idle animations. Respect active work, worker ownership, manual stops and world changes.
+- Pin Viewer SDK preview.354 for server-confirmed cursor returns, complete note diagnostics and sparse blueprint terrain protection.
+
 ## 0.1.0-rc.149
 
 - Bundle agent-mc-world 0.5.7-rc.160-preview.353 with the verified Viewer, correct resource practice types and the opt-in Harness² recovery loop. Keep offline practice, live verification and host adoption distinct.

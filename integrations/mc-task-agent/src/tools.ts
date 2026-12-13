@@ -51,14 +51,14 @@ const detailedToolNames = new Set([
 const discoveryDescriptions: Record<string, string> = {
   mc_knowledge: 'Search skills, guides, memories and saved methods. source:all searches every source. Read details by ID.',
   mc_memory: 'Search or edit scoped notes and read experience receipts. Verify past observations in game.',
-  mc_social: 'Query or update known server player roster, aliases, and social notes.',
+  mc_social: 'View/edit server contacts, aliases and social notes.',
   mc_map: 'List or mark up to 24 landmarks (set:[{name,pos,kind(家/床/箱/工作站/危险区/资源点/门户/农田/地标),note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list.',
   mc_analyze: 'Async jobs: view, blueprint, battle, diagnose (deep root-cause), script (deep JS authoring), status, cancel.',
   mc_options: 'Read options without acting. intent:inspire draws random server/social/explore ideas; explore finds frontiers; travel shows access.',
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
   mc_policy: 'Read/set posture, avoidBlocks/Mobs, noFight, fleeHealth, onHurt immediately.',
-  mc_messages: 'Read scoped server/chat message history (list, search, read).',
-  mc_window: 'Inspect or act on the currently open GUI/container window.',
+  mc_messages: 'List, search or read scoped server/chat history.',
+  mc_window: 'Inspect/use the open GUI or container.',
 };
 
 const denseCompactNames = new Set([
@@ -76,7 +76,7 @@ function projectTool(name: string, description: string, parameters: unknown, lim
   // exact wire shape whenever collapse would change any advertised constraint.
   const result = isDeepStrictEqual(compact.schema, exact.schema) ? compact : exact;
   if (name !== options.helpTool && (result === exact || denseCompactNames.has(name)) && !result.description.includes(options.helpTool)) {
-    result.description += ` Exact parameter help: mc_tool_help {"name":"${name}","full":true}.`;
+    result.description += ` Help: mc_tool_help {"name":"${name}","full":true}.`;
   }
   return result;
 }

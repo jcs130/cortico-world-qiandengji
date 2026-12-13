@@ -1067,3 +1067,30 @@ test('public chat rejection survives unrelated wakes but fresh incoming chat reo
     assert.equal(call.mock.callCount(),3);
   } finally {await world.stop();}
 });
+
+test('a stranded cursor wakes the planner after a stable quiet interval, never the body or a busy worker', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const { world, host } = fixture(t, true);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const calls = t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text:'unused' }));
+  let free: number | undefined;
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
+    connection:{ready:true}, facts:{world:{key:'minecraft:overworld',source:'vanilla-login'},
+      performanceActivity:{mode:'busy', observedAt:Date.now(), activityId:'busy',scopeId:'native',
+        inventoryRecovery:free === undefined ? undefined : {item:'diamond_pickaxe',count:1,free}}}
+  }));
+  const push = t.mock.method(host, 'pushEvent');
+  const cues = () => push.mock.calls.map(row=>row.arguments[0]).filter(e=>e.meta?.idleReadinessCue);
+  const tick = (n:number) => {for(let i=0;i<n;i++) t.mock.timers.tick(5000);};
+  await world.start(host);
+  try {
+    tick(6); free=7; tick(2); free=undefined; tick(2); free=7; tick(2);
+    assert.equal(cues().length,0);
+    tick(1); assert.match(cues()[0].text,/diamond_pickaxe.*organize.*returnCursor/);
+    tick(20); assert.equal(cues().length,2);
+    free=0; tick(3); assert.match(cues()[2].text,/没有空格/);
+    assert.doesNotMatch(cues()[2].text,/organize|toss/);
+    assert.equal(calls.mock.callCount(),0);
+  } finally { await world.stop(); }
+});

@@ -1,3 +1,4 @@
+import { personalActivity, splitGameSpeech } from './personal-activity.ts';
 import { runningQueueSubscription, ObservationDisclosure, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -296,12 +297,9 @@ const definition = {
             const parts = { ...rawParts };
             const workerSummary = active?.worker?.activeSummary() ?? null;
             if (workerSummary) {
-              const goalPreview = workerSummary.goal.length > 90
-                ? workerSummary.goal.slice(0, 89) + '…' : workerSummary.goal;
-              parts.worker = `[后台任务执行中] 正在推进「${goalPreview}」（已执行 ${workerSummary.stepCount} 个动作，目标待验收${workerSummary.lastStep ? `，最近：${workerSummary.lastStep}` : ''}）`;
-              if (parts.place && parts.place.includes('我站着没动')) {
-                parts.place = parts.place.replace('我站着没动', '我正后台作业');
-              }
+              parts.worker = personalActivity(workerSummary.goal, workerSummary.stepCount, workerSummary.lastStep);
+              if (parts.place) parts.place = parts.place.replace('我站着没动', '我暂时没挪位置');
+              Object.assign(meta, { workerTaskId: workerSummary.id, workerStepCount: workerSummary.stepCount, workerLastStep: workerSummary.lastStep });
             }
             const update = formatSceneUpdate(key, parts, lastScene, renderNow, { forceFull: ticket.transition });
             if (!update) return null;
@@ -331,10 +329,12 @@ const definition = {
         recheckAfterRetryMs: 25_000, maxRechecks: 1 });
       let idleSinceMs: number | null = null;
       let anchor: ReturnType<typeof parkedBoat>;
+      let cursorKey: string | undefined;
       const resetIdleClock = () => {
         idleWake.reset();
         idleSinceMs = null;
         anchor = undefined;
+        cursorKey = undefined;
       };
       let idleHeld = false;
       let nativeIdleScope: string | undefined;
@@ -485,7 +485,7 @@ const definition = {
           if (!current()) return;
           if (event.type === 'minecraft.task_agent.accepted') {
             const meta = event.meta as { goal?: string; resumed?: boolean };
-            const goalText = typeof meta.goal === 'string' && meta.goal.trim() ? meta.goal.trim().slice(0, 120) : event.taskId;
+            const goalText = typeof meta.goal === 'string' && meta.goal.trim() ? meta.goal.trim().slice(0, 120) : '手头的事';
             const scope = observedScope(instanceScope, body.status().facts);
             instance.workerOrigin = { id: event.taskId, scope };
             armScene(scope.world, event.ts, false, true);
@@ -495,7 +495,7 @@ const definition = {
               source: context.id,
               origin: 'external',
               senderKey: context.id,
-              text: withScopePrefix(scope, `[MC 执行 Worker 启动] 已在后台${meta.resumed ? '从断点续推' : '接手推进'}：${goalText}`),
+              text: withScopePrefix(scope, `[正在做任务] 我${meta.resumed ? '接着做' : '开始尝试'}「${goalText}」。这只是计划，结果还没确认。`),
               meta: { ...scope, contextScope: contextScopeKey(scope), workerTaskId: event.taskId, workerPhase: meta.resumed ? 'resumed' : 'accepted' },
             }, { trigger: 'piggyback' }).catch(() => {});
             return;
@@ -509,8 +509,8 @@ const definition = {
           if (instance.workerOrigin?.id !== event.taskId || !scope.world || scope.world !== instance.workerOrigin.scope.world) return;
           armScene(scope.world, event.ts, false, false);
           const msg = meta.steered
-            ? `[MC 执行 Worker 改单] 工单 ${event.taskId} 已接收中途纠偏：${meta.steered.slice(0, 140)}`
-            : `[MC 执行 Worker 进度] 工单 ${event.taskId} 已执行 ${meta.stepCount} 个动作（最近:${meta.step?.tool ?? 'action'}，${meta.step?.failed ? '失败' : (meta.step?.execution?.phase ?? 'ok')}），后台继续推进中。`;
+            ? `[正在做任务] 我调整了做法：${meta.steered.slice(0, 140)}`
+            : `[正在做任务] 我${meta.step?.failed ? '刚才那步没做成，还在试' : '还在继续'}。`;
           void worldHost.pushEvent({
             type: OBSERVATION,
             ts: event.ts,
@@ -518,7 +518,7 @@ const definition = {
             origin: 'external',
             senderKey: context.id,
             text: withScopePrefix(scope, msg),
-            meta: { ...scope, contextScope: contextScopeKey(scope), workerTaskId: event.taskId, workerProgressStep: meta.stepCount },
+            meta: { ...scope, contextScope: contextScopeKey(scope), workerTaskId: event.taskId, workerProgressStep: meta.stepCount, workerLastTool: meta.step?.tool, workerLastPhase: meta.step?.execution?.phase, workerLastFailed: meta.step?.failed },
           }, meta.steered ? { trigger: 'piggyback' } : { trigger: 'piggyback', deliver: false }).catch(() => {});
         },
       }) : undefined;
@@ -589,6 +589,14 @@ const definition = {
         nativeIdleScope = native.scopeId;
         const busy = native.mode === 'travel';
         const boat = parkedBoat(native, scope.world);
+        // A settled player cursor suppresses animations, but still needs a planner.
+        // Do not inherit elapsed time across a window, worker, danger, or changed stack.
+        const cursor = !workerActive && !boat && native.mode === 'busy' ? native.inventoryRecovery : undefined;
+        const nextCursor = cursor ? JSON.stringify([cursor.item, cursor.count, cursor.free]) : undefined;
+        if (nextCursor !== cursorKey) {
+          resetIdleClock();
+          cursorKey = nextCursor;
+        }
         if (anchor && (!boat || anchor.id !== boat.id || anchor.world !== boat.world
           || boat.at < anchor.at || boat.at - anchor.at > 2 * ACTIVITY_POLL_MS
           || Math.hypot(boat.x - anchor.x, boat.y - anchor.y, boat.z - anchor.z) > 0.2)) resetIdleClock();
@@ -599,7 +607,7 @@ const definition = {
           }
           anchor.at = boat.at;
         }
-        if ((native.mode === 'busy' || workerActive) && !boat) {
+        if (workerActive || (native.mode === 'busy' && !boat && !cursor)) {
           if (workerActive) idleSinceMs = null;
           return;
         }
@@ -614,9 +622,13 @@ const definition = {
           const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
           armScene(scope.world, ts);
           const contextLines = describeIdleWork(work);
+          if (cursor) contextLines.unshift(`背包操作中断，光标仍有 ${cursor.item}×${cursor.count}，背包空 ${cursor.free} 格。`
+            + (cursor.free > 0
+              ? '用 mc_do {"steps":[{"skill":"organize","returnCursor":true,"includeHotbar":true}]} 只归还光标，确认后接续原目标。'
+              : '没有空格，先核对 mc_bag 再决定腾位。') + '不要丢弃光标物品或反复查询仓储。');
           const challenge = status.facts?.options?.options.find(o => o.id === 'core.revisit-challenge');
           const key = challenge?.source.observedAt;
-          if (!boat && !block && challenge && key && offeredChallenge !== key) {
+          if (!cursor && !boat && !block && challenge && key && offeredChallenge !== key) {
             offeredChallenge = key;
             contextLines.push(`可选的旧挑战（${key}）：${challenge.evidence[0]}。有兴趣时用 mc_options {intent:"explore"} 查历史位置，先想这次要验证什么。已有约定优先。`);
           }
@@ -851,6 +863,9 @@ const definition = {
             if ('scope' in args && args.scope !== instance.scope.scope) {
               return { text: `${scopePrefix(instance.scope)} The supplied scope belongs to another server. Recheck the current scene.`, failed: true };
             }
+            if (splitGameSpeech(tool.name, args)) {
+              return { failed: true, text: '没有发出。只说我自己的打算、尝试或已经证实的结果，真实同伴做的事仍归同伴。没有新内容就继续做事。' };
+            }
             if (tool.name === 'mc_tool_help' && args.name === 'mc_practice' && instance.practice) return readToolHelp(tools,args);
             if (cfg.deferToolParameters) {
               ctx.signal?.throwIfAborted();
@@ -867,11 +882,11 @@ const definition = {
             const communication = communicationNames.has(tool.name);
             if (instance.worker) {
               if (tool.name === 'mc_stop') {
-                instance.worker.yieldToForeground('主脑调用 mc_stop 停手（已暂停工单并保留断点，可用 mc_worker resume 续做或 cancel 撤单）', 'pause');
+                instance.worker.yieldToForeground('我先停手，已保留进度。', 'pause');
               } else if (tool.name === 'mc_escape') {
-                instance.worker.yieldToForeground('主脑调用 mc_escape 安全脱困（已暂停工单并保留断点，安全后可用 mc_worker resume 续做）', 'pause');
+                instance.worker.yieldToForeground('我先脱困，安全后可以接着做。', 'pause');
               } else if (tool.name === 'mc_do' && args.queue === 'now') {
-                instance.worker.yieldToForeground('主脑调用 mc_do(now) 临时接管身体', 'pause');
+                instance.worker.yieldToForeground('我临时改了顺序，之后可以接着做。', 'pause');
               }
             }
             let turnId: string | undefined;
@@ -960,7 +975,7 @@ const definition = {
               const stepStat = rep
                 ? `${rep.stepsSucceeded}成功/${rep.stepsFailed}失败，耗时${Math.round(rep.elapsedMs / 1000)}s`
                 : `${result.steps.length} 步`;
-              lines.push(`[MC 执行 Worker 结束] 工单 ${id} 状态:${result.status}（${stepStat}）`);
+              lines.push(`[MC 执行 Worker 结束] 我这次尝试的结果：${result.status}（${stepStat}，目标是否达成要看实测）`);
               if (rep?.startPos && rep?.endPos) {
                 const fPos = (p: [number, number, number]) => `(${Math.round(p[0])},${Math.round(p[1])},${Math.round(p[2])})`;
                 lines.push(`位移: ${fPos(rep.startPos)} -> ${fPos(rep.endPos)}（移动 ${rep.movedBlocks ?? 0} 格）`);

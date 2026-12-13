@@ -1,0 +1,29 @@
+/** Player-facing phrasing only. Machine identifiers stay in event metadata. */
+export function personalActivity(goal: string, count: number, last?: string): string {
+  // "正在做任务" is a legacy in-flight marker used by host idle recovery.
+  const intent = goal.replace(/\s+/gu, ' ').trim().slice(0, 90);
+  const state = last && /\((?:失败|blocked|partial|failed|cancelled)\)$/u.test(last)
+    ? '上一步没做完' : count > 0 ? '已经做了一部分操作' : '还在着手准备';
+  return `[正在做任务] 我想做的是「${intent}」。${state}，实际进展以现场为准。`;
+}
+
+// Catch delegation slips in outgoing dialogue. Never edit incoming player words,
+// tool instructions, valid player nicknames in /msg, or an audio mirror.
+export function internalGameLine(line: unknown): boolean {
+  if (typeof line !== 'string') return false;
+  const text = line.replace(/^\/(?:msg|tell|w)\s+\S+\s+/iu, '').replace(/\[[^\]\r\n]{1,32}\]/gu, '').replace(/[\s\p{Cf}]/gu,'');
+  return /(?:交给了?|派了?个?|安排|委托|让|叫|等|我的|转给)(?:我的|一个|那个|个|小)?(?:后台(?:任务|进程)?|(?:mc[_-]?)?workers?\b|执行线程|子进程|主脑|子代理)/iu.test(text)
+    || /(?<!舞台|管理|直播间|剧场|网站|手机)(?:后台(?:任务|进程)?|(?<![a-z0-9_])(?:mc[_-]?)?workers?(?![a-z0-9_])|子进程|主脑|子代理|执行线程)[，,：:]?(?:刚|在|还在|正|正在|已经|已|会|继续|正好|先|去|又|那边|负责){0,5}(?:帮我|替我|搭|盖|建|挖|采|砍|找|收集|做|修|干活|推进|接手|接管|卡住|忙|施工|处理|完成|执行|报错|汇报|告诉我|翻车|反馈|安排)/iu.test(text);
+}
+export function splitGameSpeech(tool: string, args: Record<string, unknown>): boolean {
+  if (tool === 'mc_chat' || (tool === 'mc_voice' && args.action === 'speak')) return internalGameLine(args.text);
+  return tool === 'mc_do' && Array.isArray(args.steps) && args.steps.some(step =>
+    step?.skill === 'chat' && internalGameLine(step.text));
+}
+export function gameDraft(draft: string): string {
+  try {
+    const value = JSON.parse(draft);
+    if (value?.kind === 'reply' && internalGameLine(value.text)) return '{"kind":"handoff"}';
+  } catch { /* the SDK validates and diagnoses malformed drafts */ }
+  return draft;
+}
