@@ -1,0 +1,118 @@
+import { listBlueprintCatalog, selectBlueprintCatalog, type BlueprintCatalogPlan } from 'agent-mc-world/extension';
+import { qiandengjiServerQueriesForPlayer } from './server-query.ts';
+import { inspectShelter, type ShelterFit } from './shelter-plan.ts';
+
+type Viewer = { ownerUuid:string; worldKey:string; revision:number; connection:number };
+type Card = { run:string|null; until:number; started:number; phase:'preview'|'active'|'unknown'|'ready'; version?:string; detail:boolean; placed?:number; selected?:{key:string; version:string; missing:string[]} };
+const exam='shelter_basic';
+export const roomId='guild-cozy-room';
+const info='先用 mc_query {"query":"guild.exam.info","arguments":["shelter_basic"]} 读题，再选图。';
+const status='先用 mc_query {"query":"guild.exam.status"} 核实本人本场，再开工。';
+export function record(x:unknown):x is Record<string,unknown>{
+  return !!x&&typeof x==='object'&&!Array.isArray(x);
+}
+const scope=(v:Viewer)=>JSON.stringify([v.ownerUuid,v.worldKey,v.revision,v.connection]);
+
+// Session-local correlation, fed only from the verified server-notice path, never from player chat.
+export class ShelterExam {
+  private scope?:string;
+  private card?:Card;
+  clear(){this.scope=undefined;this.card=undefined;}
+  current(v:Viewer|undefined,now=Date.now()){
+    if(!v||this.scope!==scope(v)||!this.card||now>=this.card.until)this.clear();
+    return this.card;
+  }
+  observe(text:string,v:Viewer|undefined,user:string,now=Date.now()){
+    if(!v||!text.startsWith('MC_GUILD_EXAM '))return;
+    const defs=qiandengjiServerQueriesForPlayer(v.ownerUuid);
+    const match=(id:string,args:string[])=>defs.find(q=>q.id===id)?.matchReply(text,args,user)?.data;
+    const live=match('guild.exam.status',[]);
+    const a=live??match('guild.exam.info',[exam]);
+    if(!record(a))return;
+    const prev=this.current(v,now);
+    if(live&&(a.examId!==exam||!a.available||!['active','ready'].includes(String(a.state))))return this.clear();
+    const run=typeof a.runId==='string'&&a.runId?a.runId:null;
+    const started=typeof a.startedAt==='number'?a.startedAt:0;
+    const expires=typeof a.expiresAt==='number'?a.expiresAt:0;
+    if(!live&&!run&&prev?.run)return;
+    if(prev?.run&&run&&prev.run!==run&&started<prev.started)return;
+    if((live||run)&&(!run||!(started>0&&started<=now&&expires>now)))return this.clear();
+    if(!live&&a.eligibility!==(run?'in_progress':'ready'))return this.clear();
+    const d=live?a.requirements:a;
+    const version=typeof a.version==='string'?a.version:undefined;
+    const same=prev?.run===run&&prev.started===started&&prev.version===version;
+    const detail=record(d)?d.id===exam&&d.enabled!==false&&d.primitive==='contract_record'&&
+      Array.isArray(d.proofs)&&d.proofs.length===1&&d.proofs[0]==='shelter'&&a.evaluationPolicy==='direct_result_v1':
+      !!(same&&prev.detail&&a.evaluationPolicy===undefined);
+    const result=record(a.result)?a.result:undefined;
+    const placed=result?.newStructuralBlocks;
+    if(record(d)&&!detail)return this.clear(); // A different rubric cannot be evaluated here.
+    this.scope=scope(v);
+    this.card={run,started,version,detail,selected:same&&detail?prev.selected:undefined,until:Math.min(now+600_000,run?expires:Infinity),
+      phase:!run?'preview':a.state==='ready'||a.canSubmit===true||result?.ready===true?'ready':
+        live?'active':same?prev.phase:'unknown',
+      placed:typeof placed==='number'&&Number.isSafeInteger(placed)&&placed>=0?placed:undefined};
+  }
+}
+
+export function examCue(c:Card){
+  if(c.phase==='ready')return '小屋现场已达标，核对本场交卷状态，不要重建。';
+  if(!c.detail)return info;
+  const stage=c.phase==='preview'?'仅预选，先报名再施工。':c.phase==='unknown'?status:
+    c.placed?('本场现场已计'+c.placed+'格，先查缺补漏。'):'报名后本人新建，旧房不算。';
+  if(c.selected){
+    const gap=c.selected.missing;
+    return '小屋安居｜'+stage+'图 '+c.selected.key+(gap.length?' 待核或缺 '+gap.join('、')+'，先改或换图。':' 结构预检符合，核对住宅地块与本场施工记录。');
+  }
+  if(c.placed)return '小屋安居｜'+stage+'按现场缺项修补，勿重复整建。';
+  return '小屋安居｜'+stage+'先核住宅地块，用 mc_blueprint {"catalog":{}} 对题选图。';
+}
+function expand(p:BlueprintCatalogPlan){
+  return p.layers.map(l=>l.map(r=>r.map(i=>p.palette[i])));
+}
+// Explicit opt-in derivative. Leave the upstream catalog, imported originals and other servers untouched.
+export function roomPlan():BlueprintCatalogPlan|undefined{
+  const base=selectBlueprintCatalog('cozy-cabin');
+  if(!base||!('sourceSha256' in base.summary.provenance)||base.summary.provenance.sourceSha256!=='8d5dff498991d01317ba6e2f37678f2c100f89ab60276a41d453702a9ad5c64d')return;
+  const p=structuredClone(base.plan);
+  const put=(x:number,y:number,z:number,block:string)=>{
+    if(p.palette[p.layers[y][z][x]]!=='minecraft:structure_void')return false;
+    const state='minecraft:'+block;
+    const slot=p.palette.indexOf(state);
+    p.layers[y][z][x]=slot<0?p.palette.push(state)-1:slot;
+    return true;
+  };
+  if(!put(4,0,0,'spruce_planks')||
+     !put(4,1,1,'spruce_door[facing=south,half=lower,hinge=left,open=false,powered=false]')||
+     !put(4,2,1,'spruce_door[facing=south,half=upper,hinge=left,open=false,powered=false]')||
+     !put(2,1,2,'white_bed[facing=south,occupied=false,part=foot]')||
+     !put(2,1,3,'white_bed[facing=south,occupied=false,part=head]'))return;
+  if(inspectShelter(expand(p)).missing.length)return;
+  return {...p,key:roomId,name:'带床外门小屋（改编自 BlockPrint cozy-cabin · CC0）'};
+}
+export function review(fit:ShelterFit){
+  if(fit.missing.length)return '图纸未满足或无法确认：'+fit.missing.join('、')+'。先改图或换图，勿照图直接报验。';
+  return '净场预检符合六项结构条件。室内'+fit.cells+'格，床脚相对坐标['+fit.bed+']。本场本人须新放床、外门、外窗及至少'+
+    Math.max(12,Math.ceil(fit.structural/2))+'/'+fit.structural+'格结构。现场与本人施工记录仍由服务端验收。';
+}
+const catalogFits=new Map<string,ShelterFit>();
+function grade(id:string){
+  const hit=catalogFits.get(id);
+  if(hit)return hit;
+  const p=id===roomId?roomPlan():selectBlueprintCatalog(id)?.plan;
+  if(!p)return;
+  const result=inspectShelter(expand(p));
+  catalogFits.set(id,result);
+  return result;
+}
+export function choices(query?:string){
+  const options=listBlueprintCatalog({query}).map(r=>r.id);
+  if(grade(roomId))options.unshift(roomId);
+  const suitable=options.filter(id=>grade(id)?.missing.length===0);
+  const best=suitable[0];
+  const reasons=options.filter(id=>!suitable.includes(id)).slice(0,query?3:1)
+    .map(id=>id+' 缺或待核 '+grade(id)?.missing.join('、')).join('；');
+  return '对题预选｜同室完整床、≥3×3实底、两格封墙、全屋顶、外窗和可通行外门。'+
+    (best?'可选 '+suitable.join('、')+'。'+review(grade(best)!)+' mc_blueprint '+JSON.stringify({import_template:{id:best,key:'exam-home'}})+'（键需未占用）。':'暂无可确认的整图。')+
+    (reasons?'\n'+reasons:'');
+}

@@ -1,3 +1,5 @@
+import { ShelterExam, choices, examCue, record, review, roomId, roomPlan } from './shelter-exam.ts';
+import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
@@ -60,6 +62,67 @@ protected readonly trialSearch = new TrialSearchState();
     const ownerUuid=bot.player?.uuid??bot._client?.uuid;
     if(key && ownerUuid)return {ownerUuid,worldKey:key,revision,connection:this.connectionGeneration};
   }
+  private readonly shelterExam = new ShelterExam();
+  private shelterCard(){
+    const card=this.shelterExam?.current(this.housingViewer());
+    if(card?.selected&&this.blueprints.get(card.selected.key)?.versionId!==card.selected.version)card.selected=undefined;
+    return card;
+  }
+
+  protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal):Promise<ToolOutcome>{
+    const result=await super.queryServer(args,signal);
+    if(result.failed||result.data?.phase!=='replied'||!(args.query==='guild.exam.status'||
+      (args.query==='guild.exam.info'&&Array.isArray(args.arguments)&&args.arguments[0]==='shelter_basic')))return result;
+    const card=this.shelterCard();
+    if(!card)return result;
+    const first=card.detail&&!card.selected&&!card.placed&&card.phase!=='ready';
+    const cue=examCue(card)+(first?'\n'+choices('cozy-cabin'):'');
+    return {...result,text:cue+'\n'+result.text};
+  }
+
+  private roomPreview(key:string,remember=false){
+    this.syncRealm();
+    const d=this.blueprints.get(key);
+    if(!d)return;
+    const fit=inspectShelter(d.blueprint.layers);
+    const card=remember?this.shelterCard():undefined;
+    if(card)card.selected={key,version:d.versionId,missing:fit.missing};
+    return review(fit);
+  }
+
+  protected override setBlueprint(args:Record<string,unknown>):ToolOutcome{
+    const card=this.shelterCard();
+    if(!card||card.phase==='ready')return super.setBlueprint(args);
+    const label=args.import_template;
+    let outcome:ToolOutcome;
+    if(record(label)&&label.id===roomId&&card.detail){
+      const plan=roomPlan();
+      if(!plan||Object.keys(args).length!==1||Object.keys(label).some(k=>!['id','key','name'].includes(k))||
+        typeof label.key!=='string'||!label.key.trim()){
+        return {text:'[mc_blueprint 失败] 请检查当前目录，仅传 import_template 的 id、新 key 和可选 name。',failed:true};
+      }
+      this.syncRealm();
+      const key=label.key.trim();
+      if(this.blueprints.get(key)||this.designInFlight?.key===key||
+         [...this.blueprintReadyDrafts.values(),...this.blueprintStreams.values()].some(d=>d.label.key===key)){
+        return {text:'[mc_blueprint 失败] 该键已有设计或草稿，请先 inspect 或换新键。',failed:true};
+      }
+      outcome=super.setBlueprint({save:{...plan,key,name:label.name===undefined?plan.name:label.name}});
+    }else outcome=super.setBlueprint(args);
+    if(outcome.failed)return outcome;
+    if(!card.detail)return {...outcome,text:examCue(card)+'\n'+outcome.text};
+    if(record(args.catalog)){
+      const tip=choices(typeof args.catalog.query==='string'?args.catalog.query:undefined);
+      return {...outcome,text:examCue(card)+'\n'+tip+'\n'+outcome.text};
+    }
+    const op=Object.values(args)[0];
+    if(record(op)&&typeof op.key==='string'&&!args.unload&&!args.design&&!op.append&&!op.job_id){
+      const fit=this.roomPreview(op.key.trim(),true);
+      if(fit)return {...outcome,text:'[小屋考题·图纸预检] '+fit+'\n'+outcome.text};
+    }
+    return outcome;
+  }
+
   private checkHousing(steps:readonly SkillCall[],projectChest?:unknown){
     if (!steps.some(s=>(s.skill==='build'||s.skill==='level')&&!s.dryRun))return null;
     return this.housing.admit(steps,this.housingViewer(),key=>{
@@ -534,6 +597,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     return false;
   }
   protected override extensionServerFeedback(text: string): void {
+    if (text.startsWith('MC_GUILD_EXAM '))this.shelterExam?.observe(text,this.housingViewer(),this.bridge?.bot?.username??'');
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     this.combatSpells.noteTargetFeedback(text);
     this.trialSearch.observe(text,this.bridge?.bot?.username??'');
@@ -576,6 +640,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const rpg=this.progressHere();
     const rows=rpg?.facts(currentTrial)??[];
     const taskCounts=rpg?.taskCounts();
+    const exam=this.shelterCard();
     const home=this.housing?.brief(this.housingViewer());
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
@@ -597,7 +662,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:rpg?.brief(rows)??''},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
+      parts=[{key:'rpgProgress',text:[rpg?.brief(rows),exam&&examCue(exam)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
@@ -693,7 +758,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       }).catch(error=>this.diag.write({lane:'link',event:'maid-discovery-failed',msg:String(error)}));
     },1500).unref();
   }
-  protected override extensionRespawn() { this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
+  protected override extensionRespawn() { this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
   protected override attachExtension(bot: Bot) {
     this.housing?.clear();
     this.voiceBindings?.close();
@@ -702,6 +767,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       !this.shuttingDown && this.bridge?.bot === bot && this.bridge.connected && this.bridge.connectionState?.ready === true &&
       generation === this.connectionGeneration ? readWorldIdentity(bot) : undefined);
     this.adventureGatherings = undefined;
+    this.shelterExam?.clear();
     this.coBuild=undefined;
     this.rpgProgress?.reset();
     this.occupiedSites.reset();
@@ -746,6 +812,12 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps);
   }
   protected override extensionAdmissionNote(steps: readonly SkillCall[]): string | null {
+    for(const step of steps){
+      if((step.skill==='build'||step.skill==='level')&&'blueprint' in step&&step.blueprint){
+        const card=this.shelterCard();
+        if(card&&card.phase!=='ready')return card.detail?this.roomPreview(step.blueprint)??null:examCue(card);
+      }
+    }
     const bot = this.bridge?.bot;
     const pos = bot?.entity?.position;
     if (!pos) return null;
