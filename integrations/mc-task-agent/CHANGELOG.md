@@ -1,3 +1,9 @@
+## 0.1.0-rc.154
+- Attribute multi-step work to the same speaker across in-game chat, voice and plan receipts.
+
+- Compare shelter exam requirements with actual blueprint geometry before building in the optional guild server pack.
+- Offer a separate furnished cabin and keep construction credit and submission tied to server evidence.
+
 ## 0.1.0-rc.153
 
 - Verify completed nearby blueprint goals from current site cells, with ordinary sight rules for all probes.

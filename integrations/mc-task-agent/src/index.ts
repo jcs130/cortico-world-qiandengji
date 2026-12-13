@@ -1,4 +1,4 @@
-import { personalActivity, splitGameSpeech } from './personal-activity.ts';
+import { personalActivity, personalStart, splitGameSpeech } from './personal-activity.ts';
 import { runningQueueSubscription, ObservationDisclosure, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -1021,12 +1021,12 @@ const definition = {
             handler: async (args, ctx) => {
               if (!instance || active !== instance) return { text: 'Minecraft World is not connected.', failed: true };
               if (['start', 'steer', 'resume'].includes(String(args.action)) && !instance.body.status().connection?.ready) {
-                return { text: '连接未就绪，未派工。等待上线事件，不要重复派单。', failed: true, terminalNoRetry: true as const };
+                return { text: '还没连上，尚未开始。等待上线事件，不要重复提交。', failed: true, terminalNoRetry: true as const };
               }
               const res = await workerTool.handler(args, { role: ctx.role, callId: ctx.callId, signal: ctx.signal, log: ctx.log });
               const base = typeof res === 'string' ? { text: res } : { text: res.text, ...(res.failed ? { failed: true as const } : {}) };
               if (base.failed && base.text.startsWith('Another goal is running:')) {
-                return { text: '已有工单在执行，未重复派单。等待该工单的回执。', failed: true, terminalNoRetry: true as const };
+                return { text: '我还在做上一件事，没重复开始。等实际进展。', failed: true, terminalNoRetry: true as const };
               }
               if (ctx.role !== 'main' || base.failed || typeof res === 'string') return base;
               const snap = res.data as { id?: string; status?: string } | undefined;
@@ -1036,6 +1036,7 @@ const definition = {
                 const stepCount = worker.activeSummary()?.stepCount ?? 0;
                 return {
                   ...base,
+                  text: personalStart(args.action,base.text),
                   pendingEventKey: key,
                   ...(isPoll ? { backgroundPoll: { key, progress: stepCount } } : {}),
                 };
