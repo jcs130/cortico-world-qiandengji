@@ -7,6 +7,7 @@ import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
 export const independentNames = new Set([
+  'mc_practice',
   'mc_co_build',
   ...communicationNames, 'mc_worker', 'mc_server', 'mc_goal', 'mc_map', 'mc_memory', 'mc_options', 'mc_policy',
   'mc_social', 'mc_analyze', 'mc_review_view', 'mc_blueprint_submit', 'mc_guide', 'mc_query', 'mc_query_receipt',

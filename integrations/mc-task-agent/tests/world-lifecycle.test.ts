@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -27,7 +27,38 @@ function fixture(t: TestContext, presentationActivity = false, settings: Partial
     store: { get: () => undefined, latestCursor: () => 0, range: () => [], around: () => [], grep: () => [] },
     modelFacts: { model: () => 'fixture', accepts: () => false, contextWindow: () => undefined },
   };
-  return { world, host };
+  return { world, host, dataDir };
+}
+
+for (const pack of ['none','qiandengji']) {
+  test('practice is opt-in and reads capabilities from an isolated SDK on ' + pack, async t => {
+    const { world, host, dataDir } = fixture(t,false,{},pack);
+    t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+    let calls = 0;
+    Object.assign(host, { cognition:{request:async()=>{calls++;return {text:'{}'};}} });
+    assert.ok(!world.tools().some(t=>t.name==='mc_practice'));
+    mkdirSync(join(dataDir,'runtime'));
+    writeFileSync(join(dataDir,'runtime','mc-harness2.json'), JSON.stringify({
+      enabled:true, distro:'Ubuntu', python:'/tmp/fixture/bin/python', workspace:'/tmp/game-practice'
+    }));
+    await world.start(host);
+    try {
+      const tool=world.tools().find(t=>t.name==='mc_practice')!;
+      assert.ok(tool);
+      if (pack === 'qiandengji') {
+        const original = MinecraftAgentClient.prototype.status;
+        t.mock.method(MinecraftAgentClient.prototype, 'status', function(this: MinecraftAgentClient) {
+          return { ...original.call(this), connection: { ready:true,phase:'connected' } };
+        });
+      }
+      const invoke=t.mock.method(MinecraftAgentClient.prototype,'beginTurn',()=>{throw Error('owned the live body')});
+      const answer=await tool.handler({op:'help'}, {role:'main',round:1,signal:new AbortController().signal} as any);
+      const body=typeof answer==='string'?answer:answer.text;
+      assert.match(body,/resource-acquisition/);
+      assert.doesNotMatch(body,/not configured/);
+      assert.equal(calls,0);assert.equal(invoke.mock.calls.length,0);
+    } finally { await world.stop(); }
+  });
 }
 
 test('projects the active SDK scene hint without scanning facts or retaining it on stop', async t => {

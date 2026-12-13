@@ -12,6 +12,7 @@ import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, terminalChatNoop, minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
+import { practiceOptions, practiceTool } from './practice.ts';
 import { createMinecraftWorkerDecider, createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
 import { createPackClient, listConfiguredServers, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
 import { buildServerArrivalNotice, PLUGIN_SERVER_DISCOVERY_GUIDE, recordServerVisit, type ServerVisitLedger } from './server-onboarding.ts';
@@ -174,7 +175,7 @@ const definition = {
     selectedConnection(context);
   },
   describe: {
-    tools: [...worldTools, worldChoice, serverControlTool, ...qiandengjiTools, desktopResultTool].map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
+    tools: [...worldTools, worldChoice, serverControlTool, ...qiandengjiTools, desktopResultTool, practiceTool].map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
     events: [
       { type: GAME_CHAT, description: { zh: '同一游戏连接收到的玩家消息。', en: 'Player message from the same game connection.' } },
       { type: CHAT_INTENT, description: { zh: '对当前角色提出、需要进入主循环的游戏行动请求。', en: 'Directed player request for an action in this game connection.' } },
@@ -203,6 +204,7 @@ const definition = {
       settings: string;
       serverPack: ServerPack;
       system1: boolean;
+      practice: boolean;
       combatDriver?: HostCombatDriver | null;
       worker?: MinecraftTaskWorker;
       workerOrigin?: { id: string; scope: MinecraftScope };
@@ -348,10 +350,23 @@ const definition = {
         idleHeld = true;
         recentBlock = undefined;
       };
+      const services = minecraftHostServices(worldHost, context.secret);
+      let practice: ReturnType<typeof practiceOptions>;
+      try {
+        practice = practiceOptions(context.botDir, options.dataDir, services.cognition, async event => {
+          if (!current()) return;
+          await worldHost.pushEvent({ type: ANALYSIS, source: context.id, ts: new Date().toISOString(), origin: 'internal',
+            text: withScopePrefix(instanceScope, `Harness² ${event.id} ${event.status}，候选通过=${event.eligible ?? '未知'}。未采用。用 mc_practice result 查验。`),
+            meta: { ...instanceScope, analysis: { jobId:event.id,kind:'practice',status:event.status,eligible:event.eligible,adopted:false } },
+          }, { trigger: 'debounce' });
+        });
+      } catch {
+        log.warn('Invalid optional Harness² configuration. Practice is disabled.');
+      }
       const body = createPackClient({
         ...options, log, agentName: context.botName, timezone: context.timezone,
         autoAcknowledgeBarriers: true, modelFacts: worldHost.modelFacts,
-        ...minecraftHostServices(worldHost, context.secret),
+        ...services, ...(practice ? { practice } : {}),
         ...(decisions ? { decisions, decisionHistoricalContext: false } : {}),
         resolveBlob: handle => current() ? worldHost.blob(handle) : null,
         eventObservers: [(event, facts) => {
@@ -491,7 +506,7 @@ const definition = {
         },
       }) : undefined;
       const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, activeServerId, configPath, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
-        combatDriver, worker, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake,
+        combatDriver, worker, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake, practice: Boolean(practice),
         reanchorScene() {
           const key = lastScene?.key ?? observedScope(instanceScope, body.status().facts).world;
           lastScene = undefined;
@@ -783,7 +798,8 @@ const definition = {
         const mountedPack = instance?.serverPack ?? 'none';
         const qdj = mountedPack === 'qiandengji';
         const catalog = qdj ? worldTools.filter(tool => tool.name !== 'mc_escape') : worldTools;
-        const mounted = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(qdj ? qiandengjiTools : [])];
+        const mounted = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(qdj ? qiandengjiTools : []),
+          ...(instance?.practice ? [practiceTool] : [])];
         const tools: ReturnType<World['tools']> = mounted.map(tool => ({
           ...tool,
           ...(tool.name === 'mc_chat' ? {

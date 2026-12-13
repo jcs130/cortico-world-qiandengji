@@ -120,3 +120,17 @@ corepack pnpm --dir $extensions add $world
 pnpm describe:extension <path-to-integrations/mc-task-agent>
 pnpm check:extension <path-to-integrations/mc-task-agent>
 ```
+
+### Optional isolated Harness² practice
+
+The World uses the installed core's practice runner. Nothing starts by default. Install the exact Harness² revision from the core bridge in a separate Linux Python 3.12+ environment. On Windows, the distribution must mount the drive holding the bundled worker under /mnt. In the operator-owned deployment runtime directory, create mc-harness2.json outside the writable Agent workspace, for example
+
+```json
+{"enabled":true,"distro":"Ubuntu","python":"/opt/mc-practice/venv/bin/python","workspace":"/var/tmp/mc-practice"}
+```
+
+Enable the host cognition port and restart the World. Keep this file and the virtual environment operator-owned. Neither the prompt nor a game method chooses an executable. Disabling the file and restarting removes the tool.
+
+Use mc_practice help first. For a repeated pickup/collect failure, read the saved method with mc_script library read. Use mc_practice start with a fresh job id, the original methodId and exact revision, a short game-only task and environment "resource-acquisition". Omit environment for isolated flat-ground physics. Use mode "sequential" and k=1. Continue playing until the result event. Use status, result, compare or cancel by original id. Keep private conversation out of tasks. The practice uses the host cognition model with no tools and a separate local executor. Each job permits six model calls and eight trials at most.
+
+The returned method is a candidate. Check the held-out measurements and SDK cost. Validate the code in mc_script, save separately, include its params, then check a suitable real execution before review and adoption. Never promote solely from practice. The fixtures do not certify a server plugin, water simulation or construction project.
