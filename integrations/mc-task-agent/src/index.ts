@@ -12,6 +12,7 @@ import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, terminalChatNoop, minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
+import { createRecovery } from './recovery.ts';
 import { practiceOptions, practiceTool } from './practice.ts';
 import { createMinecraftWorkerDecider, createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
 import { createPackClient, listConfiguredServers, loadConnectionFile, packCall, packHostEvent, presentPackOutcome, type ServerPack } from './server-pack.ts';
@@ -205,6 +206,7 @@ const definition = {
       serverPack: ServerPack;
       system1: boolean;
       practice: boolean;
+      recovery?:ReturnType<typeof createRecovery>;
       combatDriver?: HostCombatDriver | null;
       worker?: MinecraftTaskWorker;
       workerOrigin?: { id: string; scope: MinecraftScope };
@@ -243,6 +245,7 @@ const definition = {
       const previous = active;
       active = undefined;
       if (!previous) return;
+      previous.recovery?.reset();
       clearInterval(previous.activityTimer);
       previous.combatDriver?.stop();
       await previous.worker?.close().catch(() => {});
@@ -363,6 +366,13 @@ const definition = {
       } catch {
         log.warn('Invalid optional Harness² configuration. Practice is disabled.');
       }
+      let recovery:ReturnType<typeof createRecovery>;
+      if (practice && services.cognition) {
+        try {
+          recovery=createRecovery({practice,cognition:services.cognition,botDir:context.botDir,dataDir:options.dataDir,
+            agent:context.botName||context.id,log:message=>log.info(message)});
+        } catch { log.warn('Optional recovery policy unavailable; normal play continues.'); }
+      }
       const body = createPackClient({
         ...options, log, agentName: context.botName, timezone: context.timezone,
         autoAcknowledgeBarriers: true, modelFacts: worldHost.modelFacts,
@@ -376,6 +386,7 @@ const definition = {
           if ((normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method')
               && normalized.execution?.terminal) observations.reset();
           if (transition) {
+            recovery?.reset();
             recentLessons.clear();
             if (active) { active.publicQuietUntil = 0; active.chatEpoch = (active.chatEpoch ?? 0) + 1; }
             const at = Date.parse(event.ts);
@@ -413,6 +424,12 @@ const definition = {
             const workerRunning = Boolean(active?.worker?.activeSummary());
             const isCriticalSurvival = /掉血|濒死|阵亡|死亡|岩浆|溺水|窒息|苦力怕要炸|\[反射\]/u.test(observation.text);
             if (isCriticalSurvival) observations.reset();
+            let applied;
+            if(recovery && !suppressWorkerSubstep && observation.deliver!==false && normalized.type==='minecraft.task'
+                && normalized.execution?.terminal && !normalized.meta?.priorMap) {
+              try { applied = recovery.observe(scope,normalized.execution); }
+              catch { log.warn('Recovery probe skipped. Primary task receipt retained.'); }
+            }
             const effectiveTrigger = workerRunning && normalized.type === 'minecraft.event'
               && !transition && !isCriticalSurvival && observation.trigger !== 'piggyback'
               ? 'piggyback' : observation.trigger;
@@ -420,8 +437,8 @@ const definition = {
             void worldHost.pushEvent({
               type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
               senderKey: presence?.account ?? observation.senderKey ?? context.id,
-              text: withScopePrefix(scope, `${observation.text}${greeting ? '这是可见的近场相遇，安全时可以主动简短打招呼。' : ''}`),
-              meta: { ...scope, ...observation.meta, contextScope: contextScopeKey(scope), ...(transition ? { worldTransition: transition } : {}),
+              text: withScopePrefix(scope, `${observation.text}${applied ? "\n[恢复方法] "+applied.text : ""}${greeting ? '这是可见的近场相遇，安全时可以主动简短打招呼。' : ''}`),
+              meta: { ...scope, ...observation.meta, ...(applied ? { recoveryProbe:applied } : {}), contextScope: contextScopeKey(scope), ...(transition ? { worldTransition: transition } : {}),
                 ...(presence ? { playerPresence: { ...presence, ...(greeting ? { greetingOpportunity: true } : {}) } } : {}),
                 ...(workerOwned ? { workerOwnedExecution: true } : {}),
                 nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
@@ -506,7 +523,7 @@ const definition = {
         },
       }) : undefined;
       const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, activeServerId, configPath, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
-        combatDriver, worker, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake, practice: Boolean(practice),
+        combatDriver, worker, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake, practice: Boolean(practice), recovery,
         reanchorScene() {
           const key = lastScene?.key ?? observedScope(instanceScope, body.status().facts).world;
           lastScene = undefined;
@@ -686,6 +703,7 @@ const definition = {
           }
         }
       } catch (error) {
+        recovery?.reset();
         combatDriver?.stop();
         if (current()) {
           active = undefined;
@@ -833,6 +851,7 @@ const definition = {
             if ('scope' in args && args.scope !== instance.scope.scope) {
               return { text: `${scopePrefix(instance.scope)} The supplied scope belongs to another server. Recheck the current scene.`, failed: true };
             }
+            if (tool.name === 'mc_tool_help' && args.name === 'mc_practice' && instance.practice) return readToolHelp(tools,args);
             if (cfg.deferToolParameters) {
               ctx.signal?.throwIfAborted();
               if (tool.name === 'mc_tool_help' && (typeof args.name !== 'string' || outlines.has(args.name)

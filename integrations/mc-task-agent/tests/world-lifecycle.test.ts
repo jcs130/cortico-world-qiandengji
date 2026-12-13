@@ -55,6 +55,9 @@ for (const pack of ['none','qiandengji']) {
       const answer=await tool.handler({op:'help'}, {role:'main',round:1,signal:new AbortController().signal} as any);
       const body=typeof answer==='string'?answer:answer.text;
       assert.match(body,/resource-acquisition/);
+      const help=world.tools().find(t=>t.name==='mc_tool_help')!;
+      const detail=await help.handler({name:'mc_practice'},{role:'main',round:2,signal:new AbortController().signal} as any);
+      assert.match(typeof detail==='string'?detail:detail.text,/resource-acquisition/);
       assert.doesNotMatch(body,/not configured/);
       assert.equal(calls,0);assert.equal(invoke.mock.calls.length,0);
     } finally { await world.stop(); }
