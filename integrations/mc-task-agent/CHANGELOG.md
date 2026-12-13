@@ -1,3 +1,8 @@
+## 0.1.0-rc.149
+
+- Bundle agent-mc-world 0.5.7-rc.160-preview.353 with the verified Viewer, correct resource practice types and the opt-in Harness² recovery loop. Keep offline practice, live verification and host adoption distinct.
+- Include reconnect backoff, command pacing, scoped construction and social evidence, and voice and observation fixes since rc.97.
+
 ## 0.1.0-rc.97
 
 - 固定共享核心 `0.5.7-rc.160-preview.310` 与兼容 Viewer，使用同一发布包构建、测试与安装。

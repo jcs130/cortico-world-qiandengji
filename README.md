@@ -1,5 +1,7 @@
 # 联机版我的世界 / 千灯纪资料包
 
+[preview.353 和 rc.149 独立部署校验与 DSH 接入](docs/independent-deployment-and-dsh.md)
+
 日常联机请使用新版 **联机 Minecraft**，在 Cortico 设置里选择千灯纪、TIG 小鱼服或填写自定义 Java 服。新版由共享 MC 核心提供通用玩法，另有千灯纪完整版供需要服务器专用 RPG、菜单和协议的玩家选用。 [新版安装和首次入服](integrations/mc-task-agent/README.md)
 
 在 Coopanion 里用同一个角色接收桌宠指令、玩 Minecraft 并报告动作回执，可选装 [桌宠联机助手](integrations/mc-desktop/README.md)。
