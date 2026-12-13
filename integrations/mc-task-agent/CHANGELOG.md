@@ -1,3 +1,8 @@
+## 0.1.0-rc.153
+
+- Verify completed nearby blueprint goals from current site cells, with ordinary sight rules for all probes.
+- Pin Viewer SDK preview.357 and keep cross-world, damage and missing-cell checks.
+
 ## 0.1.0-rc.152
 
 - Verify new shelters against their actual footprint and repair unambiguous construction links on restored exploration goals.
