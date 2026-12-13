@@ -1,10 +1,10 @@
 {
-  "version": "0.5.7-rc.160-preview.354",
-  "file": "agent-mc-world-0.5.7-rc.160-preview.354-d0f2ce71.tgz",
-  "sha256": "d0f2ce7100f9a20bd8cc740621e81544315a4887999a7ca42aa33467ded2ab06",
+  "version": "0.5.7-rc.160-preview.355",
+  "file": "agent-mc-world-0.5.7-rc.160-preview.355-af0550d9.tgz",
+  "sha256": "af0550d91e1c66dc9eed7a6f8e77d5d996905cc04314526f5698fef1266d600d",
   "repository": "https://github.com/jcs130/minecraft-ai-friend",
   "sourceDirectory": "packages/agent-mc-world",
-  "sourceCommit": "52a39f7366325c6d92f1071635443eddeb9653df",
+  "sourceCommit": "acd30b51a03baa7451c25c8457f8a36e0eb515bb",
   "integrationBranch": "main",
   "sourcePushed": true,
   "channel": "github-prerelease",
@@ -14,6 +14,6 @@
     "sourceSHA256": "28def67c20140aeafc5531982cba1e3d4f4cac8df92b5b70677487807388ab5b"
   },
   "registryPublished": false,
-  "assetUrl": "https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.354/agent-mc-world-0.5.7-rc.160-preview.354.tgz",
+  "assetUrl": "https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.355/agent-mc-world-0.5.7-rc.160-preview.355.tgz",
   "rebuildNote": "GitHub prerelease built from the recorded repository commit with the locked Viewer input."
 }

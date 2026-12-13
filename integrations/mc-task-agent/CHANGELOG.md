@@ -1,3 +1,8 @@
+## 0.1.0-rc.151
+
+- Prioritize confirmed progress over intent when reporting a personal goal.
+- Pin Viewer SDK preview.355 for safe workstation placement in shallow recesses and open milestones when a material shortage is still unresolved.
+
 ## 0.1.0-rc.150
 
 - Keep activity updates in first person. Check chat, fast drafts and game voice before delivery, preserving real player contributions.
