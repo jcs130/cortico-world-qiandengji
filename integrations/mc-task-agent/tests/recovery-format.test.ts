@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseRecoveryOrder } from '../src/recovery.ts';
+import { parseRecoveryOrder, recoveryChoices } from '../src/recovery.ts';
 const key='skills/minecraft-method/scripts/params.json';
 const order=['fuel','storage','inventory'];
 const raw=JSON.stringify({order});
@@ -15,4 +15,12 @@ test('refuses unrelated file edits, truncated or ambiguous answers and repeat ac
     JSON.stringify({order,files:{[key]:raw}}),JSON.stringify({order:['repeat']}),
     JSON.stringify({order:['fuel','fuel']}),JSON.stringify({order:['invalid.id']})])
     assert.throws(()=>parseRecoveryOrder(reply));
+});
+
+test('a manual mentioning unrelated probes does not expand the active choices',()=>{
+  const one='Allowed probes (unordered): inspect, site-history. fuel storage inventory';
+  assert.deepEqual(recoveryChoices(one),['inspect','site-history']);
+  assert.deepEqual(recoveryChoices(one+' '+one),['inspect','site-history']);
+  assert.deepEqual(recoveryChoices(one+' Allowed probes (unordered): horizontal.'),[]);
+  assert.deepEqual(recoveryChoices('description only'),[]);
 });
