@@ -1,3 +1,4 @@
+import { Cooperation, invitationTarget, trialEntry } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
   type Card, type RoomChoice, type Viewer } from './shelter-exam.ts';
 import { inspectShelter } from './shelter-plan.ts';
@@ -64,6 +65,12 @@ const fittings={
   window:['glass','glass_pane','tinted_glass',...dyes.flatMap(c=>[c+'_stained_glass',c+'_stained_glass_pane'])],
 };
 const fixtureName={bed:'完整床',door:'双格门',window:'外窗玻璃'};
+// The published minimum peer predates goal adjustment. Older SDKs stay passive.
+type GoalPort={
+  goalAdjustment?:(now:number)=>{phase:string;cue:string;partner?:string;shortfalls?:number}|undefined;
+  noteGoalContact?:(account:string)=>void;
+  noteGoalShortfall?:(run:string)=>void;
+};
 export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
@@ -199,6 +206,10 @@ protected readonly trialSearch = new TrialSearchState();
     }
     if(result.failed||result.data?.phase!=='replied'||!(args.query==='guild.exam.status'||
       (args.query==='guild.exam.info'&&Array.isArray(args.arguments)&&args.arguments[0]==='shelter_basic')))return result;
+    if(args.query==='guild.exam.status'&&this.progressHere()?.cooperation?.()){
+      const next=(this as unknown as GoalPort).goalAdjustment?.(Date.now());
+      if(next)return {...result,text:next.cue+'\n'+result.text};
+    }
     const card=this.shelterCard();
     if(!card)return result;
     this.syncRealm();
@@ -408,7 +419,99 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private checkStore(command: string) {
     return storeAdmission(command, () => this.materialReservations(), this.bridge?.bot);
   }
+  private readonly cooperationParty=new Cooperation();
+  private partyCheckAt=-Infinity;
+  private examCheckAt=-Infinity;
+  private cooperationIdentity(){
+    const bot=this.bridge?.bot,uuid=bot?.player?.uuid??bot?._client?.uuid;
+    const world=bot&&readWorldIdentity(bot).key;
+    if(!bot?.username||!world||!uuid||!this.bridge?.connected)return;
+    return {name:bot.username,uuid,world,scope:JSON.stringify([this.connectionGeneration,uuid,world,this.rpgProgress?.cooperation()?.attempt])};
+  }
+  protected extensionGoalRequirement(now:number){
+    const contract=this.progressHere()?.cooperation(now),who=this.cooperationIdentity();
+    const bot=this.bridge?.bot;
+    if(!bot||!contract||!who||contract.stale)return;
+    if(contract.companionWitness===true)return;
+    const trial=this.trialSearch.facts(now);
+    const busy=trial.fresh&&'participant' in trial&&trial.participant===true&&trial.active===true;
+    const goals=this.goalTable().list;
+    const slots=goals.filter(g=>g.target==='guild.exam.cooperation_basic'||/守约协作|组队通关|party_clear/u.test(g.text)).map(g=>g.slot);
+    const online=Object.values(bot.players??{}).map(p=>p.uuid);
+    const confirmed=this.cooperationParty.together(who.scope,now,online)?2:this.cooperationParty.players(who.scope,now,online);
+    return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,
+      label:contract.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）',
+      invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
+      verify:'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
+  }
+  private readPartyOnce(){
+    const bot=this.bridge?.bot,who=this.cooperationIdentity(),now=Date.now();
+    if(!bot||!who||this.shuttingDown||now-this.partyCheckAt<15_000||
+      !this.canReadAtSpawn('mycli social party status --json'))return;
+    this.partyCheckAt=now;
+    void withCommandPacing(bot,undefined,()=>{
+      if(this.shuttingDown||bot!==this.bridge?.bot||this.cooperationIdentity()?.scope!==who.scope
+        ||bot._client?.state!=='play'||!this.progressHere()?.cooperation())return;
+      bot.chat('/mycli social party status --json');
+    },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
+  }
+  protected extensionCommandSubmitted(command:string){
+    const invited=invitationTarget(command);
+    if(invited)(this as unknown as GoalPort).noteGoalContact?.(invited);
+    if(trialEntry(command)||/^\/mycli\s+(?:social|guild)\s+party\s+(?:leave|disband|kick|accept)\b/iu.test(command))
+      this.cooperationParty?.reset();
+  }
+  private cooperationRecheck?:ReturnType<typeof setTimeout>;
+  protected extensionGoalRecheckAfter(delayMs:number){
+    const scope=this.cooperationIdentity()?.scope;
+    if(!scope||!this.progressHere()?.cooperation())return;
+    clearTimeout(this.cooperationRecheck);
+    // One status read, no polling and never an automatic invitation.
+    this.cooperationRecheck=setTimeout(()=>{
+      this.cooperationRecheck=undefined;
+      if(!this.shuttingDown&&this.cooperationIdentity()?.scope===scope&&this.progressHere()?.cooperation())
+        this.refreshCooperation();
+    },delayMs);
+    this.cooperationRecheck.unref();
+  }
+  private refreshCooperation(){
+    const now=Date.now();
+    if(this.shuttingDown||now-this.examCheckAt<30_000||!this.canReadAtSpawn('mycli guild exam status --json'))return;
+    this.examCheckAt=now;
+    void this.queryServer({query:'guild.exam.status',arguments:[]}).catch(()=>{
+      this.diag.write({lane:'link',event:'cooperation-status-unavailable',msg:'Unable to recheck exam'});
+    });
+  }
+  private cooperationGate(command:string){
+    if(!trialEntry(command))return null;
+    const now=Date.now(),contract=this.progressHere()?.cooperation(now);
+    if(!contract)return null;
+    const goals=this.goalTable().list;
+    if(goals.some(g=>g.status!=='paused'&&g.status!=='blocked'&&/(?:单人|单刷|独自).{0,10}试炼|试炼.{0,10}(?:单人练习|单刷)/u.test(g.text)
+      &&!/守约协作|party_clear/u.test(g.text)))return null;
+    if(contract.stale){
+      this.refreshCooperation();
+      return '协作考试记录待刷新，请核 guild.exam.status；未开场，勿连续重试。';
+    }
+    const decision=(this as unknown as GoalPort).goalAdjustment?.(now);
+    if(!decision)return null;
+    if(decision.phase==='engaged')return '本人仍在本轮试炼中，不重复开场。';
+    // Newer servers can credit a witnessed native partner independently of
+    // player headcount. Permit that deliberate route, not repeated solo starts.
+    if(contract.companionWitness===false&&!decision.shortfalls&&goals.some(g=>g.status!=='paused'
+      &&g.status!=='blocked'&&/(?:伙伴|女仆).{0,16}(?:参战|清层|试炼)|试炼.{0,16}(?:伙伴|女仆)/u.test(g.text)))return null;
+    const who=this.cooperationIdentity();
+    if(decision.phase==='ready'){
+      if(who&&this.cooperationParty.together(who.scope,now,Object.values(this.bridge?.bot?.players??{}).map(p=>p.uuid)))return null;
+      return '组队不等于到场。两人都上集合平台后查 mc_query trial.status，确认名单至少两人可入场再开。未到先做别的。';
+    }
+    this.readPartyOnce();
+    const why=contract.companionWitness===false?'伙伴仅跟随不算协作，需有同场参战及清场凭证。':'女仆不占参赛玩家名额。';
+    return '未开场。'+why+decision.cue+' 队友到场后查 /mycli social party status --json；独立练习须另列明确的单人试炼目标。';
+  }
   protected extensionCommandAdmission(command: string) {
+    const gate=this.cooperationGate?.(command);
+    if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
       ?? (/^\s*\/mycli +trade +shop +buy\b/i.test(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
     if (!denied) this.stashMaterials?.dispatch(command);
@@ -857,13 +960,29 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     this.combatSpells.noteTargetFeedback(text);
+    const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
     this.trialSearch.observe(text,this.bridge?.bot?.username??'',Date.now(),
       text.startsWith('MC_TRIAL_STATE ')?readWorldIdentity(this.bridge?.bot).key:undefined);
     this.guildEvidence?.observe(text);
     if (/^MC_(PROTECT|LAND_ACCESS|GUILD_CHEST_EVENT) /.test(text))this.coBuildHere()?.observe(text);
     if (text.startsWith('MC_')) {
       const bot=this.bridge?.bot;
-      this.progressHere()?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+      const progress=this.progressHere();
+      progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+      if(priorTrial&&'participant' in priorTrial&&priorTrial.participant&&priorTrial.run&&progress?.cooperation?.()){
+        const end=this.trialSearch.facts();
+        if('terminal' in end&&end.terminal&&end.run===priorTrial.run)this.refreshCooperation();
+      }
+      if(progress?.cooperation?.()&&/^MC_(?:DUNGEON_START|TRIAL_ASSEMBLY|TRIAL_STATE|GUILD_EXAM|PARTY_STATE) /.test(text)){
+        const who=this.cooperationIdentity();
+        const solo=who&&this.cooperationParty.observe(text,who,Date.now());
+        const trial=text.startsWith('MC_TRIAL_STATE ')?this.trialSearch.facts():undefined;
+        const insufficient=trial?.fresh&&'party' in trial&&trial.party&&trial.party.presentPlayers<2&&trial.participant&&trial.active
+          &&trial.worldKey===who?.world?trial.run:undefined;
+        const run=solo||insufficient;
+        if(run)(this as unknown as GoalPort).noteGoalShortfall?.(run);
+        if(text.startsWith('MC_GUILD_EXAM '))this.readPartyOnce();
+      }
     }
     this.occupiedSites?.observe(text, Date.now(), this.bridge?.bot?.username);
     if (text.startsWith('MC_COACH ')) {
@@ -977,7 +1096,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       ||start.ownerUuid!==view.ownerUuid)return;
     // Only the once-per-connection journal can initiate this read. A live
     // status (including a late reply) owns its own scoped first-page check.
-    if(!this.shelterExam.current(view)?.run&&this.progressHere()?.journalShelter()
+    if(!this.shelterExam.current(view)?.run&&(this.progressHere()?.journalShelter()||this.progressHere()?.journalCooperation?.())
       &&this.canReadAtSpawn('mycli guild exam status --json')){
       try{
         const status=await this.queryServer({query:'guild.exam.status',arguments:[]});
@@ -1155,6 +1274,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     },1500).unref();
   }
   protected override extensionRespawn(refresh=true) {
+    clearTimeout(this.cooperationRecheck);
+    this.cooperationRecheck=undefined;
+    this.cooperationParty?.reset();
+    this.partyCheckAt=this.examCheckAt=-Infinity;
     this.initialPage?.abort.abort();
     this.initialPage = undefined;
     this.examPage = undefined;

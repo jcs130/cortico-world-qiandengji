@@ -10,7 +10,7 @@ type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
 type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;liveExam?:boolean;
-  journalState?:string;startedAt?:number;needsCooperation?:boolean;
+  journalState?:string;startedAt?:number;needsCooperation?:boolean;companionWitness?:boolean;
   progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
   issuer?:boolean;participant?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
@@ -63,10 +63,20 @@ export function attemptScope(world:string,kind:Kind,key:string,run:string){
 const guildExamTarget=(goal:Goal)=>/^guild\.exam\.[a-z][a-z0-9_-]{0,63}$/u.test(goal.target?.trim()??'');
 const cooperationGoal=(goal:Goal)=>/守约协作(?:证书|考试|实操)/u.test(goal.text);
 const cooperationHint='本场考证，晋级另核。服务端还缺协作凭证，开考后任选一项：真实救起倒地队友，或与另一名参赛玩家同层存活通关。女仆可同行，不计入玩家数。开场前核对队伍，勿反复单刷。普通副本结算不能抵扣，完成后查 guild.exam.status，待 ready 再交卷。';
+function teamworkHint(row:Progress){
+  if(row.companionWitness===undefined)return cooperationHint;
+  return '本场考证，晋级另核。'+(row.companionWitness?'已见伙伴参战，须共同留到清场。':'伙伴仅随行不算。')
+    +'可与队友同层通关，或本人伙伴实际参战并留到试炼清层或遗迹同室清敌，也可真实救起队友。'
+    +'未获凭证换队友，无人先做别的。查 guild.exam.status，ready 才交卷。';
+}
+function companionRoute(r:Row){
+  return r.reason==='awaiting_team_clear'&&r.certificateState==='awaiting_team_clear'&&
+    r.certificateIssuedThisRun===false&&typeof r.companionCombatWitnessed==='boolean';
+}
 function awaitingCooperation(r:Row){
   const d=r.requirements;
   return r.examId==='cooperation_basic'&&r.purpose==='certificate'&&r.evaluationPolicy==='two_track_v1'
-    &&r.state==='active'&&r.canSubmit===false&&r.reason==='awaiting_contract'
+    &&r.state==='active'&&r.canSubmit===false&&(r.reason==='awaiting_contract'||companionRoute(r))
     &&obj(d)&&d.id===r.examId&&d.enabled===true&&d.allProofs===false
     &&Array.isArray(d.proofs)&&d.proofs.length===2&&d.proofs.includes('rescue')&&d.proofs.includes('party_clear')
     &&Array.isArray(r.practiceProofs)&&r.practiceProofs.length===0
@@ -120,6 +130,19 @@ export class RpgProgress {
     const page=this.journalPage;
     const row=page?.rows.get('exam:shelter_basic');
     if(page?.shelterRun&&row?.runId===page.shelterRun&&now<page.validUntil&&!row.verified&&!inactive.has(row.phase))return row.runId;
+  }
+  journalCooperation(now=Date.now()){
+    const page=this.journalPage, row=page?.rows.get('exam:cooperation_basic');
+    return !!row?.runId&&!!page&&now<page.validUntil&&row.phase==='active'&&!row.verified;
+  }
+  /** Only an authenticated status can bind a requirement. Older receipts are
+   * leads for a recheck, never a current proof or a durable veto. */
+  cooperation(now=Date.now()){
+    const row=this.records.get('exam:cooperation_basic');
+    if(!row?.liveExam||!row.needsCooperation||!row.runId||!row.expiresAt||
+       row.expiresAt<=now||row.observedAt>now)return;
+    return {attempt:row.runId,expiresAt:row.expiresAt,stale:now-row.observedAt>120000,
+      ...(row.companionWitness===undefined?{}:{companionWitness:row.companionWitness})};
   }
   private sequence=new Map<string,number>();
   private visits=new Map<string,{run:string;seen:number}>();
@@ -209,7 +232,7 @@ export class RpgProgress {
       const liveExam=wire[1]==='GUILD_EXAM'&&r.available===true&&!!runId&&(expiresAt?expiresAt>now:untimedShelterStatus(r))&&
         (r.state==='active'||r.state==='ready')&&!!started&&started<=now&&!inactive.has(phase);
       const row={kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,...(liveExam?{liveExam:true}:{}),
-        ...(liveExam&&awaitingCooperation(r)?{needsCooperation:true}:{}),
+        ...(liveExam&&awaitingCooperation(r)?{needsCooperation:true,...(companionRoute(r)?{companionWitness:r.companionCombatWitnessed===true}:{})}:{}),
         ...(wire[1]==='GUILD_EXAM'&&started&&started<=now?{startedAt:started}:{}),
         ...(page&&id(r.journalState)?{journalState:String(r.journalState)}:{}),
         blockedBy,next:cmd(r.nextCommand),reward:reward(r),verified};
@@ -382,7 +405,7 @@ export class RpgProgress {
     const current=existing.find(g=>g.evidenceScope===binding);
     const deadline=row.liveExam?(row.expiresAt?examDeadline(row.expiresAt):'不限时'):'';
     return '[考试现场] '+(deadline?'服务端本场'+deadline+'。目标若写“已过期”，以本场回执为准。':'')+row.id+' @'+run.slice(0,12)+' '+row.phase+'，勿重复报名。'
-      +(row.needsCooperation?cooperationHint:'')
+      +(row.needsCooperation?teamworkHint(row):'')
       +(conflicts.length?'#'+conflicts.map(g=>g.slot).join('/#')+' 绑定其他场次，勿继承旧阻塞或成绩。':'')
       +(current?'本场已登记 #'+current.slot+'，勿重建。'+(current.status==='blocked'?'核实障碍已解除才用 resume。':'')
       :conflicts.length?'核对 guild.exam.status，未登记才单列本场。':'');
@@ -414,11 +437,12 @@ export class RpgProgress {
     const kind=goalKind(goal);
     // A plain-language certificate checklist can exist without a board binding.
     // Only the current unmet server proof contradicts this specific checkpoint.
+    const pendingTeam=this.facts(trial,now).find(r=>r.liveExam&&r.needsCooperation&&r.runId
+      &&(!binding||binding===attemptScope(this.world,'exam',r.id,r.runId)));
     if((cooperationGoal(goal)||goal.target==='guild.exam.cooperation_basic')
       &&(action==='done'?goal.target==='guild.exam.cooperation_basic'||/(?:考下|考取|通过|取得|完成|拿到|补全|交卷|晋升|达成)/u.test(goal.text)
         :/(?:共同|组队|同场).{0,12}(?:通关|通过).{0,8}(?:试炼|一层)|救起倒地队友|协作凭证|交卷拿证|\b(?:party_clear|rescue)\b/u.test(checkpoint?.do??milestone??''))
-      &&this.facts(trial,now).some(r=>r.liveExam&&r.needsCooperation&&r.runId
-        &&(!binding||binding===attemptScope(this.world,'exam',r.id,r.runId))))return cooperationHint;
+      &&pendingTeam)return teamworkHint(pendingTeam);
     if(!kind)return null;
     const text=action==='done'?goal.text:milestone??'';
     if(kind==='trial'&&action==='milestone'&&
