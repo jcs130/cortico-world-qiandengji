@@ -59,7 +59,7 @@ export class ShelterExam {
     const result=record(a.result)?a.result:undefined;
     const placed=result?.newStructuralBlocks;
     const checks:Card['checks']=same?{...prev.checks}:{};
-    const roomOpen=live&&(a.houseReason==='room_open_or_over_225_cells'||result?.reason==='room_open_or_over_225_cells');
+    const roomOpen=!!live&&(a.houseReason==='room_open_or_over_225_cells'||result?.reason==='room_open_or_over_225_cells');
     if(live){
       const report=record(result?.checks)?result.checks:record(a.houseChecks)?a.houseChecks:undefined;
       const missing=result?.missingProofs??a.missingProofs;

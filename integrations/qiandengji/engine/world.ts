@@ -146,7 +146,7 @@ protected readonly trialSearch = new TrialSearchState();
     if(!done)return;
     const {site,needs}=done;
     const correction=card.roomOpen&&card.checks?.bed===true
-      ?'服务端认到床，但从床出发房间未闭合或超过225格。先查床是否在屋内；若是自己放在屋外的床，回收移到室内，勿再做床。核对门洞、外墙缺口与入户台阶，复验后再备料。':'';
+      ?'服务端认到床，但从床出发房间未闭合或超过225格。扫描边界不是工地，勿在边界造房。先查床是否在屋内；若是自己放在屋外的床，回收移到室内，勿再做床。核对门洞、外墙缺口与入户台阶，复验后再备料。':'';
     const head='小屋安居｜本场'+examDeadline(card.expires)+'。'+JSON.stringify(site.key)+' 旧图已齐 '
       +site.matchedCells+'/'+site.totalCells+' 格，保留现房，不重建，无需为旧图再补木料。'+correction;
     if(!needs.length&&!correction)return head+'在屋内查 guild.exam.status 核对剩余验收项，不重复安装。';
