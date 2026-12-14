@@ -86,6 +86,8 @@ it('keeps an outstanding cooperation certificate separate from a dungeon result 
    missingPracticeProofs:['party_clear','rescue'],requirements:{id:'cooperation_basic',enabled:true,
      allProofs:false,proofs:['rescue','party_clear']}};
  r.observe('MC_GUILD_EXAM '+JSON.stringify(sample),'me',uuid,1200);
+ expect(r.cooperation(1201)).toEqual({attempt:sample.runId,expiresAt:sample.expiresAt,stale:false});
+ expect(r.cooperation(3000)).toBeUndefined();
  const task='共同通关一层试炼或救起倒地队友';
  const claim='共同通关亡灵墓穴副本，服务端显示已结算';
  expect(r.examContinuity(r.facts(none,1201),[])).toContain('本场考证，晋级另核');

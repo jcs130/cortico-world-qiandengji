@@ -121,6 +121,18 @@ export class RpgProgress {
     const row=page?.rows.get('exam:shelter_basic');
     if(page?.shelterRun&&row?.runId===page.shelterRun&&now<page.validUntil&&!row.verified&&!inactive.has(row.phase))return row.runId;
   }
+  journalCooperation(now=Date.now()){
+    const page=this.journalPage, row=page?.rows.get('exam:cooperation_basic');
+    return !!row?.runId&&!!page&&now<page.validUntil&&row.phase==='active'&&!row.verified;
+  }
+  /** Only an authenticated status can bind a requirement. Older receipts are
+   * leads for a recheck, never a current proof or a durable veto. */
+  cooperation(now=Date.now()){
+    const row=this.records.get('exam:cooperation_basic');
+    if(!row?.liveExam||!row.needsCooperation||!row.runId||!row.expiresAt||
+       row.expiresAt<=now||row.observedAt>now)return;
+    return {attempt:row.runId,expiresAt:row.expiresAt,stale:now-row.observedAt>120000};
+  }
   private sequence=new Map<string,number>();
   private visits=new Map<string,{run:string;seen:number}>();
   private world='';
