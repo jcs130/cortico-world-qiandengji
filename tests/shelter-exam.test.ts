@@ -191,6 +191,78 @@ it('prefers at most two exact local keys to another import, including after an o
   }finally{query.mockRestore();}
 });
 
+const completeSite={key:'incomplete',name:'hut',dimension:player.worldKey,anchor:[-487,70,-219],size:[9,8,7],
+  startedAt:current.startedAt+1,updatedAt:Date.now(),pct:100,cursor:28,total:28,doneSteps:28,totalCells:159,matchedCells:159};
+const waitingForBed={reason:'place_complete_bed',checks:{bed:false,door:false,window:false},missingProofs:['bed','window','door']};
+function finishedShell(){
+  const e=existingRooms();
+  e['setBlueprint']({unload:'incomplete'});
+  const plan=selectBlueprintCatalog('cozy-cabin')!.plan;
+  const saved=e['setBlueprint']({save:{...plan,key:'incomplete',
+    palette:plan.palette.map(s=>s==='minecraft:glass'?'minecraft:terracotta':s)}});
+  expect(saved.failed,saved.text).not.toBe(true);
+  return e;
+}
+it('prioritizes actual completed cells, verified room probes and the existing house in both facts and status',async()=>{
+  const e=finishedShell();
+  const probes=vi.fn(()=> '床脚[-485,71,-217]，门[-483,71,-219]，外窗[-484,72,-219]');
+  Object.assign(e,{roomLayoutHint:probes});
+  const sites=vi.spyOn(e['blueprints'],'listBindings').mockReturnValue([completeSite] as never);
+  const facts=vi.spyOn(TacticalMinecraftWorld.prototype,'requestFacts').mockReturnValue({text:'body',parts:[],partKeys:[],executionPartKeys:[],snapshotTypes:[]});
+  const query=vi.spyOn(TacticalMinecraftWorld.prototype as any,'queryServer').mockResolvedValue({text:'wire',data:{phase:'replied'}});
+  try{
+    e['shelterExam'].observe(wire({result:waitingForBed}),player,'example');
+    for(const text of [e.requestFacts()!.text,(await e['queryServer']({query:'guild.exam.status'})).text,
+      e['setBlueprint']({inspect:{key:'incomplete'}}).text]){
+      expect(text).toContain('旧图已齐 159/159 格');
+      expect(text).toContain('不重建，无需为旧图再补木料');
+      expect(text).toContain('床脚[-485,71,-217]');
+      expect(text).toContain('避开锚点');
+      expect(text).toContain('用 build 补装，勿用 use');
+      expect(text.split('[mc_blueprint]')[0]).not.toMatch(/另建|先改图或换图|replace_material|结构参考/);
+    }
+    expect(probes).toHaveBeenCalledWith('incomplete');
+  }finally{sites.mockRestore();facts.mockRestore();query.mockRestore();}
+});
+it('reserves one choice per missing fixture, honoring held variants, real checks, conflicts and attempt expiry',()=>{
+  const e=finishedShell();
+  const progress=vi.spyOn(e['blueprints'],'listBindings').mockReturnValue([completeSite] as never);
+  const choices=()=>e['extensionMaterialAlternatives']();
+  Object.assign(e,{bridge:{bot:{inventory:{items:()=>['blue_bed','white_bed','spruce_door','red_stained_glass_pane']
+    .map(name=>({name,count:1}))}}}});
+  const observe=(result:Record<string,unknown>)=>e['shelterExam'].observe(wire({result}),player,'example');
+  try{
+    observe(waitingForBed);
+    expect(choices().map(g=>g[0])).toEqual(['white_bed','spruce_door','red_stained_glass_pane']);
+    expect(e['shelterCue'](e['shelterCard']()!)).toContain('已有 white_bed');
+    expect(choices().flat()).not.toContain('iron_door');
+    observe({checks:{bed:true,door:true,window:false}});
+    expect(choices().map(g=>g[0])).toEqual(['red_stained_glass_pane']);
+    observe({checks:{bed:true,door:true,window:true}});
+    expect(choices()).toEqual([]);
+    progress.mockReturnValue([{...completeSite,key:'home-a'}] as never);
+    const fresh=()=>e['shelterExam'].observe(wire({runId:'fresh',result:waitingForBed}),player,'example');
+    fresh();
+    expect(choices().map(g=>g[0])).toEqual(['white_bed']);
+    const scope=attemptScope(player.worldKey,'exam','shelter_basic','fresh');
+    e['goals']().list.push({status:'paused',evidenceScope:scope} as never);
+    expect(choices()).toEqual([]);
+    e['goals']().list.pop();
+    for(const sites of [[{...completeSite,matchedCells:null}],[{...completeSite,matchedCells:158}],
+      [{...completeSite,startedAt:current.startedAt-1}],[completeSite,{...completeSite,key:'home-a'}]]){
+      progress.mockReturnValue(sites as never);
+      expect(choices()).toEqual([]);
+    }
+    progress.mockReturnValue([completeSite] as never);
+    expect(choices()).toHaveLength(3);
+    e['shelterExam'].observe(wire({runId:'fresh',state:'ready'}),player,'example');
+    expect(choices()).toEqual([]);
+    fresh();
+    e['shelterExam'].observe(wire({runId:'fresh',expiresAt:1}),player,'example');
+    expect(choices()).toEqual([]);
+  }finally{progress.mockRestore();}
+});
+
 it('keeps existing construction on a failed preflight and uses verified slots only when a plan is chosen',()=>{
   const e=existingRooms();
   expect(e['extensionStorageLookupHint']()).toContain('storage.overview → storage.stash');

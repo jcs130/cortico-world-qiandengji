@@ -56,6 +56,13 @@ const STATUS_READ='/mycli status --json';
 const STATUS_READ_GAP_MS=5000;
 type ChatRefresh={boundary:string;timer?:ReturnType<typeof setTimeout>};
 type PageRead={view:Viewer;exam?:string;id?:string;abort:AbortController};
+const dyes='white orange magenta light_blue yellow lime pink gray light_gray cyan purple blue brown green red black'.split(' ');
+const fittings={
+  bed:dyes.map(c=>c+'_bed'),
+  door:'oak spruce birch jungle acacia dark_oak mangrove cherry bamboo crimson warped'.split(' ').map(w=>w+'_door'),
+  window:['glass','glass_pane','tinted_glass',...dyes.flatMap(c=>[c+'_stained_glass',c+'_stained_glass_pane'])],
+};
+const fixtureName={bed:'完整床',door:'双格门',window:'外窗玻璃'};
 export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
@@ -111,8 +118,51 @@ protected readonly trialSearch = new TrialSearchState();
     const card=this.shelterCard();
     return activeShelter(card)&&card.selected&&!card.selected.missing.length?[card.selected.key]:[];
   }
+  private completedShelter(card:Card & {run:string}){
+    const now=Date.now();
+    const sites=this.blueprints.listBindings().filter(s=>s.startedAt!=null&&s.startedAt>=card.started&&s.startedAt<=now
+      &&s.totalCells>0&&s.matchedCells===s.totalCells);
+    if(sites.length!==1)return;
+    const site=sites[0],missing=this.shelterFit(site.key)?.missing;
+    if(!missing||this.shelterGoals(card).some(g=>g.status==='paused'||g.blueprint&&g.blueprint!==site.key))return;
+    if(this.goals().list.some(g=>g.status==='paused'&&!g.evidenceScope&&
+      (g.blueprint===site.key||g.target==='guild.exam.shelter_basic')))return;
+    const needs=(['bed','door','window'] as const).filter(k=>card.checks?.[k]===false
+      ||card.checks?.[k]!==true&&missing.includes(fixtureName[k]));
+    return {site,needs};
+  }
+  private heldFittings(){
+    return new Set(this.bridge?.bot?.inventory?.items?.().filter(i=>i.count>0).map(i=>i.name)??[]);
+  }
+  protected extensionMaterialAlternatives():readonly (readonly string[])[]{
+    const card=this.shelterCard();
+    const done=activeShelter(card)?this.completedShelter(card):undefined;
+    if(!done?.needs.length)return [];
+    const held=this.heldFittings();
+    return done.needs.map(k=>[...fittings[k]].sort((a,b)=>Number(held.has(b))-Number(held.has(a))));
+  }
+  private finishCue(card:Card & {run:string}){
+    const done=this.completedShelter(card);
+    if(!done)return;
+    const {site,needs}=done;
+    const head='小屋安居｜本场'+examDeadline(card.expires)+'。'+JSON.stringify(site.key)+' 旧图已齐 '
+      +site.matchedCells+'/'+site.totalCells+' 格，保留现房，不重建，无需为旧图再补木料。';
+    if(!needs.length)return head+'在屋内查 guild.exam.status 核对剩余验收项，不重复安装。';
+    const held=this.heldFittings();
+    const next=needs.map(k=>{
+      const item=fittings[k].find(id=>held.has(id));
+      return (k==='door'?'外门':fixtureName[k])+(item?'（已有 '+item+'）':'');
+    });
+    const hint=(this as unknown as {roomLayoutHint?:(key:string)=>string|null}).roomLayoutHint?.(site.key);
+    return head+(card.checks?.bed===false?'服务端尚未认到完整床，先核床位。':'')
+      +'现场核对'+next.join('、')+'，只补实缺，已有勿重复放。'
+      +(needs.includes('bed')?'床放室内相邻两格实底上，避开锚点和悬空处。':'')
+      +'用 build 补装，勿用 use。'+(hint?'候选位置先勘查。'+hint:'')+' 装后查 guild.exam.status。';
+  }
   private shelterCue(card:Card,includeCatalog=false){
     if(!activeShelter(card))return examCue(card);
+    const finish=this.finishCue(card);
+    if(finish)return finish;
     const keys:string[]=[];
     if(!card.selected||card.selected.missing.length){
       for(const {key} of this.blueprints.list().reverse()){
@@ -153,6 +203,8 @@ protected readonly trialSearch = new TrialSearchState();
     const fit=this.shelterFit(key)!;
     const card=this.shelterCard();
     if(activeShelter(card)&&fit.missing.length){
+      const finish=this.finishCue(card);
+      if(finish)return finish;
       if(source&&!card.selected)card.unfit={key,version:d.versionId,missing:fit.missing,source};
       return review(fit)+'\n'+this.shelterCue({...card,selected:undefined});
     }
