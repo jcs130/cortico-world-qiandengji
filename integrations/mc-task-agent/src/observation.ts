@@ -22,7 +22,7 @@ const SCENE_PARTS = new Set([
 ]);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
-const playerAccount = /^[.*]?[\p{L}\p{N}_.-]{1,16}$/u;
+export const playerAccount = /^[.*]?[\p{L}\p{N}_.-]{1,16}$/u;
 const playerPresenceKinds = new Set(['entered', 'visible', 'close', 'moved', 'looking', 'crouch', 'wave', 'arm_swing']);
 const presenceAgeMs = 10_000;
 const sceneAgeMs = 2_500;
@@ -235,8 +235,11 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
       ? evidence.outcome : undefined;
     const localId = typeof evidence?.localId === 'number' && Number.isSafeInteger(evidence.localId)
       ? evidence.localId : undefined;
+    const requestId = typeof evidence?.requestId === 'string' && /^[a-zA-Z0-9_-]{8,48}$/.test(evidence.requestId)
+      ? evidence.requestId : undefined;
     const terminal = { id, kind, phase, terminal: true, goalCompleted: false,
       evidence: { steps: stepViews.map(step => step.metadata),
+        ...(requestId ? { requestId } : {}),
         ...(localId !== undefined ? { localId } : {}), ...(outcome ? { outcome } : {}) } };
     const speechVisibility = event.meta?.taskSpeechVisibility;
     const taskSpeech = event.type === 'minecraft.task' && kind === 'task'
@@ -264,7 +267,7 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
           ...(repeat.attempts === 3 && repeat.observation === 'unchanged' && !event.meta?.recoveryLesson && !reviewRoute
             ? { review: reviewHint } : {}) } } : {}),
     };
-    return { type: EVIDENCE, text: JSON.stringify({ id, kind, phase, steps, ...(outcome ? { outcome } : {}), ...context }),
+    return { type: EVIDENCE, text: JSON.stringify({ id, kind, phase, steps, ...(requestId ? { requestId } : {}), ...(outcome ? { outcome } : {}), ...context }),
       meta: { execution: terminal, ...context,
         ...(taskSpeech ? { taskPhase: phase, taskSpeechVisibility: speechVisibility,
           ...(taskSkills.length ? { taskSkills } : {}),

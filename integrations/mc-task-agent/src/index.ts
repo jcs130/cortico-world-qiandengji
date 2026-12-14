@@ -8,9 +8,10 @@ import type { WorldContext, WorldDefinition } from 'cortico/world.ts';
 import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
-  resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, createMinecraftTaskVerifier, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
+  resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
+import { bindHostBody, bodyGuide, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
-import { contextScopeKey, currentHandoff, terminalChatNoop, minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
+import { contextScopeKey, currentHandoff, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createRecovery } from './recovery.ts';
@@ -91,7 +92,13 @@ function writeStateJson(dir: string, filename: string, value: unknown): void {
   } catch { /* best-effort state persistence */ }
 }
 
-function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>, serverOverride?: string) {
+function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>, hostBody?: HostBody, serverOverride?: string) {
+  if (hostBody && (cfg.clientConfig.trim() || cfg.serverPreset !== 'custom' || serverOverride)) {
+    throw Error('A host body requires a fixed custom profile without clientConfig, server switching or server packs.');
+  }
+  if (hostBody && validateSystem1CombatMode(cfg) !== 'off') {
+    throw Error('The host body controls its own combat. Set system1CombatMode to off.');
+  }
   if (cfg.clientConfig.trim()) {
     const configPath = resolve(botDir, cfg.clientConfig);
     let effectiveServer = serverOverride;
@@ -120,7 +127,8 @@ function selectedConnection({ botDir, dataDir, cfg }: WorldContext<Options>, ser
     loginConfigFile: cfg.loginConfigFile && resolve(botDir, cfg.loginConfigFile),
     viewerAssetsDir: cfg.viewerAssetsDir && resolve(botDir, cfg.viewerAssetsDir),
   });
-  const scope = minecraftScope(selected.cfg, cfg.scopeLabel.trim() || selected.scopeLabel);
+  const scope = minecraftScope(hostBody ? { ...selected.cfg, activeServer: hostBody.identity } : selected.cfg,
+    cfg.scopeLabel.trim() || selected.scopeLabel);
   // Keep every account/server combination in its own SDK state and journal directory.
   const options = { cfg: selected.cfg, dataDir: join(dataDir, 'connections', scope.scope.slice(3)) };
   return {
@@ -156,7 +164,7 @@ function toWorldOutcome(reply: GameReply, body: MinecraftAgentClient, scope?: Mi
   };
 }
 
-const definition = {
+const definition = (hostBody?: HostBody) => ({
   id: 'mc-task-agent',
   label: '联机版我的世界',
   defaults: () => ({
@@ -174,10 +182,13 @@ const definition = {
     if (!configured(cfg)) throw new Error('请先在设置的「联机版我的世界」选择服务器并填写游戏账号。');
     system1Settings(cfg);
     validateSystem1CombatMode(cfg);
-    selectedConnection(context);
+    selectedConnection(context, hostBody);
   },
   describe: {
-    tools: [...worldTools, worldChoice, serverControlTool, ...qiandengjiTools, desktopResultTool, practiceTool].map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
+    tools: (hostBody
+      ? [hostBody.declaration, worldChoice, { ...MINECRAFT_TASK_AGENT_TOOL, name: 'mc_worker' }, desktopResultTool, practiceTool]
+      : [...worldTools, worldChoice, serverControlTool, ...qiandengjiTools, desktopResultTool, practiceTool]
+    ).map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
     events: [
       { type: GAME_CHAT, description: { zh: '同一游戏连接收到的玩家消息。', en: 'Player message from the same game connection.' } },
       { type: CHAT_INTENT, description: { zh: '对当前角色提出、需要进入主循环的游戏行动请求。', en: 'Directed player request for an action in this game connection.' } },
@@ -223,6 +234,17 @@ const definition = {
       observations: ObservationDisclosure;
     }
     let active: ActiveBody | undefined;
+    function observedScope(...args: Parameters<typeof nativeScope>): MinecraftScope {
+      const scope = nativeScope(...args);
+      // A trusted adapter can identify its level without a Java login packet.
+      // Never derive an identity from message text or sender metadata.
+      const key = args[1]?.world?.key;
+      return hostBody && key ? { ...scope, world: key } : scope;
+    }
+    function sameWorkerWorld(origin: MinecraftScope | undefined, current: MinecraftScope, body: MinecraftAgentClient) {
+      if (!origin || origin.scope !== current.scope || origin.world !== current.world) return false;
+      return hostBody ? body.status().connection?.ready === true : Boolean(current.world);
+    }
     let lastAckRead = -Infinity;
     let helpWindow = new ToolHelpWindow();
     function presentHelp(run: string, args: Record<string, unknown>, text: string) {
@@ -258,7 +280,7 @@ const definition = {
       switchMeta?: { switchedBy: 'agent' | 'operator'; reason?: string },
     ) {
       if (active) return;
-      const { options, scope: instanceScope, serverPack, publicServerAddress, activeServerId, configPath } = selectedConnection(context, serverOverride);
+      const { options, scope: instanceScope, serverPack, publicServerAddress, activeServerId, configPath } = selectedConnection(context, hostBody, serverOverride);
       const log = worldHost.log;
       const lease = Symbol(context.id);
       const current = () => active?.lease === lease;
@@ -381,7 +403,7 @@ const definition = {
         resolveBlob: handle => current() ? worldHost.blob(handle) : null,
         eventObservers: [(event, facts) => {
           if (!current() || event.run !== body.journal.run) return;
-          const normalized = packHostEvent(event, serverPack);
+          const normalized = hostBody ? hostBodyEvent(event) : packHostEvent(event, serverPack);
           const transition = nativeWorldTransition(normalized);
           if ((normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method')
               && normalized.execution?.terminal) observations.reset();
@@ -462,18 +484,17 @@ const definition = {
           }, incoming ? { trigger: message.trigger } : { deliver: false })
             .catch(error => log.warn('Minecraft communication event delivery failed', { error: String(error) }));
         }],
-      }, serverPack);
+      }, serverPack, hostBody);
       const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
       const workerDecider = createMinecraftWorkerDecider(worldHost, context.secret);
       const worker = workerDecider ? new MinecraftTaskWorker(body, {
-        decide: workerDecider,
-        verify: createMinecraftTaskVerifier(body),
+        ...workerPolicy(body, workerDecider),
         cooperative: true,
         windowed: true,
         watchdogLimit: 3,
         maxTurns: 14,
         timeoutMs: 240_000,
-        tools: [
+        tools: hostBody ? ['mc_body'] : [
           'do', 'observe', 'bag', 'window', 'queue', 'check', 'blueprint',
           'script', 'options', 'help', 'tool_help',
           'map', 'memory', 'policy', 'review_view',
@@ -506,7 +527,7 @@ const definition = {
             && typeof meta.stepCount === 'number' && meta.stepCount > 0 && meta.stepCount % 4 === 0;
           if (!isMilestone && !meta.steered) return;
           const scope = observedScope(instanceScope, body.status().facts);
-          if (instance.workerOrigin?.id !== event.taskId || !scope.world || scope.world !== instance.workerOrigin.scope.world) return;
+          if (instance.workerOrigin?.id !== event.taskId || !sameWorkerWorld(instance.workerOrigin.scope, scope, body)) return;
           armScene(scope.world, event.ts, false, false);
           const msg = meta.steered
             ? `[正在做任务] 我调整了做法：${meta.steered.slice(0, 140)}`
@@ -679,7 +700,7 @@ const definition = {
             prevServer
             && (prevServer.scope !== nowServer.scope || (prevServer.serverId && nowServer.serverId && prevServer.serverId !== nowServer.serverId)),
           );
-          const arrivalText = buildServerArrivalNotice({
+          const arrivalText = hostBody ? bodyGuide : buildServerArrivalNotice({
             changedServer,
             isFirstVisit: visitState.isFirstVisit,
             prevLabel: prevServer ? (prevServer.scopeLabel || prevServer.scope) : undefined,
@@ -749,7 +770,7 @@ const definition = {
           scope: active?.scope.scope ?? 'not connected',
           serverAddressLine,
           desktopGuide: desktopEnabled() ? desktopGuide : '',
-          serverGuide: active?.serverPack === 'qiandengji'
+          serverGuide: hostBody ? bodyGuide : active?.serverPack === 'qiandengji'
             ? [
                 '千灯纪 RPG 专属玩法与工具入口（以服务端实际回执为准）：',
                 '- 本人任务 mc_query {"query":"journal","arguments":["mine"]}，ready 待交/领、story 主线树、available 可接、history 已结束。只看 counts.accepted 计在办，total 含非任务。主线引用已接单不重接，验收用 mc_task_action journal_submit。',
@@ -824,10 +845,12 @@ const definition = {
       },
       tools() {
         const instance = active;
-        if (!instance && !configured(cfg)) return [];
+        if (!instance && (hostBody || !configured(cfg))) return [];
         const mountedPack = instance?.serverPack ?? 'none';
         const qdj = mountedPack === 'qiandengji';
-        const catalog = qdj ? worldTools.filter(tool => tool.name !== 'mc_escape') : worldTools;
+        const catalog = hostBody
+          ? instance!.body.tools().filter(tool => tool.name === hostBody.declaration.name)
+          : qdj ? worldTools.filter(tool => tool.name !== 'mc_escape') : worldTools;
         const mounted = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(qdj ? qiandengjiTools : []),
           ...(instance?.practice ? [practiceTool] : [])];
         const tools: ReturnType<World['tools']> = mounted.map(tool => ({
@@ -881,8 +904,10 @@ const definition = {
             const { body } = instance;
             const communication = communicationNames.has(tool.name);
             if (instance.worker) {
-              if (tool.name === 'mc_stop') {
+              if (tool.name === 'mc_stop' || (tool.name === 'mc_body' && args.op === 'stop')) {
                 instance.worker.yieldToForeground('我先停手，已保留进度。', 'pause');
+              } else if (tool.name === 'mc_body' && args.op === 'act' && instance.worker.activeTask()) {
+                return { text: '后台目标正在使用该身体。请先按原 id 和 run 取消，或等待结果。', failed: true };
               } else if (tool.name === 'mc_escape') {
                 instance.worker.yieldToForeground('我先脱困，安全后可以接着做。', 'pause');
               } else if (tool.name === 'mc_do' && args.queue === 'now') {
@@ -890,7 +915,8 @@ const definition = {
               }
             }
             let turnId: string | undefined;
-            if (!independentNames.has(tool.name) && ctx.role === 'main' && ctx.round !== undefined) {
+            const independent = independentNames.has(tool.name) || (tool.name === 'mc_body' && args.op !== 'act');
+            if (!independent && ctx.role === 'main' && ctx.round !== undefined) {
               await instance.closingTurn;
               if (instance !== active) return { text: 'Minecraft connection changed.', failed: true };
               ctx.signal?.throwIfAborted();
@@ -913,7 +939,8 @@ const definition = {
             if (acceptedIdleWork(call.name, call.args, reply)) {
               instance.noteBodyActivity?.(undefined, reply.execution?.id);
             }
-            if (!reply.failed && call.name === 'mc_stop' && (ctx.role === 'user' || ctx.role === 'operator')) {
+            if (!reply.failed && (call.name === 'mc_stop' || (call.name === 'mc_body' && args.op === 'stop'))
+                && (ctx.role === 'user' || ctx.role === 'operator')) {
               instance.holdIdleWake?.();
             }
             // Release a
@@ -968,7 +995,7 @@ const definition = {
               const currentScope = observedScope(instance.scope, facts);
               const origin = instance.workerOrigin?.id === id ? instance.workerOrigin.scope : undefined;
               const scope = origin ?? instance.scope;
-              const sameWorld = !!origin?.world && origin.world === currentScope.world;
+              const sameWorld = sameWorkerWorld(origin, currentScope, instance.body);
               const summary = result.summary.replace(/\s+/gu, ' ').slice(0, 420);
               const rep = result.report;
               const lines: string[] = [];
@@ -1020,9 +1047,15 @@ const definition = {
             tags: ['act'],
             handler: async (args, ctx) => {
               if (!instance || active !== instance) return { text: 'Minecraft World is not connected.', failed: true };
+              if (['cancel', 'status', 'wait', 'reconcile'].includes(String(args.action))
+                  && (typeof args.id !== 'string' || !args.id.trim())) {
+                return { text: 'Supply the original worker id from start or list.', failed: true };
+              }
               if (['start', 'steer', 'resume'].includes(String(args.action)) && !instance.body.status().connection?.ready) {
                 return { text: '还没连上，尚未开始。等待上线事件，不要重复提交。', failed: true, terminalNoRetry: true as const };
               }
+              const invalidTicket = legacyTicketError(args);
+              if (invalidTicket) return invalidTicket;
               const res = await workerTool.handler(args, { role: ctx.role, callId: ctx.callId, signal: ctx.signal, log: ctx.log });
               const base = typeof res === 'string' ? { text: res } : { text: res.text, ...(res.failed ? { failed: true as const } : {}) };
               if (base.failed && base.text.startsWith('Another goal is running:')) {
@@ -1045,7 +1078,7 @@ const definition = {
             },
           });
         }
-        tools.push({
+        if (!hostBody) tools.push({
           ...serverControlTool,
           handler: async (args) => {
             const action = typeof args.action === 'string' ? args.action : '';
@@ -1195,6 +1228,11 @@ const definition = {
       },
     };
   },
-} satisfies WorldDefinition<Options>;
+} satisfies WorldDefinition<Options>);
 
-export default definition;
+/** Trusted host-only entry point. Configuration files cannot choose or load an adapter. */
+export function createMinecraftTaskWorld(binding: MinecraftBodyBinding) {
+  return definition(bindHostBody(binding));
+}
+
+export default definition();

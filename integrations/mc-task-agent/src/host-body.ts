@@ -1,0 +1,116 @@
+import * as sdk from 'agent-mc-world/client';
+import type { ClientEnvironment, EventEnvelope, MinecraftTaskOptions } from 'agent-mc-world/client';
+import { playerAccount } from './observation.ts';
+
+// preview.357 has no body port. Keep its default export loadable and infer the
+// full BodyAdapter type from the public factory when that export is present.
+type Adapter = typeof sdk extends { createBodyAdapterWorld(adapter: infer A): unknown }
+  ? A : { readonly kind: string };
+
+export interface MinecraftBodyBinding {
+  adapter: Adapter;
+  serverId: string;
+  bodyId: string;
+}
+
+export function bindHostBody({ adapter, serverId, bodyId }: MinecraftBodyBinding) {
+  const createWorld: ((adapter: Adapter, identity: { serverId: string; bodyId: string }) => ClientEnvironment)
+    | undefined = Reflect.get(sdk, 'createBodyAdapterWorld');
+  if (typeof createWorld !== 'function') {
+    throw Error('The installed agent-mc-world/client lacks createBodyAdapterWorld. No fallback login was attempted.');
+  }
+  for (const id of [serverId, bodyId]) {
+    if (typeof id !== 'string' || !id.trim() || id !== id.trim()) throw Error('A stable serverId and bodyId are required.');
+  }
+  const open = () => createWorld(adapter, { serverId, bodyId });
+  // Inspect declarations only. Each actual connection gets its own SDK world.
+  const tool = open().tools().find(tool => tool.name === 'mc_body');
+  if (!tool) throw Error('The SDK body port must declare mc_body.');
+  const { name, description, parameters, tags } = tool;
+  return {
+    open,
+    identity: JSON.stringify([adapter.kind, serverId, bodyId]),
+    declaration: { name, description, parameters, tags },
+  };
+}
+
+export type HostBody = ReturnType<typeof bindHostBody>;
+
+/** Route SDK body events through Cortico's existing delivery policies. Only
+ * the SDK's verified execution receipt may become terminal evidence. */
+export function hostBodyEvent(event: EventEnvelope): EventEnvelope {
+  if (!event.meta?.bodyKind || !event.meta.bodyId) return event;
+  const data = event.meta;
+  if (event.type === 'minecraft.system_message' || (event.type === 'minecraft.chat'
+      && (data.channel === 'system' || data.channel === 'actionbar'))) {
+    return { ...event, type: 'minecraft.chat', senderKey: undefined, meta: { channel: 'system' } };
+  }
+  if (event.type === 'minecraft.chat') {
+    // A transport can identify a speaker for chat delivery, but cannot assert
+    // contact verification, permissions, routing tokens or a different world.
+    const sender = event.senderKey ?? data.uname ?? data.player;
+    if (data.self === true || data.outgoing === true || data.direction === 'outgoing'
+        || typeof sender !== 'string' || !playerAccount.test(sender)
+        || [data.uname, data.player].some(name => name != null && name !== sender)) {
+      return { ...event, senderKey: undefined, meta: {}, contextDelivery: 'archive-only' };
+    }
+    const channel = data.channel === 'private' || data.channel === 'whisper' || data.whisper === true
+      ? 'private' : data.channel === 'nearby' ? 'nearby' : 'public';
+    const address = channel === 'private' ? 'self' : data.address;
+    return { ...event, senderKey: sender, meta: {
+      channel, uname: sender,
+      ...(channel === 'private' ? { replyTo: sender } : {}),
+      ...(address === 'self' || address === 'other' || address === 'none' ? { address } : {}),
+      ...(typeof data.chatBody === 'string' ? { chatBody: data.chatBody } : {}),
+      ...(typeof data.messageId === 'string' ? { messageId: data.messageId } : {}),
+    } };
+  }
+  return { ...event, type: event.execution ? 'minecraft.task' : 'minecraft.event', meta: {} };
+}
+
+export const bodyGuide = [
+  '当前身体由宿主绑定。仅使用这次连接实际列出的工具，忽略未挂载的快捷指令。',
+  '用 mc_body {"op":"catalog"} 查能力，{"op":"observe"} 看现场。动作受理不表示完成。',
+  '结果不明时用 mc_body {"op":"result","requestId":"原请求编号"} 核验，禁止重发。',
+  '停止身体用 mc_body {"op":"stop"}。如有 mc_worker，取消后台目标用原 id 和 run。只有通过 doneChecks 的 completed 才表示达标。',
+].join('\n');
+
+const nativeChecks = typeof Reflect.get(sdk, 'validateMinecraftDoneChecks') === 'function';
+const legacySchema = nativeChecks ? undefined : sdk.deferToolParameters(sdk.MINECRAFT_TASK_AGENT_TOOL);
+
+// preview.357 silently discards incomplete clauses. Check its published schema
+// and the fields required for each shape before handing it a whole ticket.
+export function legacyTicketError(args: Record<string, unknown>) {
+  if (nativeChecks || args.action !== 'start' || args.doneChecks === undefined) return;
+  const checks = args.doneChecks;
+  if (!legacySchema || legacySchema.validate(args) || !Array.isArray(checks) || !checks.every(c => {
+    const only = (...keys: string[]) => Object.keys(c).every(k => k === 'kind' || keys.includes(k));
+    switch (c.kind) {
+      case 'inventory_at_least': return only('item', 'count') && c.item?.trim() && Number.isSafeInteger(c.count);
+      case 'reach_position': return only('at', 'radius') && c.at?.every(Number.isFinite);
+      case 'blueprint_complete': return only('key') && c.key?.trim();
+      case 'blueprint_progress': return only('key', 'minCursor') && c.key?.trim()
+        && (c.minCursor === undefined || c.minCursor > 0);
+      default: return false;
+    }
+  })) return { failed: true as const, text: 'Invalid doneChecks. No worker ticket was started.' };
+}
+
+// Older SDKs could infer completion from a model finish with no predicates.
+// Fail closed on both finish and reconciliation until native report-only
+// verification is available. The SDK remains the sole evaluator of game facts.
+export function workerPolicy(body: sdk.MinecraftAgentClient, decide: MinecraftTaskOptions['decide'])
+  : Pick<MinecraftTaskOptions, 'decide' | 'verify'> {
+  const verify = sdk.createMinecraftTaskVerifier(body);
+  if (nativeChecks) return { decide, verify };
+  return {
+    async decide(input, signal) {
+      const decision = await decide(input, signal);
+      if (decision.type === 'finish' && !input.briefing?.doneChecks?.length) {
+        return { type: 'blocked', summary: '缺少可核验的 doneChecks，未确认完成。' };
+      }
+      return decision;
+    },
+    verify: (input, signal) => input.doneChecks?.length ? verify(input, signal) : false,
+  };
+}

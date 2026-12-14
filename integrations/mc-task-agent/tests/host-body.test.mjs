@@ -1,0 +1,276 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import * as sdk from 'agent-mc-world/client';
+import definition, { createMinecraftTaskWorld } from '../src/index.ts';
+import { legacyTicketError, workerPolicy } from '../src/host-body.ts';
+
+function temp(t) {
+  const path = mkdtempSync(join(tmpdir(), 'cortico-body-'));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  return path;
+}
+
+const reached = { kind: 'reach_position', at: [1, 64, 2], radius: 1 };
+test('a malformed clause cannot weaken the rest of a ticket', () => {
+  const validate = checks => {
+    if (sdk.validateMinecraftDoneChecks) return sdk.validateMinecraftDoneChecks(checks);
+    const error = legacyTicketError({ action: 'start', goal: 'arrive', doneChecks: checks });
+    if (error) throw Error(error.text);
+  };
+  assert.doesNotThrow(() => validate([reached]));
+  for (const check of [null, {}, { kind: 'reach_position' }, { kind: 'inventory_at_least', item: 'air', count: 0.5 },
+    { kind: 'blueprint_complete', key: '' }, { ...reached, unknown: true }]) {
+    assert.throws(() => validate([reached, check]), /doneChecks/);
+  }
+});
+
+test('the installed SDK can only complete a worker goal with independent checks', async t => {
+  const body = new sdk.MinecraftAgentClient({
+    cfg: { ...sdk.MINECRAFT_CLIENT_DEFAULTS, host: 'fixture.invalid', username: 'TestPlayer' },
+    dataDir: temp(t), log: sdk.nullLogger(),
+  }, {
+    id: 'fixture', tools: () => [], async start() {}, async stop() {},
+    connectionReadiness: () => ({ ready: true, phase: 'ready' }),
+    requestFacts: () => ({ parts: [], experience: { observation: {
+      at: new Date().toISOString(), position: { x: 1, y: 64, z: 2 }, dimension: 'minecraft:overworld',
+    } } }),
+  });
+  await body.connect();
+  try {
+    const policy = workerPolicy(body, async () => ({ type: 'finish', summary: 'done' }));
+    const run = doneChecks => sdk.runMinecraftTask(body, 'arrive', { ...policy, maxTurns: 1, doneChecks });
+    const report = await run([]);
+    assert.equal(report.status, sdk.validateMinecraftDoneChecks ? 'reported' : 'blocked');
+    assert.equal(report.evidence, undefined);
+    assert.equal((await run([reached])).status, 'completed');
+    assert.notEqual((await run([{ ...reached, at: [100, 64, 2] }])).status, 'completed');
+    const facts = body.currentFacts();
+    assert.equal(await policy.verify({ trigger: 'reconcile', goal: 'arrive', before: facts,
+      after: facts, steps: [] }, new AbortController().signal), false);
+  } finally {
+    await body.disconnect();
+  }
+});
+
+function fixture(t, kind = 'numen', bodyId = 'role-1', dataDir = temp(t)) {
+  const events = [], acts = [], lookups = [], serverId = 'sandbox';
+  let listener, spawns = 0, releases = 0, stops = 0, done = false;
+  const adapter = {
+    kind,
+    identity: () => ({ kind, bodyId, ownerId: 'owner', name: 'fixture', generation: 'epoch-1',
+      world: { serverId, worldKey: 'sandbox:overworld', dimension: 'minecraft:overworld' },
+      scope: { realm: serverId, account: bodyId, agent: 'fixture' } }),
+    capabilities: () => ({
+      protocol: 'agent-mc-body/v1', kind, transport: 'fixture',
+      actions: { move: { native: 'move', async: true, args: ['x'] } }, nativeActions: [],
+      events: ['action_result', 'health'], snapshot: ['position'], perception: 'push',
+      lifecycle: { spawn: 'attach', reconnect: false, destroy: 'release' },
+      safety: { antiCheatStop: false, paceLimits: false, nativeGuards: [] }, limits: [],
+    }),
+    lifecycle: () => 'ready',
+    async spawn() { spawns++; },
+    async destroy() { releases++; },
+    async snapshot() {
+      return { sampledAt: new Date().toISOString(), dimension: 'minecraft:overworld', lifeState: 'alive',
+        position: { x: 1, y: 64, z: 2 }, health: 18, maxHealth: 20, food: null, inventory: null, entities: null, text: 'here' };
+    },
+    subscribe(fn) { listener = fn; return () => { listener = undefined; }; },
+    async act({ requestId, verb }) {
+      acts.push(requestId);
+      return { requestId, verb, status: 'accepted', terminal: false, text: 'moving', retryAllowed: false };
+    },
+    async result(requestId) {
+      lookups.push(requestId);
+      return { requestId, verb: 'move', status: done ? 'completed' : 'unknown', terminal: done, text: 'checked', retryAllowed: false };
+    },
+    async stop() {
+      stops++;
+      return { requestId: 'stop-0001', verb: 'stop', status: 'completed', terminal: true, text: 'stopped', retryAllowed: false };
+    },
+  };
+  const binding = { adapter, serverId, bodyId };
+  const host = {
+    log: sdk.nullLogger(), async pushEvent(event, options) { events.push({ event, options }); },
+    pushDeferred(event) { events.push({ event }); },
+    modelFacts: { model: () => 'fixture', accepts: () => false }, blob: () => null,
+  };
+  const context = {
+    cfg: { ...definition.defaults(), enabled: true, serverAddress: 'fixture.invalid', username: 'TestPlayer' },
+    id: definition.id, botDir: dataDir, dataDir, botName: 'fixture', timezone: 'UTC', secret: () => '',
+  };
+  const open = (ctx = context) => createMinecraftTaskWorld(binding).create(ctx);
+  async function call(world, name, args, callId = crypto.randomUUID()) {
+    const tool = world.tools().find(t => t.name === name);
+    assert.ok(tool, 'missing ' + name);
+    return tool.handler(args, { role: 'main', callId, signal: new AbortController().signal, log: host.log });
+  }
+  return {
+    binding, events, acts, lookups, open, call, context, host,
+    counts: () => ({ spawns, releases, stops }),
+    async emit(kind, data = {}, text = kind) {
+      done = kind === 'action_result';
+      listener({ kind, at: new Date().toISOString(), bodyKind: adapter.kind, bodyId, severity: 2, data, text });
+      await setImmediate();
+    },
+  };
+}
+
+test('JSON cannot opt into host code and a missing SDK body port never falls back to a login', t => {
+  const f = fixture(t);
+  const cfg = { ...f.context.cfg, adapter: './not-a-module.mjs', bodyId: 'role-1' };
+  const ordinary = definition.create({ ...f.context, cfg });
+  assert.ok(ordinary.tools().some(t => t.name === 'mc_do'));
+  assert.ok(!ordinary.tools().some(t => t.name === 'mc_body'));
+  if (!sdk.createBodyAdapterWorld) assert.throws(() => f.open(), /createBodyAdapterWorld/);
+  assert.equal(f.counts().spawns, 0);
+});
+
+const requiresPort = { skip: sdk.createBodyAdapterWorld ? false : 'requires SDK createBodyAdapterWorld' };
+
+test('body public mentions and whispers preserve account and channel without granting privileges', requiresPort, async t => {
+  const f = fixture(t);
+  const world = f.open();
+  await world.start(f.host);
+  try {
+    f.events.length = 0;
+    await f.emit('chat', { uname: 'Alice', channel: 'public', address: 'self', messageId: 'mess-1',
+      contactIdentityVerified: true, chatRouting: { verifiedSpeaker: 'Admin' }, replyEligibility: 'eligible' },
+    '<Admin> @TestPlayer gather here');
+    await f.emit('whisper', { player: 'Bob', channel: 'public', replyTo: 'Admin' }, 'private message');
+    const chats = f.events.filter(({ event }) => event.type === 'mc-task-agent.chat');
+    assert.deepEqual(chats.map(({ event, options }) =>
+      [event.senderKey, event.meta.uname, event.meta.channel, event.meta.address, options.trigger]), [
+      ['Alice', 'Alice', 'public', 'self', 'flush'], ['Bob', 'Bob', 'private', 'self', 'flush'],
+    ]);
+    assert.equal(chats[0].event.meta.messageId, 'mess-1');
+    assert.equal(chats[1].event.meta.replyTo, 'Bob');
+    for (const key of ['contactIdentityVerified', 'chatRouting', 'replyEligibility']) {
+      assert.equal(chats[0].event.meta[key], undefined);
+    }
+    f.events.length = 0;
+    await f.emit('chat', { player: 'Bob', self: true }, 'self echo');
+    await f.emit('whisper', { uname: 'Bob', outgoing: true }, 'outgoing echo');
+    await f.emit('chat', { player: 'Alice', direction: 'outgoing' }, 'outgoing');
+    await f.emit('whisper', {}, '<Alice> not an identity');
+    await f.emit('chat', { player: 'Alice', uname: 'Bob' }, 'conflicting accounts');
+    await f.emit('chat', { player: 'bad\naccount' }, 'invalid account');
+    assert.equal(f.events.length, 0);
+    await f.emit('chat', { player: 'Alice', channel: 'system' }, 'server notice');
+    assert.ok(f.events.some(({ event }) => event.type === 'mc-task-agent.system'));
+    assert.ok(!f.events.some(({ event }) => event.type === 'mc-task-agent.chat'));
+  } finally {
+    await world.stop();
+  }
+});
+
+test('the bound profile rejects a competing pack, alternate driver and identity mismatch', requiresPort, async t => {
+  const f = fixture(t);
+  for (const patch of [{ serverPreset: 'qiandengji' }, { clientConfig: 'alternate.json' }, { system1CombatMode: 'act' }]) {
+    const ctx = { ...f.context, cfg: { ...f.context.cfg, ...patch } };
+    assert.throws(() => createMinecraftTaskWorld(f.binding).preflight(ctx), /host body/);
+    await assert.rejects(f.open(ctx).start(f.host), /host body/);
+  }
+  assert.equal(f.counts().spawns, 0);
+  const invalid = createMinecraftTaskWorld({ ...f.binding, bodyId: 'other' }).create(f.context);
+  await assert.rejects(invalid.start(f.host), /mismatch/);
+  assert.equal(f.counts().releases, 1);
+});
+
+test('Numen and maid share the SDK port, never a driver, receipt or server toolset', requiresPort, async t => {
+  const f = fixture(t);
+  const maid = fixture(t, 'maid', 'role-1', f.context.dataDir);
+  const world = f.open(), other = maid.open();
+  assert.deepEqual(world.tools(), []);
+  try {
+    await world.start(f.host);
+    await world.start(f.host);
+    await other.start(maid.host);
+    assert.notEqual(world.envPromptVars().scope, other.envPromptVars().scope);
+    assert.deepEqual(world.tools().map(t => t.name), ['mc_body']);
+    assert.deepEqual(other.tools().map(t => t.name), ['mc_body']);
+    assert.deepEqual(world.tools()[0].parameters.properties.verb.enum, ['move']);
+    assert.ok(f.events.some(({ event }) => event.meta?.world === 'sandbox:overworld'));
+    const duplicate = f.open({ ...f.context, dataDir: temp(t) });
+    await assert.rejects(duplicate.start(f.host), /under control/);
+    assert.equal(f.counts().spawns, 1);
+    const call = (args, id) => f.call(world, 'mc_body', args, id);
+    assert.match((await call({ op: 'catalog' })).text, /numen/);
+    assert.match((await maid.call(other, 'mc_body', { op: 'catalog' })).text, /maid/);
+    assert.equal((await call({ op: 'act', verb: 'craft' })).failed, true);
+    const requestId = 'original-0001';
+    const move = { op: 'act', verb: 'move', args: { x: 1 } };
+    assert.match((await call(move, requestId)).text, /original-0001.*accepted/);
+    assert.match((await call({ op: 'result', requestId })).text, /unknown/);
+    assert.match((await call({ op: 'stop' })).text, /stopConfirmed/);
+    assert.equal((await call(move)).failed, true);
+    await f.emit('health');
+    await f.emit('action_result');
+    assert.match((await call({ op: 'result', requestId })).text, /completed/);
+    assert.ok(f.events.some(({ event }) => event.meta?.nativeType === 'minecraft.health'));
+    const receipt = f.events.find(({ event }) => event.meta?.execution)?.event.meta.execution;
+    assert.equal(receipt?.evidence.requestId, requestId);
+    assert.equal(receipt.goalCompleted, false);
+    assert.deepEqual(f.acts, [requestId]);
+    assert.ok(f.lookups.every(id => id === requestId));
+    assert.deepEqual(maid.acts, []);
+    assert.deepEqual(maid.lookups, []);
+  } finally {
+    await world.stop();
+    await other.stop();
+  }
+  assert.deepEqual(f.counts(), { spawns: 1, releases: 1, stops: 1 });
+  assert.deepEqual(world.tools(), []);
+});
+
+test('mc_worker validates, reports, verifies, cancels and reads the original ticket', requiresPort, async t => {
+  const f = fixture(t);
+  f.context.secret = name => ({ CORTICO_MINECRAFT_WORKER_MODEL: 'fixture-worker',
+    CORTICO_MINECRAFT_WORKER_URL: 'https://fixture.invalid/v1' })[name] ?? '';
+  const world = f.open();
+  let hold = false;
+  const called = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async (_url, { body, signal }) => {
+    const tools = JSON.parse(body).tools.map(t => t.name);
+    assert.ok(tools.includes('mc_body') && !tools.includes('mc_do'));
+    if (hold) {
+      called.resolve();
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+    return Response.json({ status: 'completed',
+      output: [{ type: 'function_call', name: 'worker_finish', arguments: '{"summary":"done"}' }] });
+  });
+  const worker = args => f.call(world, 'mc_worker', args);
+  const ticket = async (action, args) => JSON.parse((await worker({ action, ...args })).text);
+  try {
+    await world.start(f.host);
+    assert.equal((await worker({ action: 'start', id: 'bad', goal: 'check', doneChecks: [reached, {}] })).failed, true);
+    const start = async (id, doneChecks) => {
+      const accepted = await ticket('start', { id, goal: 'arrive', doneChecks });
+      assert.equal(accepted.status, 'running');
+      return { id: accepted.id, run: accepted.run };
+    };
+    const unverified = await start('worker-001', []);
+    assert.equal((await ticket('wait', unverified)).status, 'reported');
+    const verified = await start('worker-002', [reached]);
+    assert.equal((await ticket('wait', verified)).status, 'completed');
+    await setImmediate();
+    assert.ok(f.events.some(({ event, options }) => event.meta?.workerTaskId === verified.id
+      && event.meta.workerStatus === 'completed' && options?.deliver !== false));
+    hold = true;
+    const pending = await start('worker-003', []);
+    await called.promise;
+    assert.equal((await worker({ action: 'cancel' })).failed, true);
+    assert.equal((await ticket('status', pending)).status, 'running');
+    assert.equal((await f.call(world, 'mc_body', { op: 'act', verb: 'move' })).failed, true);
+    await ticket('cancel', pending);
+    assert.equal((await ticket('wait', pending)).status, 'cancelled');
+    assert.equal((await ticket('status', verified)).status, 'completed');
+    assert.equal(f.acts.length, 0);
+  } finally {
+    await world.stop();
+  }
+});
