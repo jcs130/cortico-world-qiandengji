@@ -8,6 +8,7 @@ import { SkillCatalog } from '../src/skill-catalog.ts';
 import { QIANDENGJI_SERVER_QUERIES, qiandengjiServerQueriesForPlayer } from '../integrations/qiandengji/engine/server-query.ts';
 import { EventEmitter } from 'node:events';
 import {ChatPolicyState} from '../integrations/qiandengji/engine/chat-policy.ts';
+import {NumenNearbyJoin} from '../integrations/qiandengji/engine/numen-nearby.ts';
 import {MaidState} from '../integrations/qiandengji/engine/maids.ts';
 
 // Fictitious values in the exact published VortexBridge.selfState/status shapes.
@@ -287,6 +288,7 @@ it('projects actual plugin/CLI data through the engine facts and emits only a pi
 it('reads a real custom_payload event before the viewer projection can drop profession fields, and ignores a replaced bot', () => {
   const engine = Object.assign(Object.create(QiandengjiEngine.prototype), { trialSearch: new TrialSearchState(), occupiedSites: new OccupiedSiteTracker() }) as any;
   const bot = Object.assign(new EventEmitter(), { _client: Object.assign(new EventEmitter(),{uuid:'11111111-1111-4111-8111-111111111111',write:vi.fn()}) });
+  engine.numenNearby = new NumenNearbyJoin(() => null);
   engine.nativeRpg = new NativeRpgState(); engine.chatPolicy = new ChatPolicyState(); engine.maids = new MaidState(); engine.maidWrites = new Map(); engine.observedCommands = { clear() {} }; engine.bridge = { bot };
   engine.combatSpells = { noteMana: vi.fn(), noteAbilities: vi.fn(), hasAbility: () => false };
   engine.emit = vi.fn(); engine.attachExtension(bot);
