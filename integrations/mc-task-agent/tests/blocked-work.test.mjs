@@ -35,6 +35,22 @@ test('only current work receives bounded recovery advice on the existing task re
   assert.equal(send(),undefined);
   assert.equal(send(),undefined);
   assert.equal(send({repeatFailure:{attempts:3,scope:'target',observation:'unchanged'}}),undefined);
+  function detour() {
+    recovery.describe({type:'minecraft.task',ts:new Date(now).toISOString(),run:'r',execution:{
+      kind:'task',id:String(++seq),terminal:true,phase:'completed',goalCompleted:false,
+      evidence:{steps:[{skill:'collect',outcome:'ok',observedEffect:{
+        schema:'agent-mc-observed-effect/v1',changed:{inventory:true}}}]}}},facts,now);
+  }
+  const later = {...facts, idleWork:{...facts.idleWork,goal:{slot:1,revision:3}}};
+  facts.idleWork = later.idleWork;
+  send(); send(); send();
+  detour();
+  assert.equal(send(),undefined);
+  assert.equal(send(),undefined);
+  assert.equal(send(),undefined);
+  send(); send();
+  const escalated = send();
+  if (sdk.BlockedWorkFeedback) assert.match(escalated,/改选/);
   recovery.reset();
   assert.equal(send(),undefined);
 });
