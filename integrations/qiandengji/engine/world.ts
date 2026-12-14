@@ -5,6 +5,7 @@ import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing } from './housing.ts';
+import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, type GoalCheckpoint } from './rpg-progress.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
@@ -59,6 +60,7 @@ protected arenaFloor: { floor: number; total: number } | null = null;
 protected readonly trialSearch = new TrialSearchState();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
+  private readonly stations = new StationRecovery();
   private housingViewer(){
     const bot=this.bridge?.bot;
     if(!bot || !this.bridge?.connected || !this.bridge.connectionState?.ready)return;
@@ -715,7 +717,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[rpg?.examContinuity(rows,this.goalTable().list),
+      parts=[{key:'rpgProgress',text:[this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),
         rpg?.brief(rows),exam&&examCue(exam)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
@@ -910,8 +912,17 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       else if(state.mana)this.combatSpells.noteMana(state.mana.current);
     });
   }
+  protected override onTaskReport(report:Parameters<TacticalMinecraftWorld['onTaskReport']>[0]):void {
+    const denied=deniedStation(report);
+    super.onTaskReport(denied?{...report,text:stationAdvice+'\n'+report.text}:report);
+    if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
+      && report.steps?.some(s=>s.skill==='craft')){
+      this.stations?.observe(report,this.housingViewer(),this.bridge?.bot??undefined,Date.now());
+    }
+  }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
-    return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps);
+    return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps)
+      ?? (steps[0]?.skill==='craft'?this.stations?.admission(steps,this.housingViewer(),this.bridge?.bot??undefined,Date.now())??null:null);
   }
   protected override extensionAdmissionNote(steps: readonly SkillCall[]): string | null {
     for(const step of steps){
