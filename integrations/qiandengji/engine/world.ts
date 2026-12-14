@@ -181,6 +181,16 @@ protected readonly trialSearch = new TrialSearchState();
     this.rpgProgress.bind(world??'');
     return world?this.rpgProgress:undefined;
   }
+  protected override setGoal(args:Record<string,unknown>):string {
+    const edit=args.revise;
+    if(record(edit)&&typeof edit.text==='string'&&typeof edit.slot==='number'){
+      const current=this.goalTable().list.find(g=>g.slot===edit.slot);
+      if(current&&(current.revision??1)===edit.expectedRevision&&this.rpgProgress?.revisionConflict(current,{
+        kind:current.kind,text:edit.text,target:edit.target===null||typeof edit.target==='string'?edit.target:current.target
+      }))return '#'+edit.slot+' 未修订：原目标的服务器验收场次不能改成另一类任务。先核对当前目标和任务日志，再保留或撤下旧单，勿重复登记。';
+    }
+    return super.setGoal(args);
+  }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
   }
@@ -705,7 +715,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[rpg?.brief(rows),exam&&examCue(exam)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
+      parts=[{key:'rpgProgress',text:[rpg?.examContinuity(rows,this.goalTable().list),
+        rpg?.brief(rows),exam&&examCue(exam)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{

@@ -57,7 +57,13 @@ function attemptScope(world:string,kind:Kind,key:string,run:string){
 function goalKind(goal:Goal):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
   if(/trial_tower|试炼塔/.test(value))return 'trial';
-  if(/公会考试|公会实操|晋级考|\b(?:exam|assessment)\b/.test(value))return 'exam';
+  // A hyphenated design key is not an assessment. A postmortem without an
+  // acceptance claim has its own local completion criteria.
+  if(/公会(?:晋升|晋级)?(?:实操)?考试|公会实操|晋级考|(?<![\w.-])(?:exam|assessment)(?![\w.-])/iu.test(value)){
+    if(/失败复盘|记录失败原因/u.test(goal.text)&&!/通过|验收|领奖|完成|晋升成功|及格|合格/u.test(goal.text)
+      && !/^(?:exam|assessment)$/u.test(goal.kind??''))return;
+    return 'exam';
+  }
   if(/村民委托|村庄委托|\bvq_/.test(value))return 'village';
   if(/玩家委托|托管委托|\bcommission\b|\bpc_[a-z0-9]+\b/.test(value))return 'commission';
   if(/(?:打通|通关|完成|打完).{0,12}副本|副本.{0,24}(?:打通|通关|领奖|领取奖励)|\bdungeon\b/.test(value))return 'dungeon';
@@ -298,16 +304,42 @@ export class RpgProgress {
       '按锚点核对实测缺格，考试另验。获同意后用告示牌署名实际贡献者。'};
   }
 
+  /** Only fresh, scoped server facts can supersede dates written by the model.
+   * Never transfer a prior result (or an old slot binding) to the new run. */
+  revisionConflict(original:Goal & {evidenceScope?:string},next:Goal){
+    const kind=goalKind(next);
+    return !!(kind&&original.evidenceScope&&!original.evidenceScope.startsWith(kind+':'));
+  }
+  examContinuity(rows:Progress[],goals:readonly (Goal & {slot:number;evidenceScope?:string;status?:string})[]){
+    const exams=rows.filter(r=>r.kind==='exam'&&r.runId&&!inactive.has(r.phase)&&!r.verified);
+    const existing=goals.filter(g=>goalKind(g)==='exam');
+    if(exams.length!==1){
+      const stale=existing.find(g=>this.revisionConflict(g,g));
+      return stale?'#'+stale.slot+' 考试沿用了其他任务凭据，勿沿用旧阻塞或成绩。先核实 guild.exam.status。':'';
+    }
+    const row=exams[0], run=row.runId!;
+    const binding=attemptScope(this.world,'exam',row.id,run);
+    const conflicts=existing.filter(g=>g.evidenceScope&&g.evidenceScope!==binding);
+    const current=existing.find(g=>g.evidenceScope===binding);
+    return '[考试现场] '+row.id+' @'+run.slice(0,12)+' '+row.phase+'，勿重复报名。'
+      +(conflicts.length?'#'+conflicts.map(g=>g.slot).join('/#')+' 绑定其他场次，不能用改标题或恢复继承成绩。核对 guild.exam.status，收起旧单，复用已有备料。':'')
+      +(current?'本场已登记 #'+current.slot+'，勿重建。'+(current.status==='blocked'?'核实障碍已解除才用 resume。':'')
+      :conflicts.length?'先查目标板，未登记才单列本场。':'');
+  }
   private match(goal:Goal,trial:Trial,now:number){
     const kind=goalKind(goal);
     const rows=this.facts(trial,now).filter(r=>r.kind===kind);
     const target=goal.target?.trim();
+    if(kind==='exam'){
+      const runs=Array.from(goal.text.matchAll(/\brunId\s*(?:[:=：]\s*)?([a-z0-9_.-]+)/giu),m=>m[1]);
+      if(runs.some(run=>!rows.some(r=>r.runId===run||run.length>=8&&r.runId?.startsWith(run))))return;
+    }
     const tokens=goal.text.split(/[^a-z0-9_.:-]+/i);
     const explicit=rows.filter(r=>[r.id,r.kind+':'+r.id,...(r.kind==='main'?['story:'+r.id]:r.kind==='exam'?['assessment:'+r.id]:[])]
       .some(k=>target?k===target:tokens.includes(k)));
     if(explicit.length===1)return explicit[0];
     if(kind==='trial')return rows[0];
-    if(kind==='exam'&&!/\b[a-z]+_[a-z]+\b/.test(goal.text)&&!target&&rows.length===1)return rows[0];
+    if(kind==='exam'&&!/\b[a-z]+_[a-z]+\b/i.test(goal.text.replace(/\bawaiting_structure\b/gu,''))&&!target&&rows.length===1)return rows[0];
     return undefined;
   }
   scope(goal:Goal,trial:Trial,now=Date.now()){

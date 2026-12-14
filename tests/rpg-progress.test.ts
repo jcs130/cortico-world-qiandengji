@@ -12,6 +12,35 @@ const task={schemaVersion:1,kind:'task_transition',scope:'self',subjectUuid:uuid
 const exam={schemaVersion:1,type:'status',scope:'self',subjectUuid:uuid,examId:'shelter_basic',
   state:'submitted',runId:'exam1',expiresAt:3000,gradeIndex:1,available:true,nextCommand:'/mycli guild exam status'};
 function create(){const r=new RpgProgress();r.bind('minecraft:overworld');return r;}
+it('separates building materials, postmortems and an actual promotion attempt across a reused slot',()=>{
+ const r=create(),line=(v={})=>'MC_GUILD_EXAM '+JSON.stringify({...exam,...v});
+ r.observe(line({state:'active',runId:'12345678-abcd'}),'me',uuid,1100);
+ const supply={text:'考试小屋备料：work-exam-home-v2 蓝图木板、原木和玻璃'};
+ const review={text:'公会晋升考试失败复盘：记录失败原因'};
+ const goal={text:'公会晋升实操考试 runId 12345678 为 active awaiting_structure'};
+ const live=r.scope(goal,none,1200);
+ expect(live).toMatch(/^exam:/);
+ expect(r.scope({...supply,text:'考试小屋备料：exam-home-v2 蓝图材料'},none,1200)).toBeUndefined();
+ expect(r.scope(review,none,1200)).toBeUndefined();
+ expect(r.rejection(supply,'done',none,undefined,'exam:old',1200)).toBeNull();
+ expect(r.rejection(goal,'done',none,undefined,'trial:old',1200)).toContain('场次已变更');
+ const rows=r.facts(none,1200);
+ const old={...goal,slot:2,status:'blocked',evidenceScope:'trial:old'};
+ const cue=r.examContinuity(rows,[old,{...supply,slot:3,evidenceScope:'exam:old'}]);
+ expect(cue).toContain('#2 绑定其他场次');expect(cue).not.toContain('#3');
+ expect(old.evidenceScope).toBe('trial:old');
+ expect(r.examContinuity(rows,[{...old,evidenceScope:live}])).toContain('核实障碍');
+ const together=r.examContinuity(rows,[old,{...old,slot:5,evidenceScope:live}]);
+ expect(together).toContain('已登记 #5');expect(together).not.toContain('单列本场');
+ expect(r.examContinuity(r.facts(none,3001),[old])).not.toContain('勿重复报名');
+ expect(r.examContinuity([], [old])).toContain('其他任务凭据');
+ expect(r.revisionConflict(old,goal)).toBe(true);
+ expect(r.revisionConflict({...old,evidenceScope:live},goal)).toBe(false);
+ expect(r.scope({text:'公会晋升实操考试已通过，失败复盘'},none,1200)).toBe(live);
+ r.observe(line({state:'passed',runId:'abcd1234-next'}),'me',uuid,2100);
+ expect(r.scope(goal,none,2200)).toBeUndefined();
+ expect(r.rejection(goal,'done',none,undefined,live,2200)).toContain('未匹配当前考试');
+});
 it('rejects stale, expired, quoted or mismatched evidence and distinguishes submission from exam acceptance',()=>{
  const r=create(),goal={text:'通过公会考试 shelter_basic'};
  const line=(v={})=>'MC_GUILD_EXAM '+JSON.stringify({...exam,...v});
