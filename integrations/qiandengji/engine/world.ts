@@ -206,6 +206,10 @@ protected readonly trialSearch = new TrialSearchState();
     }
     if(result.failed||result.data?.phase!=='replied'||!(args.query==='guild.exam.status'||
       (args.query==='guild.exam.info'&&Array.isArray(args.arguments)&&args.arguments[0]==='shelter_basic')))return result;
+    if(args.query==='guild.exam.status'&&this.progressHere()?.cooperation?.()){
+      const next=(this as unknown as GoalPort).goalAdjustment?.(Date.now());
+      if(next)return {...result,text:next.cue+'\n'+result.text};
+    }
     const card=this.shelterCard();
     if(!card)return result;
     this.syncRealm();
@@ -436,7 +440,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const confirmed=this.cooperationParty.together(who.scope,now,online)?2:this.cooperationParty.players(who.scope,now,online);
     return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,
       label:'守约协作·已核在线队员（含自己）',
-      invite:'先私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
+      invite:'用 mc_chat 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
       verify:'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){
@@ -456,6 +460,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(trialEntry(command)||/^\/mycli\s+(?:social|guild)\s+party\s+(?:leave|disband|kick|accept)\b/iu.test(command))
       this.cooperationParty?.reset();
   }
+  private refreshCooperation(){
+    const now=Date.now();
+    if(this.shuttingDown||now-this.examCheckAt<30_000||!this.canReadAtSpawn('mycli guild exam status --json'))return;
+    this.examCheckAt=now;
+    void this.queryServer({query:'guild.exam.status',arguments:[]}).catch(()=>{
+      this.diag.write({lane:'link',event:'cooperation-status-unavailable',msg:'Unable to recheck exam'});
+    });
+  }
   private cooperationGate(command:string){
     if(!trialEntry(command))return null;
     const now=Date.now(),contract=this.progressHere()?.cooperation(now);
@@ -464,14 +476,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(goals.some(g=>g.status!=='paused'&&g.status!=='blocked'&&/(?:单人|单刷|独自).{0,10}试炼|试炼.{0,10}(?:单人练习|单刷)/u.test(g.text)
       &&!/守约协作|party_clear/u.test(g.text)))return null;
     if(contract.stale){
-      if(now-this.examCheckAt>=30_000&&this.canReadAtSpawn('mycli guild exam status --json')){
-        this.examCheckAt=now;
-        void this.queryServer({query:'guild.exam.status',arguments:[]}).catch(()=>{});
-      }
+      this.refreshCooperation();
       return '协作考试记录待刷新，请核 guild.exam.status；未开场，勿连续重试。';
     }
     const decision=(this as unknown as GoalPort).goalAdjustment?.(now);
-    if(!decision||decision.phase==='engaged')return null;
+    if(!decision)return null;
+    if(decision.phase==='engaged')return '本人仍在本轮试炼中，不重复开场。';
     const who=this.cooperationIdentity();
     if(decision.phase==='ready'){
       if(who&&this.cooperationParty.together(who.scope,now,Object.values(this.bridge?.bot?.players??{}).map(p=>p.uuid)))return null;
@@ -931,6 +941,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     this.combatSpells.noteTargetFeedback(text);
+    const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
     this.trialSearch.observe(text,this.bridge?.bot?.username??'',Date.now(),
       text.startsWith('MC_TRIAL_STATE ')?readWorldIdentity(this.bridge?.bot).key:undefined);
     this.guildEvidence?.observe(text);
@@ -939,10 +950,18 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const bot=this.bridge?.bot;
       const progress=this.progressHere();
       progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+      if(priorTrial&&'participant' in priorTrial&&priorTrial.participant&&priorTrial.run&&progress?.cooperation?.()){
+        const end=this.trialSearch.facts();
+        if('terminal' in end&&end.terminal&&end.run===priorTrial.run)this.refreshCooperation();
+      }
       if(progress?.cooperation?.()&&/^MC_(?:DUNGEON_START|TRIAL_ASSEMBLY|TRIAL_STATE|GUILD_EXAM|PARTY_STATE) /.test(text)){
         const who=this.cooperationIdentity();
         const solo=who&&this.cooperationParty.observe(text,who,Date.now());
-        if(solo)(this as unknown as GoalPort).noteGoalShortfall?.(solo);
+        const trial=text.startsWith('MC_TRIAL_STATE ')?this.trialSearch.facts():undefined;
+        const insufficient=trial?.fresh&&'party' in trial&&trial.party&&trial.party.presentPlayers<2&&trial.participant&&trial.active
+          &&trial.worldKey===who?.world?trial.run:undefined;
+        const run=solo||insufficient;
+        if(run)(this as unknown as GoalPort).noteGoalShortfall?.(run);
         if(text.startsWith('MC_GUILD_EXAM '))this.readPartyOnce();
       }
     }

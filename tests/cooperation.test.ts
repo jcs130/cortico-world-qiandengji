@@ -52,6 +52,8 @@ it('gates starts and confirmations, never delays unrelated goals or independent 
    bridge:{bot:{players:{Guest:{uuid:peer}}}},readPartyOnce:()=>{}};
  const check=(cmd='/mycli arena start')=>p.cooperationGate.call(fixture,cmd);
  expect(check()).toContain('ask Guest');
+ fixture.goalAdjustment=()=>({phase:'engaged',cue:''});
+ expect(check()).toContain('不重复开场');
  expect(check('/mycli dungeon travel other')).toBeNull();
  fixture.goalAdjustment=()=>({phase:'ready',cue:''});
  expect(check('/mycli arena start confirm abc')).toContain('trial.status');
