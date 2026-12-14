@@ -5,6 +5,7 @@ import {MYMC_DEFAULTS} from '../integrations/qiandengji/config.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
 import {ShelterExam,choices,examCue,review,roomPlan,roomId} from '../integrations/qiandengji/engine/shelter-exam.ts';
 import {inspectShelter} from '../integrations/qiandengji/engine/shelter-plan.ts';
+import {attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
 
 const player={ownerUuid:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',worldKey:'minecraft:overworld',revision:2,connection:3};
 const definition={id:'shelter_basic',version:'v1',enabled:true,primitive:'contract_record',proofs:['shelter']};
@@ -154,4 +155,142 @@ it('allows a read-only preview before signup and prevents carrying the choice to
   expect(examCue(s.current(player)!)).not.toContain('catalog');
   s.observe(wire({runId:'next'}),player,'example');
   expect(s.current(player)?.placed).toBeUndefined();
+});
+
+function existingRooms(){
+  const e=engine();
+  for(const key of ['earliest','home-a','home-b','incomplete']){
+    const out=e['setBlueprint']({import_template:{id:key==='incomplete'?'cozy-cabin':roomId,key}});
+    expect(out.failed,out.text).not.toBe(true);
+  }
+  e['shelterExam'].clear();
+  e['shelterExam'].observe(wire(),player,'example');
+  return e;
+}
+it('prefers at most two exact local keys to another import, including after an occupied key or failed fit',async()=>{
+  const e=existingRooms();
+  const query=vi.spyOn(TacticalMinecraftWorld.prototype as any,'queryServer').mockResolvedValue({text:'wire',data:{phase:'replied'}});
+  try{
+    const outputs=[await e['queryServer']({query:'guild.exam.status'}),
+      e['setBlueprint']({import_template:{id:roomId,key:'incomplete'}}),
+      e['setBlueprint']({inspect:{key:'incomplete'}}),e['setBlueprint']({prep:{key:'incomplete'}})];
+    for(const output of outputs){
+      expect(output.text).toContain('"home-b"');
+      expect(output.text).toContain('"home-a"');
+      expect(output.text).toContain('mc_goal.revise');
+      expect(output.text).toContain('expectedRevision');
+      expect(output.text).toContain('blueprint');
+      expect(output.text).not.toContain('earliest');
+      expect(output.text).not.toContain('已按 incomplete');
+    }
+    expect(outputs[0].text).toContain('本场有效');
+    expect(outputs[0].text).not.toContain('import_template');
+    expect(e['shelterCard']()?.selected).toBeUndefined();
+    expect(e['extensionMaterialProjects']()).toEqual([]);
+  }finally{query.mockRestore();}
+});
+
+it('keeps existing construction on a failed preflight and uses verified slots only when a plan is chosen',()=>{
+  const e=existingRooms();
+  expect(e['extensionStorageLookupHint']()).toContain('storage.overview → storage.stash');
+  e['shelterExam'].observe(wire({result:{newStructuralBlocks:13}}),player,'example');
+  const bad=e['setBlueprint']({prep:{key:'incomplete'}});
+  expect(bad.failed).not.toBe(true);
+  expect(bad.text).toContain('已开工先核现有基底，保留可用部分，改图补缺项，勿叠建');
+  expect(bad.text).toContain('home-b');
+  expect(bad.text).toContain('只对照缺项');
+  expect(bad.text).not.toContain('选一张用');
+  expect(e['extensionMaterialProjects']()).toEqual([]);
+  Object.assign(e,{reservedGoalMaterials:()=>[{item:'cobblestone',required:10,carried:2,reserved:2}]});
+  e['stashMaterials'].terminal({query:'storage.stash',arguments:['1'],phase:'replied',outcomeUnknown:false,
+    username:'Agent',sentAtMs:Date.now()-1,endedAt:new Date().toISOString(),reply:{ok:true,data:{
+      page:1,source:'personal_stash',complete:true,occupiedOnPage:2,items:[
+        {id:'minecraft:cobblestone',slot:7,count:64},{id:'minecraft:cobblestone',slot:8,count:20}]}}},player,'Agent');
+  const prep=e['setBlueprint']({prep:{key:'home-a'}});
+  expect(prep.text).toContain('cobblestone×84');
+  expect(prep.text).toContain('/mycli arena stash take 7 <数量1–64>');
+});
+
+it('opts in only on a qualified single-key prep, leaving inspect, catalog, goal slots and later runs alone',()=>{
+  const e=existingRooms();
+  const call=(args:Record<string,unknown>)=>e['setBlueprint'](args);
+  const projects=()=>e['extensionMaterialProjects']();
+  const old={slot:2,revision:4,status:'blocked',kind:'quest',target:'guild.exam.shelter_basic',
+    text:'公会考试已过期',blueprint:null,evidenceScope:'exam:old',plan:{steps:[]}};
+  e['goals']().list.push(structuredClone(old) as never);
+  Object.assign(e,{reservedGoalMaterials:()=>projects().length?[{item:'cobblestone',required:10,carried:2,reserved:2}]:[]});
+  call({inspect:{key:'home-b'}});
+  call({catalog:{query:'cabin'}});
+  call({prep:{key:'home-b',targets:[{item:'cobblestone',count:4}]}});
+  expect(projects()).toEqual([]);
+  const picked=call({prep:{key:'home-a'}});
+  expect(picked.text).toContain('已按 home-a 的备料单预留');
+  expect(picked.text).toContain('备料不改变目标绑定');
+  expect(projects()).toEqual(['home-a']);
+  call({inspect:{key:'home-b'}});
+  call({prep:{key:'incomplete'}});
+  expect(projects()).toEqual(['home-a']);
+  expect(e['goals']().list[0]).toEqual(old);
+  call({prep:{key:'home-b'}});
+  expect(projects()).toEqual(['home-b']);
+  e['shelterExam'].observe(wire({state:'ready'}),player,'example');
+  expect(projects()).toEqual([]);
+  e['shelterExam'].observe(wire({runId:'new'}),player,'example');
+  expect(projects()).toEqual([]);
+  expect(e['goals']().list[0]).toEqual(old);
+});
+
+it('does not override an actual conflicting attempt binding, a paused goal or prior build cursor',()=>{
+  const e=existingRooms();
+  const id=attemptScope(player.worldKey,'exam','shelter_basic',current.runId);
+  const goal={slot:1,text:'公会考试',evidenceScope:id,status:'active',blueprint:'home-a',plan:{steps:[]}};
+  e['goals']().list.push(goal as never);
+  const prep=(key:string)=>e['setBlueprint']({prep:{key}});
+  expect(prep('home-b').text).toContain('冲突');
+  expect(e['extensionMaterialProjects']()).toEqual([]);
+  prep('home-a');
+  expect(e['extensionMaterialProjects']()).toEqual(['home-a']);
+  goal.status='paused';
+  expect(e['extensionMaterialProjects']()).toEqual([]);
+  goal.status='active';
+  const binding=vi.spyOn(e['blueprints'],'binding').mockReturnValue({startedAt:current.startedAt-1,cursor:1} as never);
+  try{expect(e['canSelectShelter'](e['shelterCard']() as never,'home-a')).toBe(false);}
+  finally{binding.mockRestore();}
+});
+
+it('reads one background page before selection and ignores an old attempt terminal without suppressing explicit page two',async()=>{
+  vi.useFakeTimers();
+  const e=engine() as any;
+  const chat=vi.fn();
+  const bot={username:'Agent',_client:{state:'play'},player:{uuid:player.ownerUuid},game:{dimension:'overworld'},chat};
+  e.bridge={bot,connected:true,connectionState:{ready:true}};
+  e.connectionGeneration=player.connection;
+  e.cfg.serverSafety={commands:{mode:'all'}};
+  const emit=vi.spyOn(TacticalMinecraftWorld.prototype as any,'emit').mockImplementation(()=>{});
+  const receive=(text:string,seq:number)=>e.serverQueries.receive(text,e.queryGeneration(),'Agent',seq);
+  const page=(n:number,seq:number)=>{
+    expect(receive(`MC_STASH slot=${(n-1)*54+1} id=minecraft:cobblestone count=64 name=- enchants=-`,seq)).toBe(true);
+    expect(receive(`MC_STASH_SUMMARY occupied=1/54 page=${n} pages=10 capacity=540`,seq+1)).toBe(true);
+  };
+  try{
+    e.extensionServerFeedback(wire());
+    e.extensionServerFeedback(wire());
+    await vi.advanceTimersByTimeAsync(10);
+    expect(chat.mock.calls).toEqual([['/mycli arena stash list 1']]);
+    expect(e.extensionMaterialProjects()).toEqual([]);
+    e.extensionServerFeedback(wire({runId:'new',startedAt:current.startedAt+1}));
+    page(1,1);
+    expect(e.extensionMaterialStock()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5020);
+    expect(chat.mock.calls).toEqual([['/mycli arena stash list 1'],['/mycli arena stash list 1']]);
+    page(1,3);
+    expect(e.extensionMaterialStock()).toMatchObject([{item:'cobblestone',count:64}]);
+    expect(emit.mock.calls.some(call=>String(call[1]).includes('MC_STASH'))).toBe(false);
+    e.extensionServerFeedback(wire({runId:'new',startedAt:current.startedAt+1,state:'ready'}));
+    expect(e.extensionMaterialStock()).toEqual([]);
+    const explicit=e.queryServer({query:'storage.stash',arguments:['2']});
+    page(2,5);
+    expect((await explicit).data.phase).toBe('replied');
+    expect(e.extensionMaterialStock()).toMatchObject([{source:expect.stringContaining('第2页')}]);
+  }finally{e.serverQueries.reset('done');emit.mockRestore();vi.useRealTimers();}
 });

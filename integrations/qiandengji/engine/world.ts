@@ -1,4 +1,5 @@
-import { ShelterExam, choices, examCue, record, review, roomId, roomPlan } from './shelter-exam.ts';
+import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
+  type Card, type RoomChoice, type Viewer } from './shelter-exam.ts';
 import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
@@ -7,7 +8,7 @@ import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing } from './housing.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
-import { RpgProgress, type GoalCheckpoint } from './rpg-progress.ts';
+import { RpgProgress, attemptScope, type GoalCheckpoint } from './rpg-progress.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
 import { OccupiedSiteTracker } from './occupied-sites.ts';
@@ -54,6 +55,7 @@ export const SERVER_TOOLS: ReadonlyArray<Omit<ToolDef,'handler'>> = [QIANDENGJI_
 const STATUS_READ='/mycli status --json';
 const STATUS_READ_GAP_MS=5000;
 type ChatRefresh={boundary:string;timer?:ReturnType<typeof setTimeout>};
+type PageRead={view:Viewer;exam?:string;id?:string;abort:AbortController};
 export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
@@ -71,10 +73,67 @@ protected readonly trialSearch = new TrialSearchState();
     if(key && ownerUuid)return {ownerUuid,worldKey:key,revision,connection:this.connectionGeneration};
   }
   private readonly shelterExam = new ShelterExam();
+  private readonly shelterFits = new WeakMap<object, ReturnType<typeof inspectShelter>>();
+  private shelterFit(key:string) {
+    const design=this.blueprints.get(key);
+    if(!design)return;
+    let fit=this.shelterFits.get(design.blueprint);
+    if(!fit){
+      fit=inspectShelter(design.blueprint.layers);
+      this.shelterFits.set(design.blueprint,fit);
+    }
+    return fit;
+  }
+  private shelterGoals(card:Card & {run:string}){
+    const view=this.housingViewer();
+    if(!view)return [];
+    const id=attemptScope(view.worldKey,'exam','shelter_basic',card.run);
+    return this.goals().list.filter(g=>g.evidenceScope===id);
+  }
+  private canSelectShelter(card:Card & {run:string},key:string){
+    // An old build cursor is not a receipt for this attempt.
+    const started=this.blueprints.binding(key)?.startedAt;
+    if(started!=null&&started<card.started)return false;
+    return !this.shelterGoals(card).some(g=>g.blueprint && (g.blueprint!==key || g.status==='paused'));
+  }
   private shelterCard(){
     const card=this.shelterExam?.current(this.housingViewer());
-    if(card?.selected&&this.blueprints.get(card.selected.key)?.versionId!==card.selected.version)card.selected=undefined;
+    if(card?.unfit&&this.blueprints.get(card.unfit.key)?.versionId!==card.unfit.version)card.unfit=undefined;
+    const sel=card?.selected;
+    if(card&&sel&&(this.blueprints.get(sel.key)?.versionId!==sel.version || (activeShelter(card)
+      && (!this.canSelectShelter(card,sel.key) || (sel.source==='goal'&&!this.shelterGoals(card).some(g=>g.slot===sel.slot&&g.blueprint===sel.key)))))) {
+      card.selected=undefined;
+    }
     return card;
+  }
+  // Older SDKs do not expose this hook. A catalog hit or an inspect call never opts in.
+  protected extensionMaterialProjects():readonly string[]{
+    const card=this.shelterCard();
+    return activeShelter(card)&&card.selected&&!card.selected.missing.length?[card.selected.key]:[];
+  }
+  private shelterCue(card:Card,includeCatalog=false){
+    if(!activeShelter(card))return examCue(card);
+    const keys:string[]=[];
+    if(!card.selected||card.selected.missing.length){
+      for(const {key} of this.blueprints.list().reverse()){
+        if(this.canSelectShelter(card,key)&&this.shelterFit(key)?.missing.length===0)keys.push(key);
+        if(keys.length===2)break;
+      }
+    }
+    const sites=this.blueprints.listBindings().filter(site=>site.startedAt!=null&&site.startedAt>=card.started
+      && (site.cursor>0||site.doneSteps>0||(site.matchedCells??0)>0));
+    const started=!!card.placed || sites.length>0;
+    // A second qualifying plan can illustrate missing features. It is not an
+    // instruction to abandon an in-progress foundation or build over it.
+    const cue=examCue(keys.length?{...card,selected:undefined}:card,Date.now(),started?[]:keys);
+    const site=sites.length===1?sites[0]:undefined;
+    const gap=site?this.shelterFit(site.key)?.missing:undefined;
+    const repair=started?'已开工先核现有基底，保留可用部分，改图补缺项，勿叠建。'
+      +(site?'本场期间工地 '+JSON.stringify(site.key)+' @['+site.anchor.join(',')+']'+(gap?.length?'，图上待核或缺 '+gap.join('、'):'')+'。':'')
+      +(keys.length?'结构参考 '+keys.map(k=>JSON.stringify(k)).join('、')+'。只对照缺项，按现屋补建，查 guild.exam.status 复核。':''):'';
+    return [cue,repair,
+      '本场有效，旧目标的“已过期”不适用，勿改绑旧场次。',
+      includeCatalog&&!keys.length&&!started&&!card.selected?choices('cozy-cabin'):''].filter(Boolean).join('\n');
   }
 
   protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal):Promise<ToolOutcome>{
@@ -83,18 +142,29 @@ protected readonly trialSearch = new TrialSearchState();
       (args.query==='guild.exam.info'&&Array.isArray(args.arguments)&&args.arguments[0]==='shelter_basic')))return result;
     const card=this.shelterCard();
     if(!card)return result;
-    const first=card.detail&&!card.selected&&!card.placed&&card.phase!=='ready';
-    const cue=examCue(card)+(first?'\n'+choices('cozy-cabin'):'');
-    return {...result,text:cue+'\n'+result.text};
+    this.syncRealm();
+    return {...result,text:this.shelterCue(card,true)+'\n'+result.text};
   }
 
-  private roomPreview(key:string,remember=false){
+  private roomPreview(key:string,source?:RoomChoice['source'],slot?:number){
     this.syncRealm();
     const d=this.blueprints.get(key);
     if(!d)return;
-    const fit=inspectShelter(d.blueprint.layers);
-    const card=remember?this.shelterCard():undefined;
-    if(card)card.selected={key,version:d.versionId,missing:fit.missing};
+    const fit=this.shelterFit(key)!;
+    const card=this.shelterCard();
+    if(activeShelter(card)&&fit.missing.length){
+      if(source&&!card.selected)card.unfit={key,version:d.versionId,missing:fit.missing,source};
+      return review(fit)+'\n'+this.shelterCue({...card,selected:undefined});
+    }
+    if(source && activeShelter(card)){
+      if(!this.canSelectShelter(card,key))return review(fit)+' 本图与本场目标或旧工地进度冲突，未改变备料选择。';
+      card.unfit=undefined;
+      card.selected={key,version:d.versionId,missing:fit.missing,source,slot};
+      const rows=this.materialReservations();
+      const line=rows.length?`已按 ${key} 的备料单预留。`:`已选 ${key}，随身预留量待核实。`;
+      const hint=this.stashMaterials.hint(this.housingViewer(),rows);
+      return review(fit)+' '+line+(source==='prep'?'备料不改变目标绑定。':'')+hint;
+    }
     return review(fit);
   }
 
@@ -113,11 +183,11 @@ protected readonly trialSearch = new TrialSearchState();
       const key=label.key.trim();
       if(this.blueprints.get(key)||this.designInFlight?.key===key||
          [...this.blueprintReadyDrafts.values(),...this.blueprintStreams.values()].some(d=>d.label.key===key)){
-        return {text:'[mc_blueprint 失败] 该键已有设计或草稿，请先 inspect 或换新键。',failed:true};
+        return {text:'[mc_blueprint 失败] 该键已有设计或草稿，请先 inspect。\n'+this.shelterCue({...card,selected:undefined}),failed:true};
       }
       outcome=super.setBlueprint({save:{...plan,key,name:label.name===undefined?plan.name:label.name}});
     }else outcome=super.setBlueprint(args);
-    if(outcome.failed)return outcome;
+    if(outcome.failed)return label&&activeShelter(card)?{...outcome,text:outcome.text+'\n'+this.shelterCue({...card,selected:undefined})}:outcome;
     if(!card.detail)return {...outcome,text:examCue(card)+'\n'+outcome.text};
     if(record(args.catalog)){
       const tip=choices(typeof args.catalog.query==='string'?args.catalog.query:undefined);
@@ -125,7 +195,12 @@ protected readonly trialSearch = new TrialSearchState();
     }
     const op=Object.values(args)[0];
     if(record(op)&&typeof op.key==='string'&&!args.unload&&!args.design&&!op.append&&!op.job_id){
-      const fit=this.roomPreview(op.key.trim(),true);
+      const key=op.key.trim();
+      const selected=card.selected;
+      const sameEdit=selected?.key===key&&(args.replace_material||args.patch);
+      const origin=Object.keys(args).length===1?(args.prep&&!op.targets?'prep':args.import_template?'import':
+        sameEdit?selected.source:undefined):undefined;
+      const fit=this.roomPreview(key,origin,sameEdit?selected.slot:undefined);
       if(fit)return {...outcome,text:'[小屋考题·图纸预检] '+fit+'\n'+outcome.text};
     }
     return outcome;
@@ -193,7 +268,16 @@ protected readonly trialSearch = new TrialSearchState();
         kind:current.kind,text:edit.text,target:edit.target===null||typeof edit.target==='string'?edit.target:current.target
       }))return '#'+edit.slot+' 未修订：原目标的服务器验收场次不能改成另一类任务。先核对当前目标和任务日志，再保留或撤下旧单，勿重复登记。';
     }
-    return super.setGoal(args);
+    const op=record(edit)?edit:record(args.add)?args.add:undefined;
+    const key=typeof op?.blueprint==='string'?op.blueprint.trim():'';
+    const card=key?this.shelterCard():undefined;
+    const before=activeShelter(card)?new Map(this.goals().list.map(g=>[g.slot,g.revision??1])):undefined;
+    const receipt=super.setGoal(args);
+    if(before&&activeShelter(card)){
+      const linked=this.shelterGoals(card).find(g=>g.blueprint===key && before.get(g.slot)!==(g.revision??1));
+      if(linked)this.roomPreview(key,'goal',linked.slot);
+    }
+    return receipt;
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
@@ -257,7 +341,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return denied;
   }
   protected extensionMaterialStock() {
-    return this.stashMaterials?.stock(this.housingViewer()) ?? [];
+    const view=this.housingViewer();
+    this.stashMaterials?.keepExam(shelterReadKey(this.shelterExam?.current(view),view));
+    return this.stashMaterials?.stock(view) ?? [];
+  }
+  protected extensionStorageLookupHint() {
+    return '个人箱未全核，先查 storage.overview → storage.stash，历史寄存不代表还有。';
   }
   protected override emit(...args: Parameters<TacticalMinecraftWorld['emit']>): void {
     const [type, text, urgent, options] = args;
@@ -266,12 +355,15 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       const receipt = options.meta.serverQuery;
       const view = this.housingViewer();
       if (this.initialPage && record(receipt) && receipt.query === 'storage.stash'
+        && (!this.initialPage.id || this.initialPage.id===receipt.requestId)
         && Array.isArray(receipt.arguments) && receipt.arguments[0] === '1') {
         const expected = this.initialPage;
+        this.lastPageRead=Date.now();
         this.initialPage = undefined;
-        if (view && expected.ownerUuid === view.ownerUuid && expected.revision === view.revision
-          && expected.worldKey === view.worldKey && expected.connection === view.connection) {
-          this.stashMaterials?.terminal(receipt, view, bot?.username);
+        if (view && expected.view.ownerUuid === view.ownerUuid && expected.view.revision === view.revision
+          && expected.view.worldKey === view.worldKey && expected.view.connection === view.connection
+          && (!expected.exam || expected.exam===shelterReadKey(this.shelterExam?.current(view),view))) {
+          this.stashMaterials?.terminal(receipt, view, bot?.username,expected.exam);
         }
         // The SDK keeps the full receipt for explicit reads. Do not broadcast
         // this background page or a timeout's partial rows to the supervisor.
@@ -683,7 +775,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionServerFeedback(text: string): void {
     if (text.startsWith('MC_')) this.stashMaterials?.feedback(text, this.housingViewer());
-    if (text.startsWith('MC_GUILD_EXAM '))this.shelterExam?.observe(text,this.housingViewer(),this.bridge?.bot?.username??'');
+    if (text.startsWith('MC_GUILD_EXAM ')&&this.shelterExam){
+      this.shelterExam.observe(text,this.housingViewer(),this.bridge?.bot?.username??'');
+      this.checkExamPage();
+    }
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     this.combatSpells.noteTargetFeedback(text);
     this.trialSearch.observe(text,this.bridge?.bot?.username??'',Date.now(),
@@ -758,9 +853,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),
-        rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined),
-        exam&&examCue(exam)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
+      parts=[{key:'rpgProgress',text:[exam&&this.shelterCue(exam),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),
+        rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
@@ -792,22 +886,47 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionImportantMessage(text: string) { return /可用咏唱|可学习|魔力|命格|探矿|selfheal|healing restores|full health/i.test(text); }
   private journalGeneration?: number;
-  private initialPage?: ReturnType<QiandengjiEngine['housingViewer']>;
-  private async readInitialPage(bot: Bot, start: ReturnType<QiandengjiEngine['housingViewer']>) {
+  private initialPage?:PageRead;
+  private examPage?:string;
+  private lastPageRead=-Infinity;
+  private checkExamPage(){
+    const view=this.housingViewer(),bot=this.bridge?.bot;
+    const exam=shelterReadKey(this.shelterExam.current(view),view);
+    this.stashMaterials.keepExam(exam);
+    if(this.initialPage?.exam && this.initialPage.exam!==exam)this.initialPage.abort.abort();
+    if(!exam || !view || !bot || this.examPage===exam)return;
+    this.examPage=exam;
+    if(this.stashMaterials.hasPage(view,1))return;
+    // Leave the status query's single-flight slot and the SDK reuse window.
+    // Revalidate the whole attempt before sending. Never retry unknown delivery.
+    const delay=Math.max(1,commandPacingWaitMs(bot)+1,this.lastPageRead+5001-Date.now());
+    setTimeout(()=>{
+      if(this.examPage!==exam)return;
+      const wait=this.lastPageRead+5001-Date.now();
+      if(wait>0)setTimeout(()=>{void this.readInitialPage(bot,view,exam);},wait).unref();
+      else void this.readInitialPage(bot,view,exam);
+    },delay).unref();
+  }
+  private async readInitialPage(bot: Bot, start: Viewer|undefined,exam?:string) {
     const view = this.housingViewer();
-    if (!start || !view || this.shuttingDown || this.bridge?.bot !== bot || bot._client?.state !== 'play'
+    if (!start || !view || this.initialPage || this.shuttingDown || this.bridge?.bot !== bot || bot._client?.state !== 'play'
       || start.ownerUuid !== view.ownerUuid || start.connection !== view.connection || start.worldKey !== view.worldKey
       || start.revision !== view.revision || this.stashMaterials.hasPage(view, 1)
-      || !this.materialReservations().some((g: {carried:number;required:number}) => g.carried < g.required)) return;
+      || (exam ? exam!==shelterReadKey(this.shelterExam.current(view),view)
+        : !this.materialReservations().some((g: {carried:number;required:number}) => g.carried < g.required))) return;
     const policy = this.cfg.serverSafety?.commands;
     const matches = (key: string) => ['mycli', 'mycli arena stash list 1'].includes(key.toLowerCase());
     if (!policy || policy.block?.some(matches) || (policy.mode === 'allowlist' && !policy.allow?.some(matches))) return;
-    this.initialPage = view;
+    const pending:PageRead={view,exam,abort:new AbortController()};
+    this.initialPage = pending;
+    this.lastPageRead=Date.now();
     try {
-      const result = await this.queryServer({ query: 'storage.stash', arguments: ['1'] });
-      if (this.initialPage === view && (result.failed || result.data?.phase !== 'sent' || result.data.busy)) this.initialPage = undefined;
+      const result = await this.queryServer({ query: 'storage.stash', arguments: ['1'] },pending.abort.signal);
+      if(this.initialPage!==pending)return;
+      if(result.failed || result.data?.phase!=='sent' || result.data.busy) this.initialPage=undefined;
+      else if(typeof result.data.requestId==='string')pending.id=result.data.requestId;
     } catch {
-      if (this.initialPage === view) this.initialPage = undefined;
+      if (this.initialPage === pending) this.initialPage = undefined;
       this.diag.write({lane:'link', event:'stash-sync-failed', msg:'Initial personal page unavailable; no automatic retry.'});
     }
   }
@@ -929,7 +1048,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     },1500).unref();
   }
   protected override extensionRespawn(refresh=true) {
+    this.initialPage?.abort.abort();
     this.initialPage = undefined;
+    this.examPage = undefined;
     this.stashMaterials?.clear();
     this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset();
     this.resetChatPolicy(refresh?this.bridge?.bot??undefined:undefined);
