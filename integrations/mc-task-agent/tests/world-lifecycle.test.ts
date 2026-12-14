@@ -960,6 +960,36 @@ test('vanilla keeps its own connection policy',async t=>{
     assert.equal(call.mock.callCount(),1);
   } finally {await world.stop();}
 });
+test('an unsent voice draft marks only that main-loop call, leaving other actions and the public floor alone', async t => {
+  const { world, host } = fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const denied = { status: 'noop', code: 'CHAT_RATE_LIMITED', sent: false, terminal: true, retryable: false };
+  let voice: Record<string, unknown> = denied;
+  t.mock.method(MinecraftAgentClient.prototype, 'call', async (name: string) => name === 'mc_voice'
+    ? { text: 'speech', data: voice, ...(voice === denied ? { failed: true } : {}) }
+    : { text: 'action accepted', data: { status: 'accepted' } });
+  await world.start(host);
+  try {
+    const tools = world.tools();
+    const invoke = async (name: string, role = 'main') =>
+      await tools.find(x => x.name === name)!.handler(name === 'mc_voice'
+        ? { action: 'speak', text: 'Hello' } : { steps: [{ skill: 'look', yaw: 90 }] },
+        { role, log: host.log }) as { terminalNoRetry?: boolean; text: string; failed?: boolean };
+    const [speech, action] = await Promise.all([invoke('mc_voice'), invoke('mc_do')]);
+    assert.equal(speech.terminalNoRetry, true);
+    assert.equal(speech.failed, true);
+    assert.match(action.text, /action accepted/);
+    assert.equal(action.terminalNoRetry, undefined);
+    const chat = tools.find(x => x.name === 'mc_chat') as unknown as { availableToModel(): boolean };
+    assert.equal(chat.availableToModel(), true);
+    assert.equal((await invoke('mc_voice', 'operator')).terminalNoRetry, undefined);
+    for (const result of [{ game: { state: 'accepted' } }, { game: { state: 'sent' } }, { status: 'reused-public-speech' }]) {
+      voice = result;
+      assert.equal((await invoke('mc_voice')).terminalNoRetry, undefined);
+    }
+  } finally { await world.stop(); }
+});
 test('a missing engine heartbeat must not diagnose an authentication failure or accept writes',async t=>{
   const {world,host}=fixture(t,false,{},'qiandengji');
   t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});

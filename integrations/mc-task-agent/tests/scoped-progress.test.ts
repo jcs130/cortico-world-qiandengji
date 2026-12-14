@@ -19,6 +19,22 @@ test('terminal unsent drafts yield; errors, ambiguous sends and other tools neve
   assert.equal(terminalChatNoop('mc_do',{...data,status:'failed'}),false);
   assert.equal(terminalChatNoop('mc_query',data),false);
 });
+test('only explicit unsent terminal voice receipts can yield, including mapped tool names', () => {
+  const noop = { status: 'noop', code: 'CHAT_DUPLICATE', sent: false, terminal: true, retryable: false };
+  for (const tool of ['mc_voice', 'mymc_voice']) {
+    for (const code of ['CHAT_DUPLICATE', 'CHAT_RATE_LIMITED', 'PUBLIC_CHAT_SUPPRESSED']) {
+      assert.equal(terminalChatNoop(tool, { ...noop, code }), true);
+    }
+    for (const patch of [{ sent: true }, { terminal: false }, { retryable: true },
+      { status: 'reused-public-speech' }, { code: ['CHAT_DUPLICATE'] }, { code: 'VOICE_BUSY' }]) {
+      assert.equal(terminalChatNoop(tool, { ...noop, ...patch }), false);
+    }
+    for (const state of ['accepted', 'sent', 'unknown', 'failed']) {
+      assert.equal(terminalChatNoop(tool, { game: { state }, goal_completed: false }), false);
+    }
+  }
+  assert.equal(terminalChatNoop('mc_svc', noop), false);
+});
 test('deduplicates minor movement and timestamps while retaining proximity, action and reward transitions',()=>{
   const original={place:'东边 3.2 格有 Alex',queue:'任务#1 已跑1s',nativeRpg:'state.x 2026-12-12T10:44:22.000Z 余额 110'};
   const last=formatSceneUpdate('a',original,undefined,100)!.next;

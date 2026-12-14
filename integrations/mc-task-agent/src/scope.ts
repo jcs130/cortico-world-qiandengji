@@ -60,8 +60,8 @@ export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<
 }
 
 export function terminalChatNoop(tool: string, data: unknown): boolean {
-  if (!/^(?:my)?mc_(?:chat|do)$/.test(tool) || !data || typeof data !== 'object') return false;
+  if (!/^(?:my)?mc_(?:chat|do|voice)$/.test(tool) || !data || typeof data !== 'object') return false;
   const d = data as Record<string,unknown>;
   return d.sent === false && d.terminal === true && d.retryable === false && d.status === 'noop'
-    && ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE','CHAT_RATE_LIMITED'].includes(String(d.code));
+    && typeof d.code === 'string' && ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE','CHAT_RATE_LIMITED'].includes(d.code);
 }
