@@ -62,7 +62,7 @@ export function attemptScope(world:string,kind:Kind,key:string,run:string){
 }
 const guildExamTarget=(goal:Goal)=>/^guild\.exam\.[a-z][a-z0-9_-]{0,63}$/u.test(goal.target?.trim()??'');
 const cooperationGoal=(goal:Goal)=>/守约协作(?:证书|考试|实操)/u.test(goal.text);
-const cooperationHint='本场考证，晋级另核。服务端还缺协作凭证，需开考后救起倒地队友，或与队友共同通过一层试炼。普通副本结算不能抵扣，完成后查 guild.exam.status，待 ready 再交卷。';
+const cooperationHint='本场考证，晋级另核。服务端还缺协作凭证，开考后任选一项：真实救起倒地队友，或与另一名参赛玩家同层存活通关。女仆可同行，不计入玩家数。开场前核对队伍，勿反复单刷。普通副本结算不能抵扣，完成后查 guild.exam.status，待 ready 再交卷。';
 function awaitingCooperation(r:Row){
   const d=r.requirements;
   return r.examId==='cooperation_basic'&&r.purpose==='certificate'&&r.evaluationPolicy==='two_track_v1'
@@ -414,8 +414,9 @@ export class RpgProgress {
     const kind=goalKind(goal);
     // A plain-language certificate checklist can exist without a board binding.
     // Only the current unmet server proof contradicts this specific checkpoint.
-    if(action==='milestone'&&(cooperationGoal(goal)||goal.target==='guild.exam.cooperation_basic')
-      &&/(?:共同|组队|同场).{0,12}(?:通关|通过).{0,8}试炼|救起倒地队友|协作凭证|交卷拿证/u.test(checkpoint?.do??milestone??'')
+    if((cooperationGoal(goal)||goal.target==='guild.exam.cooperation_basic')
+      &&(action==='done'?goal.target==='guild.exam.cooperation_basic'||/(?:考下|考取|通过|取得|完成|拿到|补全|交卷|晋升|达成)/u.test(goal.text)
+        :/(?:共同|组队|同场).{0,12}(?:通关|通过).{0,8}(?:试炼|一层)|救起倒地队友|协作凭证|交卷拿证|\b(?:party_clear|rescue)\b/u.test(checkpoint?.do??milestone??''))
       &&this.facts(trial,now).some(r=>r.liveExam&&r.needsCooperation&&r.runId
         &&(!binding||binding===attemptScope(this.world,'exam',r.id,r.runId))))return cooperationHint;
     if(!kind)return null;
