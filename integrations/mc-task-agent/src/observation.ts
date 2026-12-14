@@ -177,7 +177,7 @@ function offerRouteReview(seen: Map<string, number> | undefined, event: EventEnv
   return true;
 }
 
-export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<string, number>): Observation | null {
+export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<string, number>, obstacle?: string): Observation | null {
   if (event.type === 'minecraft.event' && event.contextDelivery === 'archive-only') return null;
   if (event.type === 'minecraft.chat.reply' && event.text.trim()) {
     const archived = event.contextDelivery === 'archive-only';
@@ -256,6 +256,9 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
       && typeof route.reason === 'string' && !authenticationCommand.test(route.reason);
     const reviewRoute = validRoute && !event.meta?.recoveryLesson && offerRouteReview(seenLessons,event,String(route.code),id);
     const context = {
+      ...(failedTask && obstacle && !reviewRoute && !recoveryLesson
+        && !(repeat?.observation === 'unchanged' && repeat.attempts === 3)
+        ? { obstacle } : {}),
       ...(recoveryLesson ? { recoveryLesson } : {}), ...(challenge ? { challenge } : {}),
       ...(validRoute ? { routeObstacle: { code: String(route.code), reason: bound(String(route.reason), 140),
         ...(reviewRoute ? { review: reviewHint } : {}) } } : {}),

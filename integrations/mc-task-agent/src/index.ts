@@ -1,6 +1,7 @@
 import { personalActivity, personalStart, splitGameSpeech } from './personal-activity.ts';
 import { runningQueueSubscription, ObservationDisclosure, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
+import { blockedWorkProjection } from './blocked-work.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -374,6 +375,7 @@ const definition = (hostBody?: HostBody) => ({
       let nativeIdleScope: string | undefined;
       let recentBlock: { id: string; at: number } | undefined;
       const observations = new ObservationDisclosure();
+      const obstacles = blockedWorkProjection();
       const noteBodyActivity = (terminalAtMs?: number, acceptedId?: string) => {
         observations.reset();
         if (acceptedId && acceptedId === recentBlock?.id) return;
@@ -423,6 +425,7 @@ const definition = (hostBody?: HostBody) => ({
           if ((normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method')
               && normalized.execution?.terminal) observations.reset();
           if (transition || bodyTransition) {
+            obstacles.reset();
             if (bodyTransition && active?.workerOrigin) active.workerOrigin.boundary = undefined;
             recovery?.reset();
             recentLessons.clear();
@@ -446,9 +449,13 @@ const definition = (hostBody?: HostBody) => ({
           }
           const message = minecraftCommunicationEvent(normalized);
           if (!message) {
-            const observation = minecraftObservation(normalized, recentLessons);
+            const terminalTask = normalized.type === 'minecraft.task' && normalized.execution?.terminal;
+            const taskFacts = terminalTask ? facts() : null;
+            const hint = terminalTask && !idleHeld && !active?.worker?.activeSummary()
+              ? obstacles.describe(normalized, taskFacts, Date.now()) : undefined;
+            const observation = minecraftObservation(normalized, recentLessons, hint);
             if (!observation) return;
-            const currentFacts = facts();
+            const currentFacts = terminalTask ? taskFacts : facts();
             const scope = observedScope(instanceScope, currentFacts,
               transition ? { key: transition.to, source: 'vanilla-respawn' } : undefined);
             const nowMs = Date.now();
@@ -611,6 +618,7 @@ const definition = (hostBody?: HostBody) => ({
         if (!ready || !native || !Number.isFinite(sampleAge) || sampleAge < 0 || sampleAge > 2 * ACTIVITY_POLL_MS) {
           resetIdleClock();
           if (!ready) {
+            obstacles.reset();
             nativeIdleScope = undefined;
             recentBlock = undefined;
           }
