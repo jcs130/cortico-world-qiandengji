@@ -57,7 +57,7 @@ function assertsTrialReady(text:string|null){
       /(?<![不未无非])可(?:以)?(?:开场|入场|进入(?:试炼塔?)?)(?=$|[\s、！!]|且|并)/u.test(clause.trim());
   })??false;
 }
-function attemptScope(world:string,kind:Kind,key:string,run:string){
+export function attemptScope(world:string,kind:Kind,key:string,run:string){
   return kind+':'+createHash('sha256').update(JSON.stringify([world,kind,key,run])).digest('hex');
 }
 function goalKind(goal:Goal):Kind|undefined{

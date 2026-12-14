@@ -58,7 +58,7 @@ export function storeAdmission(command: string, reservations: () => readonly Res
  * receipts report a transfer delta with no destination slots, never a balance. */
 export class StashMaterials {
   private viewer?: Viewer;
-  private readonly pages = new Map<number, { checkedAt: number; stock: Stock[] }>();
+  private readonly pages = new Map<number, { checkedAt: number; stock: Stock[]; exam?:string }>();
   private readonly deposits = new Map<string, number>();
   private invalidatedAt = -Infinity;
 
@@ -114,7 +114,7 @@ export class StashMaterials {
     }
   }
 
-  terminal(receipt: unknown, view: Viewer | undefined, username?: string) {
+  terminal(receipt: unknown, view: Viewer | undefined, username?: string, exam?:string) {
     if (!object(receipt) || receipt.query !== 'storage.stash' || !view || !username || receipt.username !== username
       || !this.bind(view) || !Array.isArray(receipt.arguments)) return;
     const page = Number(receipt.arguments[0]);
@@ -137,7 +137,11 @@ export class StashMaterials {
       stock.push({ item: plainId(row.id), count: row.count, checkedAt,
         source: `个人箱第${page}页 · /mycli arena stash take ${row.slot} <数量1–${Math.min(row.count, 64)}>` });
     }
-    this.pages.set(page, { checkedAt, stock });
+    this.pages.set(page, { checkedAt, stock, exam });
+  }
+
+  keepExam(exam: string | undefined) {
+    for (const [page,sample] of this.pages) if (sample.exam && sample.exam !== exam) this.pages.delete(page);
   }
 
   stock(view: Viewer | undefined, now = Date.now()) {
@@ -159,6 +163,11 @@ export class StashMaterials {
     const short = goals.filter(g => g.carried < g.required);
     if (!short.length) return '';
     if (this.pages.size) {
+      const available = short.flatMap(g => {
+        const hits = stock.filter(s => s.item === plainId(g.item));
+        return hits.length ? [plainId(g.item)+'×'+hits.reduce((n,s) => n+s.count,0)+' '+hits[0].source] : [];
+      });
+      if (available.length) return '个人箱已查页 '+available.slice(0,2).join('、')+'，按缺口取，核对随身增量。';
       const wood = short.find(g => /_(?:log|planks)$/.test(g.item) && !stock.some(s => s.item === g.item));
       if (!wood) return '';
       const suffix = wood.item.endsWith('_log') ? '_log' : '_planks';

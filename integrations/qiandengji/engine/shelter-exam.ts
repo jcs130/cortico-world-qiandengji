@@ -3,8 +3,9 @@ import { qiandengjiServerQueriesForPlayer } from './server-query.ts';
 import { inspectShelter, type ShelterFit } from './shelter-plan.ts';
 import { examDeadline } from './rpg-progress.ts';
 
-type Viewer = { ownerUuid:string; worldKey:string; revision:number; connection:number };
-type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'; version?:string; detail:boolean; placed?:number; selected?:{key:string; version:string; missing:string[]} };
+export type Viewer = { ownerUuid:string; worldKey:string; revision:number; connection:number };
+export type RoomChoice = {key:string; version:string; missing:string[]; source:'prep'|'import'|'goal'; slot?:number};
+export type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'; version?:string; detail:boolean; placed?:number; selected?:RoomChoice; unfit?:RoomChoice };
 const exam='shelter_basic';
 export const roomId='guild-cozy-room';
 const info='先用 mc_query {"query":"guild.exam.info","arguments":["shelter_basic"]} 读题，再选图。';
@@ -13,6 +14,14 @@ export function record(x:unknown):x is Record<string,unknown>{
   return !!x&&typeof x==='object'&&!Array.isArray(x);
 }
 const scope=(v:Viewer)=>JSON.stringify([v.ownerUuid,v.worldKey,v.revision,v.connection]);
+
+export function activeShelter(card:Card|undefined):card is Card & {run:string} {
+  return !!card && !!card.run && card.detail && card.phase==='active' && Date.now()<card.until;
+}
+
+export function shelterReadKey(card:Card|undefined,view:Viewer|undefined){
+  return view && activeShelter(card) ? JSON.stringify([scope(view),card.run,card.started,card.version]) : undefined;
+}
 
 // Session-local correlation, fed only from the verified server-notice path, never from player chat.
 export class ShelterExam {
@@ -31,12 +40,12 @@ export class ShelterExam {
     const a=live??match('guild.exam.info',[exam]);
     if(!record(a))return;
     const prev=this.current(v,now);
-    if(live&&(a.examId!==exam||!a.available||!['active','ready'].includes(String(a.state))))return this.clear();
     const run=typeof a.runId==='string'&&a.runId?a.runId:null;
     const started=typeof a.startedAt==='number'&&Number.isSafeInteger(a.startedAt)?a.startedAt:0;
     const expires=typeof a.expiresAt==='number'&&Number.isSafeInteger(a.expiresAt)&&a.expiresAt<8640000000000000?a.expiresAt:0;
     if(!live&&!run&&prev?.run)return;
     if(prev?.run&&run&&prev.run!==run&&started<prev.started)return;
+    if(live&&(a.examId!==exam||!a.available||!['active','ready'].includes(String(a.state))))return this.clear();
     if((live||run)&&(!run||!(started>0&&started<=now&&expires>now)))return this.clear();
     if(!live&&a.eligibility!==(run?'in_progress':'ready'))return this.clear();
     const d=live?a.requirements:a;
@@ -56,7 +65,7 @@ export class ShelterExam {
   }
 }
 
-export function examCue(c:Card,now=Date.now()){
+export function examCue(c:Card,now=Date.now(),local:readonly string[]=[]){
   if(now>=c.until||c.phase==='unknown')return status;
   const live=c.phase==='active'||c.phase==='ready';
   const head='小屋安居｜'+(live?'本场'+examDeadline(c.expires)+'，勿重复报名。':'仅预选，先报名再施工。');
@@ -68,7 +77,10 @@ export function examCue(c:Card,now=Date.now()){
     const gap=c.selected.missing;
     return head+stage+'图 '+c.selected.key+(gap.length?' 待核或缺 '+gap.join('、')+'，先改或换图。':' 结构预检符合，优先复用。'+materials+'地块与施工另验。');
   }
+  if(local.length)return head+stage+'本世界结构预检合格图 '+local.slice(0,2).map(k=>JSON.stringify(k)).join('、')
+    +'。先 inspect 复核，选一张用 mc_blueprint prep:{key} 备料。仅本场目标可用 mc_goal.revise 显式填 blueprint 精确键、slot、expectedRevision、text、plan、reason。';
   if(c.placed)return head+stage+'按现场缺项修补，勿重复整建。';
+  if(c.unfit)return head+stage+'图 '+c.unfit.key+' 待核或缺 '+c.unfit.missing.join('、')+'，先改或换图。';
   return head+stage+'核住宅地块，mc_blueprint inspect 复核并优先复用合格图，无合适图再查 catalog。'+materials;
 }
 function expand(p:BlueprintCatalogPlan){
