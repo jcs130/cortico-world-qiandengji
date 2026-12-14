@@ -1,12 +1,25 @@
 import { QIANDENGJI_SERVER_QUERIES } from './server-query.ts';
 
+/** The server counts bodies for encounter scaling, but only participating
+ * players for the guild's party-clear proof. Never infer either from chat. */
+function floorParty(value:Record<string,unknown>,floor:number){
+  const {presentCount,presentPlayers,presentMaidAgents}=value;
+  if(value.schemaVersion!==1||value.active!==true||value.participant!==true||!floor||
+    typeof value.run!=='string'||!value.run.trim()||!Number.isSafeInteger(value.revision)||Number(value.revision)<0||
+    value.globalFloor!==undefined&&value.globalFloor!==floor||
+    typeof presentCount!=='number'||typeof presentPlayers!=='number'||typeof presentMaidAgents!=='number'||
+    ![presentCount,presentPlayers,presentMaidAgents].every(n=>Number.isSafeInteger(n)&&n>=0)||
+    presentCount!==presentPlayers+presentMaidAgents)return;
+  return {presentCount,presentPlayers,presentMaidAgents};
+}
+
 /** Only trusted server messages reach this state; player chat is never parsed.
  * An unfinished room is a reason to look, not a position or permission to attack.
  */
 export class TrialSearchState {
   private current: {key:string;remaining:number;observedAtMs:number;expiresAtMs:number} | undefined;
   private progress: {source:string;run:string|null;revision:number|null;participant:boolean;active:boolean;
-    canStart?:boolean;worldKey?:string;
+    canStart?:boolean;worldKey?:string;party?:ReturnType<typeof floorParty>;
     floor:number;remainingMobs:number|null;floorCleared:boolean;observedAtMs:number;
     guidance?:Record<string,unknown>;terminal?:{status:string;outcome:string;reason:string|null}} | undefined;
   private epoch=0;
@@ -15,12 +28,16 @@ export class TrialSearchState {
   facts(now=Date.now()){
     if(!this.progress)return {source:'server',fresh:false,status:'unverified',floorCleared:null,query:'trial.status'};
     const fresh=now>=this.progress.observedAtMs&&now-this.progress.observedAtMs<60000;
-    return {...this.progress,fresh,status:fresh?'observed':'stale',
+    const {party:counts,...progress}=this.progress;
+    const party=fresh&&progress.source==='MC_TRIAL_STATE'&&counts?{...counts}:undefined;
+    return {...(party?{party}:{}),...progress,fresh,status:fresh?'observed':'stale',
       canStart:fresh&&this.progress.source==='MC_TRIAL_STATE'?this.progress.canStart:undefined,
       guidance:fresh?this.progress.guidance??null:null,
       requiresStatusRead:!!this.progress.terminal||!fresh||this.progress.source!=='MC_TRIAL_STATE',
       floorCleared:fresh?this.progress.floorCleared:null,query:'trial.status',
-      meaning:'当前挑战观察；participant=false 只表示没有参赛身份，不证明已离开试炼建筑。历史 lastOutcome、局部战斗 clear、没看见敌人均不是本层通关证据。过期后须重新查询 trial.status 获取当前指引。'};
+      meaning:(party?'本层玩家 '+party.presentPlayers+' 名，女仆 '+party.presentMaidAgents+' 名。'+
+        (party.presentPlayers<2?'未见两名参赛玩家，女仆同行不补足组队通关人数。':'在场人数不证明协作已通过。'):'')+
+        '当前挑战观察；participant=false 只表示没有参赛身份，不证明已离开试炼建筑。历史 lastOutcome、局部战斗 clear、没看见敌人均不是本层通关证据。过期后须重新查询 trial.status 获取当前指引。'};
   }
   observe(text:string,username:string,now=Date.now(),worldKey?:string|null){
     // This method is only fed trusted server feedback. The server decorates
@@ -81,18 +98,22 @@ export class TrialSearchState {
     const run=typeof native.run==='string'?native.run:null;
     const revision=native.revision!==undefined&&Number.isSafeInteger(Number(native.revision))?Number(native.revision):null;
     // The same status command also emits a legacy summary milliseconds later.
-    // A compatible, unversioned echo cannot erase the richer native reply or
+    // A compatible, unversioned or same-revision echo cannot erase the richer native reply or
     // extend its freshness. Conflicting legacy facts still require a new query.
     const previous=this.progress;
-    if(source==='MC_DUNGEON status'&&run===null&&revision===null&&previous){
+    if(source==='MC_DUNGEON status'&&previous&&
+      ((run===null&&revision===null)||(run!==null&&run===previous.run&&revision!==null&&revision===previous.revision))){
       if(previous.terminal){this.current=undefined;return;}
       if(previous.source==='MC_TRIAL_STATE'&&previous.floor===floor&&previous.remainingMobs===remaining
-        &&previous.participant===(native.participant===true)&&previous.active===(native.active===true))return;
+        &&previous.participant===(native.participant===true)&&previous.active===(native.active===true)
+        &&(!Number.isFinite(native.globalFloor)||!previous.participant||native.globalFloor===floor)
+        &&(native.globalState===undefined||previous.floorCleared===(native.globalState==='cleared'&&remaining===0&&previous.participant&&previous.active)))return;
     }
     if(run&&run===previous?.run&&(previous.terminal||revision===null&&previous.revision!==null))return;
     if(run&&run===this.progress?.run&&revision!==null&&this.progress.revision!==null&&revision<this.progress.revision)return;
     if(run&&run!==this.progress?.run)this.epoch++;
     this.progress={source,run,revision,participant:native.participant===true,active:native.active===true,
+      party:source==='MC_TRIAL_STATE'?floorParty(native,floor):undefined,
       canStart:typeof native.canStart==='boolean'?native.canStart:undefined,
       worldKey:typeof native.worldKey==='string'?native.worldKey:undefined,
       floor,remainingMobs:remaining,floorCleared:native.participant===true&&native.active===true&&remaining===0

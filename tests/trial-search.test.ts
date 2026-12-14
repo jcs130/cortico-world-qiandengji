@@ -21,6 +21,76 @@ const active={schemaVersion:1,activityType:'trial_tower',recipient:'me',active:t
 const terminal={schemaVersion:1,activityType:'trial_tower',recipient:'me',run:'current',revision:31,
   status:'completed',outcome:'won',reason:'cleared',floor:15};
 const legacy='MC_DUNGEON status participant=false selfState=not_participating globalActive=false globalState=idle activityType=trial_tower selfFloor=15 remainingMobs=0 recipient=me';
+
+// Sanitized 01:13:26 tower reply and its immediate text echo. The platform
+// admitted a single player. The floor subsequently counted a companion too.
+const party={presentCount:2,presentPlayers:1,presentMaidAgents:1};
+const trialRun='542b8c66-0000-4000-8000-000000000001';
+const nativeParty=(change:Record<string,unknown>={})=>'MC_TRIAL_STATE '+JSON.stringify({
+  ...active,run:trialRun,revision:3,worldKey:'minecraft:overworld',floor:2,selfFloor:2,remainingMobs:5,
+  lifecycle:'active',canStart:false,startAvailability:'in_progress',groupRule:'party_on_platform',
+  reason:'fight_remaining',nextCommand:'/mycli arena status',...party,
+  lastOutcome:{run:'previous',revision:4,recipient:'me',outcome:'failed',reason:'party_defeated',floor:2},...change});
+const echo='MC_DUNGEON status participant=true selfState=participating globalActive=true globalState=fighting'
+  +' startAvailability=in_progress canStart=false activityType=trial_tower globalFloor=2 maxFloor=15 selfFloor=2'
+  +' remainingMobs=5 trackedMobs=5 missingMobs=0 outsideMobs=0 downed=false lastOutcome=failed'
+  +' lastFloor=2 lastReason=party_defeated recipient=me run='+trialRun+' revision=3';
+function partyAt(s:TrialSearchState,now:number){
+  const facts=s.facts(now);
+  return 'party' in facts?facts.party:undefined;
+}
+it('retains current players and maid agents separately through an identical versioned echo without renewing the observation',()=>{
+  const s=new TrialSearchState();
+  s.observe('MC_TRIAL_ASSEMBLY {"schemaVersion":1,"phase":"result","runStarted":true,"enteredCount":1}','me',900);
+  s.observe('MC_DUNGEON_START starter=me partySize=1 floor=1 recipient=me run='+trialRun+' revision=1','me',910);
+  expect(partyAt(s,910)).toBeUndefined();
+  s.observe(nativeParty(),'me',1000,'minecraft:overworld');
+  expect(partyAt(s,1001)).toStrictEqual(party);
+  s.observe(echo,'me',1030);
+  expect(s.facts(1030)).toMatchObject({source:'MC_TRIAL_STATE',run:trialRun,revision:3,observedAtMs:1000,
+    floor:2,remainingMobs:5,requiresStatusRead:false,guidance:{nextCommand:'/mycli arena status'}});
+  expect(partyAt(s,60999)).toStrictEqual(party);
+  s.observe(echo,'me',61000);
+  expect(s.facts(61000)).toMatchObject({fresh:false,observedAtMs:1000});
+  expect(partyAt(s,61000)).toBeUndefined();
+});
+it('updates dynamic counts on a same-revision native observation and drops them on a conflicting summary',()=>{
+  const s=new TrialSearchState();
+  s.observe(nativeParty(),'me',1000);
+  s.observe(nativeParty({presentPlayers:2,presentMaidAgents:0}),'me',1100);
+  expect(partyAt(s,1100)).toStrictEqual({presentCount:2,presentPlayers:2,presentMaidAgents:0});
+  s.observe(nativeParty({revision:2}),'me',1110);
+  expect(s.facts(1110)).toMatchObject({revision:3,observedAtMs:1100,party:{presentPlayers:2}});
+  s.observe(echo.replace('remainingMobs=5','remainingMobs=1'),'me',1200);
+  expect(s.facts(1200)).toMatchObject({remainingMobs:1,observedAtMs:1200,requiresStatusRead:true});
+  expect(partyAt(s,1200)).toBeUndefined();
+});
+it('does not carry a floor census into a different run, floor, terminal or reset',()=>{
+  const result='MC_TRIAL_RESULT '+JSON.stringify({...terminal,run:trialRun,revision:6,floor:3,
+    status:'cancelled',outcome:'failed',reason:'party_defeated'});
+  for(const line of ['【试炼塔·第3层】 进入第 3/15 层',result,
+    nativeParty({run:'next',revision:1,presentPlayers:undefined}),
+    echo.replace('revision=3','revision=4'),echo.replace(trialRun,'next')]){
+    const s=new TrialSearchState();
+    s.observe(nativeParty(),'me',1000);
+    expect(partyAt(s,1001)).toStrictEqual(party);
+    s.observe(line,'me',1100);
+    expect(partyAt(s,1100),line).toBeUndefined();
+  }
+  const s=new TrialSearchState();
+  s.observe(nativeParty(),'me',1000);s.reset();
+  expect(partyAt(s,1100)).toBeUndefined();
+});
+it('does not infer attendance from missing, malformed, contradictory or foreign counters',()=>{
+  for(const change of [{recipient:'other'},{activityType:'site_dungeon'},{active:false},{participant:false},
+    {run:undefined},{revision:undefined},{presentCount:undefined},{presentPlayers:undefined},{presentMaidAgents:undefined},
+    {presentPlayers:'1'},{presentCount:3},{presentCount:1},{presentPlayers:-1,presentMaidAgents:3},
+    {presentPlayers:0.5,presentMaidAgents:1.5},{presentCount:null},{presentPlayers:3,presentMaidAgents:-1}]){
+    const s=new TrialSearchState();
+    s.observe(nativeParty(change),'me',1000);
+    expect(partyAt(s,1001),JSON.stringify(change)).toBeUndefined();
+  }
+});
 it('keeps native guidance when the same query emits an unversioned legacy echo, without extending its lifetime',()=>{
   const s=new TrialSearchState();
   s.observe('MC_TRIAL_STATE '+JSON.stringify({...active,run:undefined,revision:undefined,active:false,participant:false,remainingMobs:0,
@@ -63,7 +133,7 @@ it('projects trusted current travel guidance, expires it and replaces it on new 
   s.observe('MC_TRIAL_STATE '+JSON.stringify(value),'me',1000);
   expect(s.facts(1001)).toMatchObject({guidance:{source:'server',automaticExecution:false,nextCommand:'/mycli goto arena',
     entryTravel:{step:{skill:'server_travel',at:[-590,91,-322]}}}});
-  expect(s.read(1001)).toBeUndefined();expect(s.facts(61000).guidance).toBeNull();
+  expect(s.read(1001)).toBeUndefined();expect(s.facts(61000)).toMatchObject({guidance:null});
   s.observe('MC_TRIAL_STATE '+JSON.stringify(active),'me',62000);
-  expect(s.facts(62000).guidance).toBeNull();
+  expect(s.facts(62000)).toMatchObject({guidance:null});
 });
