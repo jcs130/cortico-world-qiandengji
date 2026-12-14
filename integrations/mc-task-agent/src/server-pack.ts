@@ -12,6 +12,7 @@ import {
 } from 'agent-mc-world/extension';
 import type { EventEnvelope, ToolOutcome } from 'agent-mc-world/contracts';
 import { MymcWorld, MYMC_DEFAULTS } from '#qiandengji';
+import type { HostBody } from './host-body.ts';
 
 export type ServerPack = 'none' | 'qiandengji';
 
@@ -133,7 +134,11 @@ export function loadConnectionFile(path: string, serverOverride?: string) {
   };
 }
 
-export function createPackClient(options: MinecraftClientOptions, serverPack: ServerPack): MinecraftAgentClient {
+export function createPackClient(options: MinecraftClientOptions, serverPack: ServerPack, hostBody?: HostBody): MinecraftAgentClient {
+  if (hostBody) {
+    if (serverPack !== 'none') throw Error('A host body cannot share the Qiandengji driver.');
+    return new MinecraftAgentClient(options, hostBody.open());
+  }
   if (serverPack === 'none') return new MinecraftAgentClient(options);
   const cfg = {
     ...structuredClone(MYMC_DEFAULTS), ...options.cfg, serverPack,

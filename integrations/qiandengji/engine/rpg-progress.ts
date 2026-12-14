@@ -4,13 +4,15 @@ import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 
 type Goal={kind?:string|null;text:string;target?:string|null};
+type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null})[]};
+export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
-type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;
+type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;liveExam?:boolean;
   journalState?:string;
   progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
-  issuer?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
+  issuer?:boolean;participant?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
 const obj=(v:unknown):v is Row=>!!v && typeof v==='object' && !Array.isArray(v);
 const id=(v:unknown)=>typeof v==='string'&&/^[\w:.-]{1,100}$/u.test(v)?v:null;
@@ -20,6 +22,10 @@ const count=(n:unknown)=>Number.isSafeInteger(n)&&Number(n)>=0?Number(n):undefin
 const kindOf=(v:unknown):Kind|undefined=>v==='assessment'?'exam':v==='contract'||v==='commission'||v==='dungeon'?v:
   v==='story'||v==='mainline'||v==='main'?'main':undefined;
 const inactive=new Set(['expired','interrupted','failed','lost','aborted','unavailable','cancelled','not_started','history']);
+// Stable across fact refreshes. The deadline belongs to the receipt, not the card TTL.
+const examClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',
+  hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+export const examDeadline=(expiresAt:number)=>'截止 '+examClock.format(expiresAt)+'（北京时间）';
 /** Keep only typed server values. Never project freeform titles, author names or arbitrary player instructions. */
 function counters(r:Row,kind:Kind):Partial<Progress>{
   const result:Partial<Progress>={};
@@ -34,6 +40,7 @@ function counters(r:Row,kind:Kind):Partial<Progress>{
   }else if(count(r.stages)!==undefined)result.stages=Number(r.stages);
   if(kind==='commission'&&r.nextAction==='本人发布的托管委托，等待接单者实际交付')result.issuer=true;
   if(time(r.acceptedAt))result.acceptedAt=Number(r.acceptedAt);
+  if(r.participant===true)result.participant=true;
   if(typeof r.canSubmit==='boolean')result.canSubmit=r.canSubmit;
   if(Array.isArray(r.missingProofs))result.missingProofs=r.missingProofs.filter(x=>!!id(x)).slice(0,8);
   return result;
@@ -41,15 +48,52 @@ function counters(r:Row,kind:Kind):Partial<Progress>{
 function reward(r:Row){
   return r.rewardClaimed===true?'claimed':r.rewardClaimed===false?'unclaimed':id(r.rewardStatus)??'unknown';
 }
+// A readiness assertion is narrower than preparing equipment, asking whether
+// entry is available, or just mentioning a later start in the goal title.
+function assertsTrialReady(text:string|null){
+  return text?.split(/[，,。；;\n]/u).some(clause=>{
+    if(/是否|能否|可否|是不是|[?？]|吗|如果|假如|若|还是\s*false|不要求|无需|询问/iu.test(clause))return false;
+    return /\bcanStart\b["']?\s*(?:[:：=]+|为)\s*true\b/iu.test(clause)||
+      /(?<![不未无非])可(?:以)?(?:开场|入场|进入(?:试炼塔?)?)(?=$|[\s、！!]|且|并)/u.test(clause.trim());
+  })??false;
+}
+function attemptScope(world:string,kind:Kind,key:string,run:string){
+  return kind+':'+createHash('sha256').update(JSON.stringify([world,kind,key,run])).digest('hex');
+}
 function goalKind(goal:Goal):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
   if(/trial_tower|试炼塔/.test(value))return 'trial';
-  if(/公会考试|公会实操|晋级考|\b(?:exam|assessment)\b/.test(value))return 'exam';
+  // A hyphenated design key is not an assessment. A postmortem without an
+  // acceptance claim has its own local completion criteria.
+  if(/公会(?:晋升|晋级)?(?:实操)?考试|公会实操|晋级考|(?<![\w.-])(?:exam|assessment)(?![\w.-])/iu.test(value)){
+    if(/失败复盘|记录失败原因/u.test(goal.text)&&!/通过|验收|领奖|完成|晋升成功|及格|合格/u.test(goal.text)
+      && !/^(?:exam|assessment)$/u.test(goal.kind??''))return;
+    return 'exam';
+  }
   if(/村民委托|村庄委托|\bvq_/.test(value))return 'village';
   if(/玩家委托|托管委托|\bcommission\b|\bpc_[a-z0-9]+\b/.test(value))return 'commission';
   if(/(?:打通|通关|完成|打完).{0,12}副本|副本.{0,24}(?:打通|通关|领奖|领取奖励)|\bdungeon\b/.test(value))return 'dungeon';
   if(/公会委托|\bcontract\b/.test(value))return 'contract';
   if(/主线任务|主线第|\bmainline\b|\bstory:|\bact\d+_/.test(value))return 'main';
+}
+
+// A standing story stage in the journal is not a direction to abandon
+// the board's current step. Keep scoped evidence and its command intact.
+function nextCue(r:Progress,rows:Progress[],focus?:GoalFocus){
+  const next=' 下一步 '+(r.next??'journal');
+  if(!focus?.goal.next||r.kind!=='main'||r.phase!=='active'||!r.currentStage||!r.next
+    ||r.runId||r.participant||r.acceptedAt||r.verified||r.expiresAt||r.blockedBy||r.canSubmit
+    ||r.reward!=='unknown'||(r.journalState&&r.journalState!=='in_progress'))return next;
+  const current=focus.goals.find(g=>g.slot===focus.goal.slot);
+  if(!current||current.status==='blocked'||current.status==='paused')return next;
+  const dungeon=r.next.match(/^\/mycli dungeon (?:info|status) ([\w.-]+)$/u)?.[1];
+  const keys=new Set([r.id,'story:'+r.id,'main:'+r.id,r.currentStage,...(dungeon?[dungeon]:[])]);
+  const matches=(text:string)=>text.split(/[^a-zA-Z0-9_.:-]+/u).some(token=>keys.has(token));
+  if(goalKind(current)==='main'||matches([current.target,current.text,focus.goal.next].join(' '))
+    ||rows.some(v=>v.runId&&!inactive.has(v.phase)&&!v.verified&&
+      (v.kind==='trial'||(v.kind==='dungeon'&&(!dungeon||v.id===dungeon)))))return next;
+  const blocked=focus.goals.find(g=>g.status==='blocked'&&matches([g.target,g.text,g.blockerReason].join(' ')));
+  return ' 可选线索 '+r.next+(blocked?'；#'+blocked.slot+' 受阻，查 mc_query journal ["story"] 复核':'');
 }
 
 /** Receives only trusted server notices, scoped to one live connection and actual world.
@@ -139,8 +183,13 @@ export class RpgProgress {
       // "submitted", "available", "ready" and a historical result are never acceptance.
       const verified=!!(id(r.phase)??id(r.state))&&!!runId&&(!expiresAt||expiresAt>now)&&!blockedBy&&!fields.issuer&&r.durableConfirmed!==false&&
         (!r.state||r.state===phase)&&!(fields.progress!==undefined&&fields.target!==undefined&&fields.progress<fields.target)&&
-        (kind==='exam'? phase==='passed' && r.reason!=='timeout':phase==='completed'&&r.durableConfirmed===true);
-      const row={kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,
+        (kind==='exam'?phase==='passed'&&r.reason!=='timeout'&&!fields.missingProofs?.length&&r.available!==false:
+          phase==='completed'&&r.durableConfirmed===true);
+      // Only the player's status receipt can override a deadline copied into a goal.
+      const started=time(r.startedAt);
+      const liveExam=wire[1]==='GUILD_EXAM'&&r.available===true&&!!runId&&!!expiresAt&&expiresAt>now&&
+        (r.state==='active'||r.state==='ready')&&!!started&&started<=now&&!inactive.has(phase);
+      const row={kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,...(liveExam?{liveExam:true}:{}),
         ...(page&&id(r.journalState)?{journalState:String(r.journalState)}:{}),
         blockedBy,next:cmd(r.nextCommand),reward:reward(r),verified};
       if(!page){this.store(row);return;}
@@ -250,7 +299,7 @@ export class RpgProgress {
     for(const row of observed.reverse()){
       if(now-row.observedAt>120000||now<row.observedAt-5000)continue;
       rows.push(row.expiresAt!==null&&now>=row.expiresAt&&!row.verified?
-        {...row,phase:'expired',blockedBy:'timeout',verified:false,next:row.kind==='exam'?'guild.exam.status':'journal'}:{...row});
+        {...row,...(row.liveExam?{liveExam:false}:{}),phase:'expired',blockedBy:'timeout',verified:false,next:row.kind==='exam'?'guild.exam.status':'journal'}:{...row});
     }
     return rows;
   }
@@ -258,7 +307,7 @@ export class RpgProgress {
     const page=this.journalPage;
     return page?.counts&&page.at<=now+5000&&now<page.validUntil?{...page.counts}:undefined;
   }
-  brief(rows:Progress[],now=Date.now()){
+  brief(rows:Progress[],now=Date.now(),focus?:GoalFocus){
     const c=this.taskCounts(now);
     const totals=c?'[本人任务] '+(c.sourcesPending?'暂见':'')+'已接 '+c.accepted+'（进行中 '+c.in_progress+
       '、暂停 '+c.paused+'、待交付 '+c.ready_to_turn_in+'、待领奖 '+c.ready_to_claim+'、受阻 '+c.blocked+
@@ -272,7 +321,7 @@ export class RpgProgress {
       (r.remainingMobs===undefined?'':' 余怪'+r.remainingMobs)+(r.canSubmit===false?' 不可提交':r.canSubmit?' 可提交':'')+
       (r.blockedBy?' 阻碍 '+r.blockedBy:'')+
       (r.kind==='exam'&&inactive.has(r.phase)?' 原考试已失效，撤下旧场次续建计划；先查 guild.exam.status，蓝图名不能当考题 ID。':'')+
-      (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+' 下一步 '+(r.next??'journal')).join('\n');
+      (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+nextCue(r,rows,focus)).join('\n');
     return (totals?totals+'\n':'')+'[本服当前实证，未验不算完成] '+details;
   }
   coBuild(building:boolean,now=Date.now()){
@@ -285,27 +334,70 @@ export class RpgProgress {
       '按锚点核对实测缺格，考试另验。获同意后用告示牌署名实际贡献者。'};
   }
 
+  /** Only fresh, scoped server facts can supersede dates written by the model.
+   * Never transfer a prior result (or an old slot binding) to the new run. */
+  revisionConflict(original:Goal & {evidenceScope?:string},next:Goal){
+    const kind=goalKind(next);
+    return !!(kind&&original.evidenceScope&&!original.evidenceScope.startsWith(kind+':'));
+  }
+  examContinuity(rows:Progress[],goals:readonly (Goal & {slot:number;evidenceScope?:string;status?:string})[]){
+    const exams=rows.filter(r=>r.kind==='exam'&&r.runId&&!inactive.has(r.phase)&&!r.verified);
+    const existing=goals.filter(g=>goalKind(g)==='exam');
+    if(exams.length!==1){
+      const stale=existing.find(g=>this.revisionConflict(g,g));
+      return stale?'#'+stale.slot+' 考试沿用了其他任务凭据，勿沿用旧阻塞或成绩。先核实 guild.exam.status。':'';
+    }
+    const row=exams[0], run=row.runId!;
+    const binding=attemptScope(this.world,'exam',row.id,run);
+    const conflicts=existing.filter(g=>g.evidenceScope&&g.evidenceScope!==binding);
+    const current=existing.find(g=>g.evidenceScope===binding);
+    const deadline=row.liveExam&&row.expiresAt?examDeadline(row.expiresAt):'';
+    return '[考试现场] '+(deadline?'服务端本场'+deadline+'。目标若写“已过期”，以本场回执为准。':'')+row.id+' @'+run.slice(0,12)+' '+row.phase+'，勿重复报名。'
+      +(conflicts.length?'#'+conflicts.map(g=>g.slot).join('/#')+' 绑定其他场次，勿继承旧阻塞或成绩。':'')
+      +(current?'本场已登记 #'+current.slot+'，勿重建。'+(current.status==='blocked'?'核实障碍已解除才用 resume。':'')
+      :conflicts.length?'核对 guild.exam.status，未登记才单列本场。':'');
+  }
   private match(goal:Goal,trial:Trial,now:number){
     const kind=goalKind(goal);
     const rows=this.facts(trial,now).filter(r=>r.kind===kind);
     const target=goal.target?.trim();
+    if(kind==='exam'){
+      const runs=Array.from(goal.text.matchAll(/\brunId\s*(?:[:=：]\s*)?([a-z0-9_.-]+)/giu),m=>m[1]);
+      if(runs.some(run=>!rows.some(r=>r.runId===run||run.length>=8&&r.runId?.startsWith(run))))return;
+    }
     const tokens=goal.text.split(/[^a-z0-9_.:-]+/i);
     const explicit=rows.filter(r=>[r.id,r.kind+':'+r.id,...(r.kind==='main'?['story:'+r.id]:r.kind==='exam'?['assessment:'+r.id]:[])]
       .some(k=>target?k===target:tokens.includes(k)));
     if(explicit.length===1)return explicit[0];
     if(kind==='trial')return rows[0];
-    if(kind==='exam'&&!/\b[a-z]+_[a-z]+\b/.test(goal.text)&&!target&&rows.length===1)return rows[0];
+    if(kind==='exam'&&!/\b[a-z]+_[a-z]+\b/i.test(goal.text.replace(/\bawaiting_structure\b/gu,''))&&!target&&rows.length===1)return rows[0];
     return undefined;
   }
   scope(goal:Goal,trial:Trial,now=Date.now()){
     const row=this.match(goal,trial,now);
     if(!row?.runId||inactive.has(row.phase))return;
-    return row.kind+':'+createHash('sha256').update(JSON.stringify([this.world,row.kind,row.id,row.runId])).digest('hex');
+    return attemptScope(this.world,row.kind,row.id,row.runId);
   }
-  rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now()){
+  rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now(),checkpoint?:GoalCheckpoint){
     const kind=goalKind(goal);
     if(!kind)return null;
     const text=action==='done'?goal.text:milestone??'';
+    if(kind==='trial'&&action==='milestone'&&
+      (checkpoint?[checkpoint.judgment,checkpoint.do,checkpoint.claim].some(assertsTrialReady):assertsTrialReady(text))){
+      // Before the first start the server does not allocate a run. Never use
+      // lastOutcome.run as the current attempt, even when the prior run won.
+      if(!('run' in trial)||trial.source!=='MC_TRIAL_STATE'||!trial.fresh||trial.worldKey!==this.world||
+        !this.world||trial.active||trial.participant||trial.canStart!==true){
+        return '本次尚无可开场凭据。请查 mc_query trial.status，以当前世界本人 canStart:true 为准。整备完成可单独记录。';
+      }
+      if(binding&&(!trial.run||trial.revision===null||attemptScope(this.world,'trial','trial_tower',trial.run)!==binding)){
+        return '开场资格不属于原绑定场次。请查 mc_query trial.status 核对；若已换场，另建本轮目标。';
+      }
+      const conditions=checkpoint?.judgment?.split(/(?:并且|且|同时|以及|&&)/u);
+      if(conditions&&conditions.length>1&&!conditions.every(assertsTrialReady)){
+        return 'canStart:true 只证明可开场。请将其他验收条件拆为独立步骤，分别核对。';
+      }
+    }
     if(action==='milestone'&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text))return null;
     const row=this.match(goal,trial,now);
     const query=kind==='trial'?'trial.status':kind==='exam'?'guild.exam.status':

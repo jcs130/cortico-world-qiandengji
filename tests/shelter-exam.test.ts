@@ -26,6 +26,38 @@ function grid(){
   const p=roomPlan()!;
   return p.layers.map(l=>l.map(r=>r.map(i=>p.palette[i])));
 }
+it('uses the attempt deadline rather than the short card lifetime and refreshes the material plan after a local substitution',()=>{
+  const s=new ShelterExam(),now=Date.UTC(2026,1,17,7,5);
+  s.observe(wire({startedAt:now-1000,expiresAt:now+1200000}),player,'example',now);
+  const c=s.current(player,now)!;
+  expect(examCue(c,now)).toContain('15:25:00（北京时间）');
+  expect(examCue(c,now+31000)).toBe(examCue(c,now));
+  expect(examCue(c,now+600000)).toContain('guild.exam.status');
+  const e=engine(),call=(args:Record<string,unknown>)=>e['setBlueprint'](args);
+  const key='local-house';
+  expect(call({import_template:{id:roomId,key}}).failed).not.toBe(true);
+  const before=e['shelterCard']()!.selected!.version;
+  const outcome=call({replace_material:{key,replacements:[
+    {from:'spruce_log',to:'birch_planks'},{from:'spruce_door',to:'birch_door'},{from:'lantern',to:'torch'}
+  ]}});
+  expect(outcome.failed,outcome.text).not.toBe(true);
+  expect(outcome.text).toContain('净场预检符合');
+  const card=e['shelterCard']()!;
+  expect(card.selected?.version).not.toBe(before);
+  const cue=examCue(card);
+  expect(cue).toContain('图 local-house 结构预检符合，优先复用');
+  expect(cue).toContain('replace_material');
+  expect(cue).toContain('重验并重算');
+  expect(cue).not.toMatch(/catalog|已通过|可提交/);
+  expect(cue.length).toBeLessThan(145);
+});
+it('never suggests a new build for a ready attempt, or reports a pass before a confirmed submission',()=>{
+  const s=sheet();
+  s.observe(wire({canSubmit:true}),player,'example');
+  const cue=examCue(s.current(player)!);
+  expect(cue).toContain('核对交卷回执');
+  expect(cue).not.toMatch(/已通过|catalog|replace_material|先报名/);
+});
 it('reads the actual status requirements before selection and refuses player-quoted or foreign definitions',()=>{
   const s=new ShelterExam();
   for(const msg of ['<other> '+wire(),wire({subjectUuid:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'}),wire({scope:'all'}),wire({schemaVersion:2})]){

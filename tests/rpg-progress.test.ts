@@ -12,6 +12,55 @@ const task={schemaVersion:1,kind:'task_transition',scope:'self',subjectUuid:uuid
 const exam={schemaVersion:1,type:'status',scope:'self',subjectUuid:uuid,examId:'shelter_basic',
   state:'submitted',runId:'exam1',expiresAt:3000,gradeIndex:1,available:true,nextCommand:'/mycli guild exam status'};
 function create(){const r=new RpgProgress();r.bind('minecraft:overworld');return r;}
+it('puts the trusted live exam clock ahead of an old slot deadline without transferring the slot or its outcome',()=>{
+ const r=create();
+ const stale={slot:2,status:'blocked',text:'公会晋升考试，旧记录显示已过期',evidenceScope:'trial:prior'};
+ const status={...exam,state:'active',phase:'awaiting_structure',startedAt:1000,expiresAt:73100,canSubmit:false};
+ r.observe('MC_GUILD_EXAM '+JSON.stringify(status),'me',uuid,1100);
+ const cue=(now:number)=>r.examContinuity(r.facts(none,now),[stale]);
+ expect(cue(1100)).toContain('服务端本场截止');
+ expect(cue(1100)).toContain('08:01:13（北京时间）');
+ expect(cue(13100)).toBe(cue(1100));
+ expect(cue(13100)).toContain('勿重复报名');
+ expect(cue(13100)).toContain('#2 绑定其他场次');
+ expect(r.facts(none,13100)[0].verified).toBe(false);
+ expect(r.rejection(stale,'done',none,undefined,stale.evidenceScope,13100)).toContain('场次已变更');
+ expect(cue(73100)).not.toMatch(/本场截止|勿重复报名/);
+ expect(stale.evidenceScope).toBe('trial:prior');
+ for(const change of [{missingProofs:['bed']},{available:false}]){
+   r.observe('MC_GUILD_EXAM '+JSON.stringify({...exam,state:'passed',...change}),'me',uuid,1400);
+   expect(r.facts(none,1400)[0].verified).toBe(false);
+ }
+});
+it('separates building materials, postmortems and an actual promotion attempt across a reused slot',()=>{
+ const r=create(),line=(v={})=>'MC_GUILD_EXAM '+JSON.stringify({...exam,...v});
+ r.observe(line({state:'active',runId:'12345678-abcd'}),'me',uuid,1100);
+ const supply={text:'考试小屋备料：work-exam-home-v2 蓝图木板、原木和玻璃'};
+ const review={text:'公会晋升考试失败复盘：记录失败原因'};
+ const goal={text:'公会晋升实操考试 runId 12345678 为 active awaiting_structure'};
+ const live=r.scope(goal,none,1200);
+ expect(live).toMatch(/^exam:/);
+ expect(r.scope({...supply,text:'考试小屋备料：exam-home-v2 蓝图材料'},none,1200)).toBeUndefined();
+ expect(r.scope(review,none,1200)).toBeUndefined();
+ expect(r.rejection(supply,'done',none,undefined,'exam:old',1200)).toBeNull();
+ expect(r.rejection(goal,'done',none,undefined,'trial:old',1200)).toContain('场次已变更');
+ const rows=r.facts(none,1200);
+ const old={...goal,slot:2,status:'blocked',evidenceScope:'trial:old'};
+ const cue=r.examContinuity(rows,[old,{...supply,slot:3,evidenceScope:'exam:old'}]);
+ expect(cue).toContain('#2 绑定其他场次');expect(cue).not.toContain('#3');
+ expect(old.evidenceScope).toBe('trial:old');
+ expect(r.examContinuity(rows,[{...old,evidenceScope:live}])).toContain('核实障碍');
+ const together=r.examContinuity(rows,[old,{...old,slot:5,evidenceScope:live}]);
+ expect(together).toContain('已登记 #5');expect(together).not.toContain('单列本场');
+ expect(r.examContinuity(r.facts(none,3001),[old])).not.toContain('勿重复报名');
+ expect(r.examContinuity([], [old])).toContain('其他任务凭据');
+ expect(r.revisionConflict(old,goal)).toBe(true);
+ expect(r.revisionConflict({...old,evidenceScope:live},goal)).toBe(false);
+ expect(r.scope({text:'公会晋升实操考试已通过，失败复盘'},none,1200)).toBe(live);
+ r.observe(line({state:'passed',runId:'abcd1234-next'}),'me',uuid,2100);
+ expect(r.scope(goal,none,2200)).toBeUndefined();
+ expect(r.rejection(goal,'done',none,undefined,live,2200)).toContain('未匹配当前考试');
+});
 it('rejects stale, expired, quoted or mismatched evidence and distinguishes submission from exam acceptance',()=>{
  const r=create(),goal={text:'通过公会考试 shelter_basic'};
  const line=(v={})=>'MC_GUILD_EXAM '+JSON.stringify({...exam,...v});
@@ -53,6 +102,56 @@ it('does not upgrade a single layer or failed run to cleared, nor resurrect a te
  s.observe('MC_TRIAL_STATE '+JSON.stringify({...m,revision:5}),'me',1003);
  expect(s.facts(1004)).toMatchObject({active:false,terminal:{outcome:'failed'}});
  expect(r.rejection(g,'done',s.facts(1004),undefined,undefined,1004)).toContain('failed');
+});
+const startGoal={text:'试炼塔冷却后可开场，组队再战'};
+const checkpoint={do:'等待试炼冷却结束',judgment:'trial.status 显示 canStart:true',claim:'护甲已穿齐四件'};
+const readyWire=(extra:Record<string,unknown>={})=>'MC_TRIAL_STATE '+JSON.stringify({
+  schemaVersion:1,recipient:'self',activityType:'trial_tower',worldKey:'minecraft:overworld',
+  active:false,participant:false,floor:0,maxFloor:15,remainingMobs:0,canStart:true,
+  lastOutcome:{run:'old',revision:9,outcome:'won',canStart:true},...extra
+});
+it('only accepts fresh native pre-start eligibility, not an armor claim or the prior trial result',()=>{
+ const s=new TrialSearchState(),r=create();
+ const check=(now=1002)=>r.rejection(startGoal,'milestone',s.facts(now),checkpoint.do+' '+checkpoint.claim,undefined,now,checkpoint);
+ expect(check()).toContain('canStart:true');
+ s.observe(readyWire({recipient:'someone-else'}),'self',1000);
+ expect(check()).toContain('canStart:true');
+ for(const change of [{canStart:false},{canStart:undefined},{canStart:'true'},{participant:true,active:true},{worldKey:'minecraft:elsewhere'}]){
+   s.observe(readyWire(change),'self',1000);
+   expect(check()).toContain('canStart:true');
+ }
+ s.observe(readyWire(),'self',1001);
+ expect(s.facts(1002)).toMatchObject({canStart:true,run:null});
+ expect(check()).toBeNull();
+ expect(check(61001)).toContain('canStart:true');
+ expect(s.facts(61001).canStart).toBeUndefined();
+ r.bind('minecraft:elsewhere');
+ expect(check()).toContain('canStart:true');
+});
+it('does not rebind an older trial or treat a start permit as proof of other criteria',()=>{
+ const s=new TrialSearchState(),r=create();
+ s.observe(readyWire({active:true,participant:true,run:'old',revision:3,floor:1,canStart:false}),'self',1000);
+ const binding=r.scope(startGoal,s.facts(1001),1001);
+ expect(binding).toMatch(/^trial:/);
+ s.observe(readyWire(),'self',1002);
+ expect(r.rejection(startGoal,'milestone',s.facts(1003),'整备',binding,1003,checkpoint)).toContain('原绑定场次');
+ expect(r.rejection(startGoal,'milestone',s.facts(1003),'整备',undefined,1003,
+  {...checkpoint,judgment:'trial.status 显示 canStart=true 且一名队员在场'})).toContain('独立步骤');
+ expect(r.rejection(startGoal,'milestone',s.facts(1003),'通关第2层',undefined,1003,
+  {...checkpoint,claim:'通关第2层'})).toContain('有效场次');
+});
+it.each(['确认本场可开场','已经可以进入试炼塔','trial.status 显示 canStart=true','"canStart": true'])(
+ 'checks explicit trial eligibility %s even when it is only in the registered step or claim',statement=>{
+ const r=create();
+ for(const field of ['do','judgment','claim']){
+   const step={do:'整备',judgment:null,claim:'整备完成',[field]:statement};
+   expect(r.rejection(startGoal,'milestone',none,'整备',undefined,1000,step)).toContain('canStart:true');
+ }
+});
+it.each(['检查是否可开场','确认能否入场','查询可开场条件','能进入吗？','确认 canStart 为 false','trial.status 返回 canStart:false','穿齐护甲'])(
+ 'does not gate a question, preparation or a negative status %s on positive entry evidence',statement=>{
+ const step={do:statement,judgment:'已完成检查',claim:'当前不可开场'};
+ expect(create().rejection(startGoal,'milestone',none,statement,undefined,1000,step)).toBeNull();
 });
 it('scopes commission observations by server, account and native world without relabeling legacy data',()=>{
  const dir=mkdtempSync(join(tmpdir(),'guild-scope-'));

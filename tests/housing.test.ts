@@ -36,6 +36,34 @@ describe('Qiandengji residential plots',()=>{
     expect(brief).not.toContain('goto at:[-36,5,');
     expect(h.brief({...viewer,worldKey:'minecraft:other'},when)).toBeUndefined();
   });
+  it('derives inclusive horizontal anchor ranges from the current design and keeps terrain out of the suggestion',()=>{
+    const h=new Housing();
+    h.observe(grant({min:[-42,5,-29],max:[-28,80,-15]}),viewer,when);
+    const run=(at:[number,number,number])=>h.admit([{...house,at}],viewer,design,when);
+    const note=run([-35,50,-22]);
+    expect(note).toContain('X∈[-40,-38]，Z∈[-27,-23]');
+    expect(note).toContain('建议 X=-39、Z=-25，Y 到场实测');
+    expect(note).not.toContain('confirm:true');
+    for(const x of [-40,-39,-38])for(const z of [-27,-25,-23])expect(run([x,50,z])).toBeNull();
+    expect(run([-39,7,-25])).not.toBeNull();
+    expect(run([-39,74,-25])).not.toBeNull();
+    expect(run([-41,50,-25])).not.toBeNull();
+    expect(run([-39,50,-22])).not.toBeNull();
+    expect(h.admit([{skill:'level',blueprint:'cabin',margin:3}],viewer,design,when)).toContain('X∈[-39,-39]，Z∈[-26,-24]');
+    expect(h.admit([house],viewer,design,when+600000)).not.toContain('建议 X=');
+    expect(h.admit([house],{...viewer,connection:2},design,when)).not.toContain('建议 X=');
+    expect(h.admit([house],viewer,()=>undefined,when)).toContain('核实蓝图尺寸');
+  });
+  it('gives no anchor when the protected envelope cannot fit or the failed step is not a design',()=>{
+    const h=new Housing();
+    h.observe(grant(),viewer,when);
+    for(const size of [[10,8,7],[9,8,8],[9,9,7]]){
+      const note=h.admit([house],viewer,()=>({size}),when);
+      expect(note).toContain('容不下');
+      expect(note).not.toContain('建议 X=');
+    }
+    expect(h.admit([house,{...row,shape:'arc'}],viewer,design,when)).not.toContain('建议 X=');
+  });
   it('revokes stale, reassigned, unknown and wrong-world permits, including respawn and reconnect',()=>{
     const h=new Housing();
     const run=(t=when,v=viewer)=>h.admit([house],v,design,t);

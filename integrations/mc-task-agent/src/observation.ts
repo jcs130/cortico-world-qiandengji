@@ -17,12 +17,12 @@ const OBSERVATIONS = new Set([
 // Server-pack RPG parts (nativeRpg, guildState, companions, etc.) are only emitted by packs that support them (0 overhead on vanilla/TIG).
 const SCENE_PARTS = new Set([
   'place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'socialRoster', 'goals', 'explorationPulse', 'travelOptions',
-  'construction', 'commitments', 'lastObstacle', 'rpgProgress', 'coBuild',
+  'construction', 'goalMaterials', 'commitments', 'lastObstacle', 'rpgProgress', 'coBuild',
   'nativeRpg', 'guildState', 'currentTrial', 'trialHistory', 'companions', 'occupiedSites', 'adventureGatherings', 'communication', 'messages',
 ]);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
 const authenticationCommand = /\/(?:login|logon|l|register|reg|changepassword|authme)(?:\s|$)/iu;
-const playerAccount = /^[.*]?[\p{L}\p{N}_.-]{1,16}$/u;
+export const playerAccount = /^[.*]?[\p{L}\p{N}_.-]{1,16}$/u;
 const playerPresenceKinds = new Set(['entered', 'visible', 'close', 'moved', 'looking', 'crouch', 'wave', 'arm_swing']);
 const presenceAgeMs = 10_000;
 const sceneAgeMs = 2_500;
@@ -177,7 +177,7 @@ function offerRouteReview(seen: Map<string, number> | undefined, event: EventEnv
   return true;
 }
 
-export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<string, number>): Observation | null {
+export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<string, number>, obstacle?: string): Observation | null {
   if (event.type === 'minecraft.event' && event.contextDelivery === 'archive-only') return null;
   if (event.type === 'minecraft.chat.reply' && event.text.trim()) {
     const archived = event.contextDelivery === 'archive-only';
@@ -235,8 +235,11 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
       ? evidence.outcome : undefined;
     const localId = typeof evidence?.localId === 'number' && Number.isSafeInteger(evidence.localId)
       ? evidence.localId : undefined;
+    const requestId = typeof evidence?.requestId === 'string' && /^[a-zA-Z0-9_-]{8,48}$/.test(evidence.requestId)
+      ? evidence.requestId : undefined;
     const terminal = { id, kind, phase, terminal: true, goalCompleted: false,
       evidence: { steps: stepViews.map(step => step.metadata),
+        ...(requestId ? { requestId } : {}),
         ...(localId !== undefined ? { localId } : {}), ...(outcome ? { outcome } : {}) } };
     const speechVisibility = event.meta?.taskSpeechVisibility;
     const taskSpeech = event.type === 'minecraft.task' && kind === 'task'
@@ -253,6 +256,9 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
       && typeof route.reason === 'string' && !authenticationCommand.test(route.reason);
     const reviewRoute = validRoute && !event.meta?.recoveryLesson && offerRouteReview(seenLessons,event,String(route.code),id);
     const context = {
+      ...(failedTask && obstacle && !reviewRoute && !recoveryLesson
+        && !(repeat?.observation === 'unchanged' && repeat.attempts === 3)
+        ? { obstacle } : {}),
       ...(recoveryLesson ? { recoveryLesson } : {}), ...(challenge ? { challenge } : {}),
       ...(validRoute ? { routeObstacle: { code: String(route.code), reason: bound(String(route.reason), 140),
         ...(reviewRoute ? { review: reviewHint } : {}) } } : {}),
@@ -264,7 +270,7 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
           ...(repeat.attempts === 3 && repeat.observation === 'unchanged' && !event.meta?.recoveryLesson && !reviewRoute
             ? { review: reviewHint } : {}) } } : {}),
     };
-    return { type: EVIDENCE, text: JSON.stringify({ id, kind, phase, steps, ...(outcome ? { outcome } : {}), ...context }),
+    return { type: EVIDENCE, text: JSON.stringify({ id, kind, phase, steps, ...(requestId ? { requestId } : {}), ...(outcome ? { outcome } : {}), ...context }),
       meta: { execution: terminal, ...context,
         ...(taskSpeech ? { taskPhase: phase, taskSpeechVisibility: speechVisibility,
           ...(taskSkills.length ? { taskSkills } : {}),
@@ -290,7 +296,7 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   const map: Record<string, string> = {};
   const partLimit = (key: string) =>
     key === 'rpgProgress' ? 500 : key === 'coBuild' ? 360 : key === 'construction' ? 380 : key === 'nativeRpg' ? 650
-      : key === 'goals' ? 520
+      : key === 'goals' ? 520 : key === 'goalMaterials' ? 380
         : key === 'guildState' || key === 'companions' ? 450
           : key === 'travelOptions' ? 420
             : key === 'explorationPulse' ? 360

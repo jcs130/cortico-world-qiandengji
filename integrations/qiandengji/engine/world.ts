@@ -3,13 +3,16 @@ import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
+import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing } from './housing.ts';
-import { RpgProgress } from './rpg-progress.ts';
+import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
+import { RpgProgress, type GoalCheckpoint } from './rpg-progress.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
 import { OccupiedSiteTracker } from './occupied-sites.ts';
 import { PositionVoiceBindings } from './voice-speaker-binding.ts';
+import { NumenNearbyJoin, type NumenNearbyMessage } from './numen-nearby.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
 import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
@@ -48,6 +51,9 @@ export const SERVER_TOOLS: ReadonlyArray<Omit<ToolDef,'handler'>> = [QIANDENGJI_
     description: 'Read this connection and class\'s native available profession spells, common spells and learnable nodes. Optional id selects its membership; a learnable/passive node is not a castable spell. No queries, point spending, preparation or casting are performed. Unknown cost/cooldown/effect remain null. Read mc_query skills.info for the current full definition, mc_combat_tactic for observed combat constraints and Agent-authored combinations, and actual server receipts for effects.',
     parameters: { type: 'object', properties: { id: { type: 'string', pattern: '^[a-z][a-z0-9_:-]{0,63}$' } } },
   }, SERVER_QUERY_DECLARATION, QIANDENGJI_MAIDS_TOOL, CO_BUILD_TOOL];
+const STATUS_READ='/mycli status --json';
+const STATUS_READ_GAP_MS=5000;
+type ChatRefresh={boundary:string;timer?:ReturnType<typeof setTimeout>};
 export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
@@ -55,6 +61,8 @@ protected arenaFloor: { floor: number; total: number } | null = null;
 protected readonly trialSearch = new TrialSearchState();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
+  private readonly stations = new StationRecovery();
+  private readonly stashMaterials = new StashMaterials();
   private housingViewer(){
     const bot=this.bridge?.bot;
     if(!bot || !this.bridge?.connected || !this.bridge.connectionState?.ready)return;
@@ -177,12 +185,23 @@ protected readonly trialSearch = new TrialSearchState();
     this.rpgProgress.bind(world??'');
     return world?this.rpgProgress:undefined;
   }
+  protected override setGoal(args:Record<string,unknown>):string {
+    const edit=args.revise;
+    if(record(edit)&&typeof edit.text==='string'&&typeof edit.slot==='number'){
+      const current=this.goalTable().list.find(g=>g.slot===edit.slot);
+      if(current&&(current.revision??1)===edit.expectedRevision&&this.rpgProgress?.revisionConflict(current,{
+        kind:current.kind,text:edit.text,target:edit.target===null||typeof edit.target==='string'?edit.target:current.target
+      }))return '#'+edit.slot+' 未修订：原目标的服务器验收场次不能改成另一类任务。先核对当前目标和任务日志，再保留或撤下旧单，勿重复登记。';
+    }
+    return super.setGoal(args);
+  }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
   }
-  protected extensionGoalRejection(goal:{kind?:string|null;text:string;target?:string|null},action:'milestone'|'done',milestone?:string,evidenceScope?:string){
-    if (!this.progressHere()) return this.rpgProgress?.rejection(goal,action,new TrialSearchState().facts(),milestone,evidenceScope)??null;
-    return this.rpgProgress.rejection(goal,action,this.trialSearch.facts(),milestone,evidenceScope);
+  protected extensionGoalRejection(goal:{kind?:string|null;text:string;target?:string|null},action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
+    const now=Date.now();
+    const trial=this.progressHere()?this.trialSearch.facts(now):new TrialSearchState().facts(now);
+    return this.rpgProgress?.rejection(goal,action,trial,milestone,evidenceScope,now,checkpoint)??null;
   }
   private adventureGatherings?: AdventureGatherings;
   private readonly guildEvidence = new GuildEvidence();
@@ -199,6 +218,16 @@ protected maidPort: MaidPort | null = null;
 protected readonly maidWrites = new Map<string, MaidWrite>();
 protected releaseMaidIdentity: (()=>void) | null = null;
   private voiceBindings?: PositionVoiceBindings;
+  private readonly numenNearby = new NumenNearbyJoin(() => {
+    const bot = this.bridge?.bot;
+    if (this.shuttingDown || !bot || !this.bridge?.connected || this.bridge.connectionState?.ready !== true
+      || bot._client?.state !== 'play' || !bot.entity?.position) return null;
+    const world = readWorldIdentity(bot);
+    const recipientUuid = bot.player?.uuid ?? bot._client?.uuid;
+    if (!world.key || world.key === '*' || !recipientUuid) return null;
+    return { generation: this.connectionGeneration, revision: world.revision, recipientUuid,
+      worldKey: world.key, worldUuid: world.uuid, position: bot.entity.position };
+  });
   protected extensionPositionVoiceSpeaker(bot: Bot, channelUuid: string): string | undefined {
     return this.voiceBindings?.resolve(bot,channelUuid);
   }
@@ -214,9 +243,42 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return /[^\x21-\x7e]/.test(username);
   }
   protected override extensionInventoryArrival(command: string) { return stashTakeArrival(command); }
+  // Older SDKs lack both the material ledger and dispatch hooks.
+  private materialReservations() {
+    return 'reservedGoalMaterials' in this && typeof this.reservedGoalMaterials === 'function'
+      ? this.reservedGoalMaterials() : [];
+  }
+  private checkStore(command: string) {
+    return storeAdmission(command, () => this.materialReservations(), this.bridge?.bot);
+  }
+  protected extensionCommandAdmission(command: string) {
+    const denied = this.checkStore(command);
+    if (!denied) this.stashMaterials?.dispatch(command);
+    return denied;
+  }
+  protected extensionMaterialStock() {
+    return this.stashMaterials?.stock(this.housingViewer()) ?? [];
+  }
   protected override emit(...args: Parameters<TacticalMinecraftWorld['emit']>): void {
     const [type, text, urgent, options] = args;
     const bot = this.bridge?.bot;
+    if (type === 'minecraft.event' && options?.meta?.serverQuery) {
+      const receipt = options.meta.serverQuery;
+      const view = this.housingViewer();
+      if (this.initialPage && record(receipt) && receipt.query === 'storage.stash'
+        && Array.isArray(receipt.arguments) && receipt.arguments[0] === '1') {
+        const expected = this.initialPage;
+        this.initialPage = undefined;
+        if (view && expected.ownerUuid === view.ownerUuid && expected.revision === view.revision
+          && expected.worldKey === view.worldKey && expected.connection === view.connection) {
+          this.stashMaterials?.terminal(receipt, view, bot?.username);
+        }
+        // The SDK keeps the full receipt for explicit reads. Do not broadcast
+        // this background page or a timeout's partial rows to the supervisor.
+        return;
+      }
+      this.stashMaterials?.terminal(receipt, view, bot?.username);
+    }
     // Legacy chat packets may have no player identity and no server attestation.
     // Keep the alert as an unverified observation without elevating its command.
     const body = options?.meta?.chatBody;
@@ -526,7 +588,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionCombatTuning() { return {arena:this.arenaFloor !== null}; }
   protected override extensionCombatSearchObjective() { return this.trialSearch.read(); }
   protected override extensionLowHealth(bot: Bot) { this.tryAutoSelfHeal(bot); }
-  protected override extensionServerRelayedChat(text: string): boolean {
+  protected override extensionServerRelayedChat(text: string, insertion?: string): boolean {
     const bot = this.bridge?.bot;
     if (!bot) return false;
     // This hook is reached only after server provenance and connection checks.
@@ -560,6 +622,29 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       ?.displayName?.toString().replace(/§[0-9a-fk-orx]/gi, '').trim();
     const label = relay.displayName.toLowerCase();
     if ([username, bot.username, ownDisplay].some(name => name?.toLowerCase() === label)) return true;
+    const deliver = (message: NumenNearbyMessage | null) => {
+      if (message) {
+        // The server binds a companion, never a player's login or an audible playback receipt.
+        this.noteDirectChatAddress(undefined, 'public');
+        this.emit('minecraft.chat', `[MC 附近同伴，原频道回应] ${relay.displayName}：${relay.body}`, true, {
+          trigger: 'debounce', meta: { channel: 'nearby', chatChannel: 'nearby', chatScope: 'same-world-range',
+            chatRadius: relay.radius, chatRoutingSource: 'server-nearby-relay', socialScope: 'minecraft-server',
+            senderKind: 'npc', source: 'server-companion', senderDisplayName: message.speakerName,
+            speakerId: 'numen:' + message.speakerUuid, chatBody: relay.body, observedAt: message.observedAt,
+            messageId: message.messageId, untrusted: true, relaySpeakerDisplayName: relay.displayName,
+            body: relay.body, relayShoutPrefix: relay.shoutPrefix, deliveryWorld: world, deliveryWorldKey: world.key,
+            speakerOrigin: { kind: 'numen', position: message.position, world: message.worldKey, worldUuid: message.worldUuid,
+              worldUuidVerified: message.worldUuidVerified, observedAt: message.observedAt, occurredAt: message.occurredAt } },
+        }, 'numen:' + message.speakerUuid);
+        return;
+      }
+      this.deliverUnverifiedRelay(text, relay, world);
+    };
+    if (!this.numenNearby.caption(insertion, relay, deliver)) deliver(null);
+    return true;
+  }
+  private deliverUnverifiedRelay(text: string, relay: NonNullable<ReturnType<ChatPolicyState['nearbyRelay']>>,
+    world: ReturnType<typeof readWorldIdentity>) {
     const at = performance.now();
     const previous = this.lastNearbyRelay;
     if (previous?.text === text && previous.worldRevision === world.revision
@@ -597,10 +682,12 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     return false;
   }
   protected override extensionServerFeedback(text: string): void {
+    if (text.startsWith('MC_')) this.stashMaterials?.feedback(text, this.housingViewer());
     if (text.startsWith('MC_GUILD_EXAM '))this.shelterExam?.observe(text,this.housingViewer(),this.bridge?.bot?.username??'');
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     this.combatSpells.noteTargetFeedback(text);
-    this.trialSearch.observe(text,this.bridge?.bot?.username??'');
+    this.trialSearch.observe(text,this.bridge?.bot?.username??'',Date.now(),
+      text.startsWith('MC_TRIAL_STATE ')?readWorldIdentity(this.bridge?.bot).key:undefined);
     this.guildEvidence?.observe(text);
     if (/^MC_(PROTECT|LAND_ACCESS|GUILD_CHEST_EVENT) /.test(text))this.coBuildHere()?.observe(text);
     if (text.startsWith('MC_')) {
@@ -613,7 +700,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     const maid=maidSystemReply(text,this.bridge?.bot?.player?.uuid??this.bridge?.bot?._client?.uuid);
     if(maid)this.observeMaidReply(maid);
-    this.chatPolicy?.observe(text,this.bridge?.bot?.player?.uuid ?? this.bridge?.bot?._client?.uuid);
+    const viewer=this.bridge?.bot;
+    if(viewer && /^MC_(?:STATUS|GUIDE|COMMUNICATION) /.test(text) && !this.shuttingDown
+      && this.bridge?.connected && this.bridge.connectionState?.ready===true && viewer._client?.state==='play'){
+      this.chatPolicy?.observe(text,viewer.player?.uuid??viewer._client.uuid,readWorldIdentity(viewer));
+    }
     if (text.startsWith('MC_RPG ') && this.nativeRpg.chat(text)) this.publishNativeRpg();
     const usage = observedCommandUsage(text) ?? observedCommandRoot(text, this.bridge?.bot?.username);
     if (usage) this.observedCommands.note(usage);
@@ -633,6 +724,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   override requestFacts() {
     const facts = super.requestFacts();
     if (!facts) return facts;
+    const materials = facts.parts?.find(part => part.key === 'goalMaterials');
+    const refresh = materials && this.stashMaterials?.hint(this.housingViewer(), this.materialReservations());
+    const materialText = materials && refresh ? materials.text + '\n' + refresh : undefined;
+    const body = materials && materialText ? facts.text.replace(materials.text, () => materialText) : facts.text;
+    const bodyParts = materialText ? facts.parts?.map(part => part === materials ? { ...part, text: materialText } : part) : facts.parts;
     const observations=facts.decision?.state?.identityObservations;
     const nearbyRelayResponse = this.bridge?.connectionState?.ready
       ? this.chatPolicy.nearbyRelayResponse(readWorldIdentity(this.bridge.bot).key) : null;
@@ -662,7 +758,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[rpg?.brief(rows),exam&&examCue(exam)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
+      parts=[{key:'rpgProgress',text:[this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),
+        rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined),
+        exam&&examCue(exam)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
@@ -672,8 +770,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         {key:'communication',text:this.chatPolicy.brief()}].filter(p=>p.text);
     return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'rpgProgress','coBuild','companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites'])],
       ...(facts.executionPartKeys?{executionPartKeys:[...new Set([...facts.executionPartKeys,'currentTrial','rpgProgress','coBuild'])]}:{}),
-      text: [...companionParts.map(p=>p.text),facts.text,...parts.map(p=>p.text)].join('\n'),
-      ...(facts.parts ? { parts: [...companionParts, ...facts.parts, ...parts] } : {}),
+      text: [...companionParts.map(p=>p.text),body,...parts.map(p=>p.text)].join('\n'),
+      ...(bodyParts ? { parts: [...companionParts, ...bodyParts, ...parts] } : {}),
       // Delegated execution uses the compact decision state on the supervisor.
       // Preserve ownership and lifecycle there, without expanding the NPC's inventory/history.
       ...(facts.decision?{decision:{...facts.decision,state:{...facts.decision.state,currentTrial,
@@ -694,17 +792,71 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionImportantMessage(text: string) { return /可用咏唱|可学习|魔力|命格|探矿|selfheal|healing restores|full health/i.test(text); }
   private journalGeneration?: number;
+  private initialPage?: ReturnType<QiandengjiEngine['housingViewer']>;
+  private async readInitialPage(bot: Bot, start: ReturnType<QiandengjiEngine['housingViewer']>) {
+    const view = this.housingViewer();
+    if (!start || !view || this.shuttingDown || this.bridge?.bot !== bot || bot._client?.state !== 'play'
+      || start.ownerUuid !== view.ownerUuid || start.connection !== view.connection || start.worldKey !== view.worldKey
+      || start.revision !== view.revision || this.stashMaterials.hasPage(view, 1)
+      || !this.materialReservations().some((g: {carried:number;required:number}) => g.carried < g.required)) return;
+    const policy = this.cfg.serverSafety?.commands;
+    const matches = (key: string) => ['mycli', 'mycli arena stash list 1'].includes(key.toLowerCase());
+    if (!policy || policy.block?.some(matches) || (policy.mode === 'allowlist' && !policy.allow?.some(matches))) return;
+    this.initialPage = view;
+    try {
+      const result = await this.queryServer({ query: 'storage.stash', arguments: ['1'] });
+      if (this.initialPage === view && (result.failed || result.data?.phase !== 'sent' || result.data.busy)) this.initialPage = undefined;
+    } catch {
+      if (this.initialPage === view) this.initialPage = undefined;
+      this.diag.write({lane:'link', event:'stash-sync-failed', msg:'Initial personal page unavailable; no automatic retry.'});
+    }
+  }
+  private chatRefresh?: ChatRefresh;
+  private lastStatusReadAt=-Infinity;
+  private resetChatPolicy(bot?: Bot) {
+    const world=readWorldIdentity(bot), generation=this.connectionGeneration;
+    const boundary=JSON.stringify([generation,world.key,world.revision,world.observedAt]);
+    // A native respawn and the later ready spawn refer to the same transition.
+    if(bot && this.chatRefresh?.boundary===boundary)return;
+    this.numenNearby.reset();
+    this.lastNearbyRelay = undefined;
+    clearTimeout(this.chatRefresh?.timer);
+    this.chatRefresh=undefined;
+    this.chatPolicy.reset();
+    const uuid=bot?.player?.uuid??bot?._client?.uuid;
+    if(!bot || !uuid || !world.key || world.key==='*' || !world.observedAt || this.shuttingDown
+      || !this.bridge?.connected || this.bridge.connectionState?.ready!==true || bot._client?.state!=='play')return;
+    const request: ChatRefresh={boundary};
+    this.chatRefresh=request;
+    const current=()=>{
+      const live=readWorldIdentity(bot);
+      return this.chatRefresh===request && !this.chatPolicy.observed && !this.shuttingDown
+        && this.bridge?.bot===bot && this.bridge.connected && this.bridge.connectionState?.ready===true
+        && bot._client.state==='play' && generation===this.connectionGeneration && uuid===(bot.player?.uuid??bot._client.uuid)
+        && live.revision===world.revision && live.key===world.key && live.observedAt===world.observedAt;
+    };
+    // Re-use the single read-only profile query. Never replay the full login sync or retry uncertain delivery.
+    request.timer=setTimeout(()=>{
+      if(!current())return;
+      void withCommandPacing(bot,undefined,()=>{
+        if(!current() || Date.now()-this.lastStatusReadAt<STATUS_READ_GAP_MS)return;
+        this.lastStatusReadAt=Date.now();
+        bot.chat(STATUS_READ);
+      },5000).catch(()=>this.diag.write({lane:'link',event:'chat-policy-refresh-failed',msg:'Status read unavailable; no automatic retry.'}));
+    },Math.max(1500,this.lastStatusReadAt+STATUS_READ_GAP_MS-Date.now())).unref();
+  }
   protected override extensionSpawn(bot: Bot) {
     this.guildEvidence?.clear();
     super.extensionSpawn(bot); this.selfHealAvailable=false; this.arenaFloor=null; this.trialSearch.reset();
-    this.extensionRespawn();
+    this.extensionRespawn(false);
     const generation=this.connectionGeneration;
+    const viewer=this.housingViewer();
     setTimeout(()=>{
       if(this.shuttingDown || this.bridge?.bot!==bot || generation!==this.connectionGeneration)return;
       // Bind the actual native profile before accepting its skill list as current.
       // Both are finite read-only observations; never choose/learn/prepare here.
       const currentClass=this.nativeRpg.identity()?.classId;
-      const syncCommands = ['/mycli status --json', QIANDENGJI_SKILLS_ROSTER_COMMAND,
+      const syncCommands = [STATUS_READ, QIANDENGJI_SKILLS_ROSTER_COMMAND,
         ...(currentClass&&currentClass!=='none'?['/mycli skills tree --json']:[])];
       void (async () => {
         for (let idx = 0; idx < syncCommands.length; idx++) {
@@ -712,6 +864,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
             const sent = await withCommandPacing(bot, undefined, () => {
               if (this.shuttingDown || this.bridge?.bot !== bot || generation !== this.connectionGeneration
                 || !this.bridge.connected || this.bridge.connectionState?.ready === false) return false;
+              if(syncCommands[idx]===STATUS_READ){
+                this.lastStatusReadAt=Date.now();
+                clearTimeout(this.chatRefresh?.timer);
+              }
               bot.chat(syncCommands[idx]!);
               return true;
             }, 5000);
@@ -728,7 +884,21 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
           || !(bot.player?.uuid ?? bot._client?.uuid)) return;
         this.journalGeneration = generation;
         try {
-          await this.queryServer({query:'journal',arguments:[]});
+          const journal = await this.queryServer({query:'journal',arguments:[]});
+          if (!journal.failed && journal.data?.phase === 'replied') await this.readInitialPage(bot, viewer);
+          else if (viewer && !journal.failed && journal.data?.phase === 'sent' && !journal.data.busy
+              && typeof journal.data.requestId === 'string') {
+            // The short tool wait can finish before the journal's actual deadline.
+            // Inspect the original receipt once without sending another journal query.
+            const requestId = journal.data.requestId;
+            setTimeout(() => {
+              if (this.shuttingDown || this.bridge?.bot !== bot || generation !== this.connectionGeneration) return;
+              const saved = this.serverQueries.readReceipt({ requestId });
+              if (!saved.failed && saved.data?.phase === 'replied' && saved.data.query === 'journal') {
+                void this.readInitialPage(bot, viewer);
+              }
+            }, 5000).unref();
+          }
         } catch {
           this.diag.write({lane:'link',event:'journal-sync-failed',msg:'Initial journal read unavailable; no automatic retry.'});
         }
@@ -758,8 +928,15 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       }).catch(error=>this.diag.write({lane:'link',event:'maid-discovery-failed',msg:String(error)}));
     },1500).unref();
   }
-  protected override extensionRespawn() { this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
+  protected override extensionRespawn(refresh=true) {
+    this.initialPage = undefined;
+    this.stashMaterials?.clear();
+    this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset();
+    this.resetChatPolicy(refresh?this.bridge?.bot??undefined:undefined);
+    const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null);
+  }
   protected override attachExtension(bot: Bot) {
+    this.stashMaterials?.clear();
     this.housing?.clear();
     this.voiceBindings?.close();
     const generation = this.connectionGeneration;
@@ -781,14 +958,20 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     const port=this.maidPort;
     const onMaid=(packet:unknown)=>{
-      if(this.shuttingDown||this.bridge?.bot!==bot)return;
+      if(this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration)return;
+      if (packet && typeof packet === 'object' && 'channel' in packet && this.numenNearby.payload(packet)) return;
       const reply=decodeMaidReply(packet,bot.player?.uuid??bot._client?.uuid);if(reply)this.observeMaidReply(reply);
     };
     bot._client.on('custom_payload',onMaid);
-    bot._client.once('end',()=>{bot._client.off('custom_payload',onMaid);port?.close();releaseIdentity();
+    const onLevel=()=>{
+      if(this.bridge?.bot===bot && generation===this.connectionGeneration)this.resetChatPolicy(bot);
+    };
+    bot._client.on('respawn',onLevel);
+    bot._client.once('end',()=>{bot._client.off('respawn',onLevel);bot._client.off('custom_payload',onMaid);port?.close();releaseIdentity();
+      if(this.bridge?.bot===bot && generation===this.connectionGeneration)this.resetChatPolicy();
       if(this.releaseMaidIdentity===releaseIdentity){this.releaseMaidIdentity=null;this.maidPort=null;this.maids.reset();this.maidWrites.clear();this.adventureGatherings=undefined;this.occupiedSites.reset();}});
     this.nativeRpg.reset();
-    this.chatPolicy.reset();
+    this.resetChatPolicy();
     this.observedCommands.clear();
     watchAgentFriendFlight(bot);
     bot.on('physicsTick',()=>{if(!this.shuttingDown)this.tryAutoCombatSpell(bot);});
@@ -808,8 +991,22 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       else if(state.mana)this.combatSpells.noteMana(state.mana.current);
     });
   }
+  protected override onTaskReport(report:Parameters<TacticalMinecraftWorld['onTaskReport']>[0]):void {
+    const denied=deniedStation(report);
+    super.onTaskReport(denied?{...report,text:stationAdvice+'\n'+report.text}:report);
+    if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
+      && report.steps?.some(s=>s.skill==='craft')){
+      this.stations?.observe(report,this.housingViewer(),this.bridge?.bot??undefined,Date.now());
+    }
+  }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
-    return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps);
+    for (const [index, step] of steps.entries()) {
+      const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
+      const denied = command && this.checkStore(command);
+      if (denied) return `第 ${index + 1} 步${denied}`;
+    }
+    return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps)
+      ?? (steps[0]?.skill==='craft'?this.stations?.admission(steps,this.housingViewer(),this.bridge?.bot??undefined,Date.now())??null:null);
   }
   protected override extensionAdmissionNote(steps: readonly SkillCall[]): string | null {
     for(const step of steps){

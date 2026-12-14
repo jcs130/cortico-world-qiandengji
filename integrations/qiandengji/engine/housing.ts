@@ -35,21 +35,31 @@ const faceDelta: Record<string,Point> = {
 type Build = Extract<SkillCall,{skill:'build'|'level'}>;
 const construction = (s: SkillCall): s is Build => (s.skill === 'build' || s.skill === 'level') && !s.dryRun;
 
+// The anchor is the low corner of the design. Keep the envelope check independent
+// of the suggested horizontal point, which says nothing about the terrain.
+function blueprintRefusal(step: Build, plot: Plot, bp: Design | undefined): string | null {
+  if (!bp || !point(bp.size) || bp.size.some(n => n < 1)) return '先用 mc_blueprint inspect 核实蓝图尺寸。';
+  const anchor = step.skill === 'build' && 'at' in step ? step.at ?? bp.anchor : bp.anchor;
+  const [w,h,d] = bp.size;
+  const margin = step.skill === 'level' ? step.margin ?? 2 : 2;
+  const depth = step.skill === 'level' ? step.fillDepth ?? 3 : 3;
+  const rise = step.skill === 'level' ? (step.clearHeight ?? 3)-1 : Math.max(h-1,1);
+  if (point(anchor)) {
+    const [x,y,z] = anchor;
+    if (contains(plot,[x-margin,y-depth,z-margin]) && contains(plot,[x+w-1+margin,y+rise,z+d-1+margin])) return null;
+  }
+  const x0=plot.min[0]+margin, x1=plot.max[0]-margin-(w-1);
+  const z0=plot.min[2]+margin, z1=plot.max[2]-margin-(d-1);
+  const space='四周留 '+margin+' 格，下留 '+depth+' 格。';
+  if (x0>x1 || z0>z1 || plot.min[1]+depth>plot.max[1]-rise) return space+'地块容不下当前施工范围，先缩小设计或改选合适蓝图。';
+  const x=x0+Math.floor((x1-x0)/2), z=z0+Math.floor((z1-z0)/2);
+  return space+'蓝图锚点 X∈['+x0+','+x1+']，Z∈['+z0+','+z1+']。建议 X='+x+'、Z='+z+
+    '，Y 到场实测再定。先 dryRun 复核，勿直接确认。已有绑定换址须用新 at 和原 rebindFrom。';
+}
+
 // Relative anchors resolve at execution time. Arcs may extend beyond the
 // bounding box of their controls. Neither is an admissible footprint proof.
-function inside(step: Build, plot: Plot, design: (key:string) => Design | undefined) {
-  if ('blueprint' in step && step.blueprint) {
-    const bp = design(step.blueprint);
-    const anchor = step.skill === 'build' ? step.at ?? bp?.anchor : bp?.anchor;
-    if (!bp || !point(anchor) || !point(bp.size) || bp.size.some(n => n < 1)) return false;
-    const [x,y,z] = anchor;
-    const [w,h,d] = bp.size;
-    // Includes the engine's foundation fill and automatic perimeter grading.
-    const margin = step.skill === 'level' ? step.margin ?? 2 : 2;
-    const depth = step.skill === 'level' ? step.fillDepth ?? 3 : 3;
-    const top = step.skill === 'level' ? y - 1 + (step.clearHeight ?? 3) : y + Math.max(h-1,1);
-    return contains(plot,[x-margin,y-depth,z-margin]) && contains(plot,[x+w-1+margin,top,z+d-1+margin]);
-  }
+function inside(step: Build, plot: Plot) {
   if ('on' in step) return step.on.length > 0 && step.on.every(({at,face}) => {
     const delta = faceDelta[face];
     return point(at) && delta && contains(plot,[at[0]+delta[0],at[1]+delta[1],at[2]+delta[2]]);
@@ -88,7 +98,7 @@ export class Housing {
     // Legal vertical bounds do not measure terrain. Give a horizontal approach,
     // never derive a foundation height from the corners of a protection volume.
     const centre = [0,2].map(i => Math.floor((plot.min[i]+plot.max[i])/2));
-    return '[本人住宅] '+plot.plotId+' '+viewer!.worldKey+'。返程用二维 goto at:['+centre+']，到场实测脚下地表再定地基。'
+    return '[本人住宅] '+plot.plotId+' '+viewer!.worldKey+'。二维 goto at:['+centre+'] 仅供返程，蓝图按角点定位，到场实测地表再定地基。'
       +'地权边界 ['+plot.min+'] 至 ['+plot.max+']，下界不是地面，勿朝下界挖。四周留 2 格，下留 3 格。房号和范围写入目标，验收另查。';
   }
 
@@ -107,9 +117,11 @@ export class Housing {
     }
     if (projectChest!==undefined && (!point(projectChest) || !contains(plot,projectChest)))
       return '工地箱必须在本人授权的同一地块内，请更换 chest 坐标。';
-    if (writes.some(step=>!inside(step,plot,design))) {
-      return '千灯纪施工未受理。请在本人住宅 '+plot.plotId+' 的 ['+plot.min+'] 至 ['+plot.max+'] 内用绝对坐标施工。'
-        +'蓝图需另留四周 2 格和地基下方 3 格，换址用新 at 和原 rebindFrom，不能原地重试。';
+    for (const step of writes) {
+      const issue='blueprint' in step && step.blueprint
+        ? blueprintRefusal(step,plot,design(step.blueprint))
+        : inside(step,plot)?null:'请重新核对全部施工格。';
+      if (issue) return '千灯纪施工未受理。请在本人住宅 '+plot.plotId+' 的 ['+plot.min+'] 至 ['+plot.max+'] 内用绝对坐标施工。'+issue;
     }
     return null;
   }

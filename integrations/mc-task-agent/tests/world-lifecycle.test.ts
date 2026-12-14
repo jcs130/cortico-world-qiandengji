@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { WorldContext } from 'cortico/world.ts';
-import { MinecraftAgentClient, nullLogger, type EventEnvelope, type MinecraftClientOptions, type WorldRequestFacts } from 'agent-mc-world/client';
+import { MinecraftAgentClient, MinecraftTaskWorker, nullLogger, type EventEnvelope, type MinecraftClientOptions, type WorldRequestFacts } from 'agent-mc-world/client';
 import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
 import definition from '../src/index.ts';
 import { createSystem1CombatDriver, minecraftSystem1, system1Settings } from '../src/services.ts';
@@ -27,8 +27,39 @@ function fixture(t: TestContext, presentationActivity = false, settings: Partial
     store: { get: () => undefined, latestCursor: () => 0, range: () => [], around: () => [], grep: () => [] },
     modelFacts: { model: () => 'fixture', accepts: () => false, contextWindow: () => undefined },
   };
-  return { world, host, dataDir };
+  return { world, host, dataDir, context };
 }
+
+test('only an admitted now action yields the current worker; emergency stop stays immediate', async t => {
+  const {world, host, context} = fixture(t);
+  context.secret = name => name === 'CORTICO_MINECRAFT_WORKER_MODEL' ? 'fixture'
+    : name === 'CORTICO_MINECRAFT_WORKER_URL' ? 'https://fixture.invalid/v1' : '';
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftTaskWorker.prototype, 'activeTask', () => ({
+    id:'mining', run:(connect.mock.calls[0].this as MinecraftAgentClient).journal.run,
+  }));
+  const order: string[] = [];
+  t.mock.method(MinecraftTaskWorker.prototype, 'yieldToForeground', () => { order.push('pause'); return true; });
+  t.mock.method(MinecraftAgentClient.prototype, 'call', async (name:string,args:Record<string,unknown>) => {
+    order.push(name);
+    if (JSON.stringify(args).includes('follow')) return {failed:true,text:'follow needs name'};
+    return {text:'accepted',execution:{kind:'task',id:'new',phase:'accepted',terminal:false}};
+  });
+  await world.start(host);
+  try {
+    assert.ok(world.tools().some(t => t.name === 'mc_worker'));
+    const invoke = (name:string,args:Record<string,unknown>) =>
+      world.tools().find(t => t.name === name)!.handler(args,{role:'main',log:host.log});
+    await invoke('mc_do',{queue:'now',steps:[{skill:'follow'}]});
+    await invoke('mc_do',{queue:'append',steps:[{skill:'goto',at:[0,1]}]});
+    assert.deepEqual(order,['mc_do','mc_do']);
+    await invoke('mc_do',{queue:'now',steps:[{skill:'goto',at:[0,1]}]});
+    assert.deepEqual(order.slice(2),['mc_do','pause']);
+    await invoke('mc_stop',{});
+    assert.deepEqual(order.slice(4),['pause','mc_stop']);
+  } finally { await world.stop(); }
+});
 
 for (const pack of ['none','qiandengji']) {
   test('practice is opt-in and reads capabilities from an isolated SDK on ' + pack, async t => {
@@ -960,6 +991,36 @@ test('vanilla keeps its own connection policy',async t=>{
     assert.equal(call.mock.callCount(),1);
   } finally {await world.stop();}
 });
+test('an unsent voice draft marks only that main-loop call, leaving other actions and the public floor alone', async t => {
+  const { world, host } = fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const denied = { status: 'noop', code: 'CHAT_RATE_LIMITED', sent: false, terminal: true, retryable: false };
+  let voice: Record<string, unknown> = denied;
+  t.mock.method(MinecraftAgentClient.prototype, 'call', async (name: string) => name === 'mc_voice'
+    ? { text: 'speech', data: voice, ...(voice === denied ? { failed: true } : {}) }
+    : { text: 'action accepted', data: { status: 'accepted' } });
+  await world.start(host);
+  try {
+    const tools = world.tools();
+    const invoke = async (name: string, role = 'main') =>
+      await tools.find(x => x.name === name)!.handler(name === 'mc_voice'
+        ? { action: 'speak', text: 'Hello' } : { steps: [{ skill: 'look', yaw: 90 }] },
+        { role, log: host.log }) as { terminalNoRetry?: boolean; text: string; failed?: boolean };
+    const [speech, action] = await Promise.all([invoke('mc_voice'), invoke('mc_do')]);
+    assert.equal(speech.terminalNoRetry, true);
+    assert.equal(speech.failed, true);
+    assert.match(action.text, /action accepted/);
+    assert.equal(action.terminalNoRetry, undefined);
+    const chat = tools.find(x => x.name === 'mc_chat') as unknown as { availableToModel(): boolean };
+    assert.equal(chat.availableToModel(), true);
+    assert.equal((await invoke('mc_voice', 'operator')).terminalNoRetry, undefined);
+    for (const result of [{ game: { state: 'accepted' } }, { game: { state: 'sent' } }, { status: 'reused-public-speech' }]) {
+      voice = result;
+      assert.equal((await invoke('mc_voice')).terminalNoRetry, undefined);
+    }
+  } finally { await world.stop(); }
+});
 test('a missing engine heartbeat must not diagnose an authentication failure or accept writes',async t=>{
   const {world,host}=fixture(t,false,{},'qiandengji');
   t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
@@ -1028,14 +1089,14 @@ test('operator reads only a bound companion ACK, once, without access to writes 
   }finally{await world.stop();}
 });
 
-test('public chat rejection survives unrelated wakes but fresh incoming chat reopens the tool immediately', async t => {
+for (const rejection of ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE']) test(rejection + ' survives unrelated wakes but fresh incoming chat reopens the tool immediately', async t => {
   t.mock.timers.enable({apis:['Date','setInterval'],now:2_000_000});
   const {world,host}=fixture(t,false,{},'qiandengji');
   const connect=t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready:true,phase:'online'}}));
-  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'not sent',failed:true,
-    data:{status:'noop',code:'PUBLIC_CHAT_SUPPRESSED',terminal:true,retryable:false,sent:false,
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'not sent',failed:rejection==='PUBLIC_CHAT_SUPPRESSED',
+    data:{status:'noop',code:rejection,terminal:true,retryable:false,sent:false,
       unsolicitedQuietUntil:Date.now()+25000}}));
   await world.start(host);
   try {

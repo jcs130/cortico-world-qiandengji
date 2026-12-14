@@ -6,6 +6,7 @@ import { QIANDENGJI_SERVER_QUERIES } from './server-query.ts';
 export class TrialSearchState {
   private current: {key:string;remaining:number;observedAtMs:number;expiresAtMs:number} | undefined;
   private progress: {source:string;run:string|null;revision:number|null;participant:boolean;active:boolean;
+    canStart?:boolean;worldKey?:string;
     floor:number;remainingMobs:number|null;floorCleared:boolean;observedAtMs:number;
     guidance?:Record<string,unknown>;terminal?:{status:string;outcome:string;reason:string|null}} | undefined;
   private epoch=0;
@@ -15,18 +16,19 @@ export class TrialSearchState {
     if(!this.progress)return {source:'server',fresh:false,status:'unverified',floorCleared:null,query:'trial.status'};
     const fresh=now>=this.progress.observedAtMs&&now-this.progress.observedAtMs<60000;
     return {...this.progress,fresh,status:fresh?'observed':'stale',
+      canStart:fresh&&this.progress.source==='MC_TRIAL_STATE'?this.progress.canStart:undefined,
       guidance:fresh?this.progress.guidance??null:null,
       requiresStatusRead:!!this.progress.terminal||!fresh||this.progress.source!=='MC_TRIAL_STATE',
       floorCleared:fresh?this.progress.floorCleared:null,query:'trial.status',
       meaning:'当前挑战观察；participant=false 只表示没有参赛身份，不证明已离开试炼建筑。历史 lastOutcome、局部战斗 clear、没看见敌人均不是本层通关证据。过期后须重新查询 trial.status 获取当前指引。'};
   }
-  observe(text:string,username:string,now=Date.now()){
+  observe(text:string,username:string,now=Date.now(),worldKey?:string|null){
     // This method is only fed trusted server feedback. The server decorates
     // room lifecycle messages; preserve that protocol instead of losing them.
     text=text.replace(/^【试炼塔·第\d+层】\s*/, '');
     const native=QIANDENGJI_SERVER_QUERIES.find(q=>q.id==='trial.status')!.matchReply(text,[],username)?.data as Record<string,unknown>|undefined;
     if(native){
-      this.record(native,'MC_TRIAL_STATE',now);return;
+      this.record({...native,worldKey:native.worldKey??worldKey},'MC_TRIAL_STATE',now);return;
     }
     if(text.startsWith('MC_TRIAL_RESULT ')){
       let result:Record<string,unknown>;
@@ -91,6 +93,8 @@ export class TrialSearchState {
     if(run&&run===this.progress?.run&&revision!==null&&this.progress.revision!==null&&revision<this.progress.revision)return;
     if(run&&run!==this.progress?.run)this.epoch++;
     this.progress={source,run,revision,participant:native.participant===true,active:native.active===true,
+      canStart:typeof native.canStart==='boolean'?native.canStart:undefined,
+      worldKey:typeof native.worldKey==='string'?native.worldKey:undefined,
       floor,remainingMobs:remaining,floorCleared:native.participant===true&&native.active===true&&remaining===0
         &&(native.globalFloor===undefined||Number(native.globalFloor)===floor)
         &&(native.globalState==='cleared'||native.state==='cleared'),observedAtMs:now,

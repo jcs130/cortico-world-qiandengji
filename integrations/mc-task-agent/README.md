@@ -23,6 +23,81 @@ corepack pnpm --dir $extensions add $world
 
 候选验证使用本地 `.tgz` 的完整路径替换 `$world`。GitHub 下载地址在相应发行资产上传后可用。macOS 和 Linux 用同一归档地址运行 `corepack pnpm --dir extensions add <World归档URL>`。自定义扩展目录使用相应路径。 [Cortico 扩展安装说明](https://github.com/Pal-AI-Lab/Cortico/blob/v0.2.20/docs/extensions.md)
 
+### 在可信宿主中绑定其他身体
+
+默认导出沿用现有 Mineflayer 接入，千灯纪继续使用专用资料包。具名工厂要求实际安装的 `agent-mc-world/client` 导出 `createBodyAdapterWorld`。旧 SDK（如 preview.357）仍能运行默认接入，注入其他身体时会明确报错并停止。以下示例适用于支持该接口的 SDK。
+
+离线目录描述默认接入。绑定身体后，以运行时的工具列表和专用环境提示为准。工单进度和终态只在原运行、原绑定和原世界可核实时自动投递。缺少实际世界键或收到换世界事件后，旧工单仍可按原 ID 查询，不能把它当作新世界的进度。执行期间紧急事件仍可唤醒宿主。
+
+独立验包时，在消费项目使用与 Cortico 相同的 `node --import tsx` 加载入口。Node 24 内置的类型剥离不支持直接执行 `node_modules` 里的 TypeScript 文件。
+
+宿主从自己的可信代码传入实现 `agent-mc-body/v1` 的 Numen 或车万女仆适配器。宿主已有的 `context` 和 `host` 使用 Cortico World API 6。服务器 ID 与身体 ID 必须与适配器返回的身份相同。使用自定义服地址和账号划分本地档案，实际连接由适配器建立。无需再次登录，配置文件也不会加载模块。
+
+```ts
+import { createMinecraftTaskWorld } from 'cortico-world-mc-task-agent';
+
+const definition = createMinecraftTaskWorld({
+  adapter, serverId: 'sandbox', bodyId: 'role-1',
+});
+const ctx = {
+  ...context,
+  cfg: {
+    ...definition.defaults(), enabled: true, serverPreset: 'custom',
+    serverAddress: 'sandbox.example.org', username: 'TestPlayer',
+    clientConfig: '', system1CombatMode: 'off',
+  },
+};
+definition.preflight(ctx);
+const world = definition.create(ctx);
+await world.start(host);
+try {
+  console.log(world.tools().map(tool => tool.name));
+  // 在此期间由宿主调度工具和接收事件。
+} finally {
+  await world.stop();
+}
+```
+
+一个绑定对应一个身体和一个服务器。更换绑定前先关闭旧实例。此模式不提供换服、千灯纪、Mineflayer 脚本或原生语音工具。使用 `mc_body {"op":"catalog"}` 获取当前能力，`{"op":"observe"}` 获取现场。执行 `{"op":"act","verb":"move","args":{"x":1}}` 前先确认适配器支持该动作和参数。宿主传入稳定的调用 ID，以回执中的 `requestId` 为准。受理或结果不明时仅通过 `{"op":"result","requestId":"original-0001"}` 查询原动作。停止身体用 `{"op":"stop"}`，停止回执不能证明原动作已完成。
+
+已独立配置后台模型时可使用 `mc_worker`。示例为 `{"action":"start","id":"arrive-001","goal":"到达目标","doneChecks":[{"kind":"reach_position","at":[1,64,2],"radius":1}]}`。记录受理回执中的 `id` 和 `run`，后续 `status`、`wait`、`cancel`、`reconcile` 使用原值。停止后台目标与停止身体是两项独立操作。只有实测通过验收条件的 `completed` 可以视为达标。缺少条件时，支持新接口的核心给出 `reported`，preview.357 兼容路径将模型的完成声明标记为 `blocked`。
+
+### 从干净检出复验
+
+在仓库根目录使用 Node.js 24 和项目指定的 pnpm。先按锁文件安装 GitHub 核心包，构建并暂存服务器扩展。旧 SDK 下仅运行兼容用例，注入专用用例会标明跳过。
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm run build
+node scripts/stage-mc-task-server-pack.mjs
+node node_modules/typescript/bin/tsc -p integrations/mc-task-agent
+node --experimental-strip-types --test integrations/mc-task-agent/tests/host-body.test.mjs
+```
+
+用独立目录测试候选核心。将 `MC_BODY_SDK_TGZ` 设为从 GitHub 发布页下载或从对应源码构建的候选包路径，`MC_BODY_SDK_SHA256` 设为发布或构建记录中的预期哈希。只在临时目录安装依赖，保留仓库的正式版本与锁文件。
+
+```powershell
+$tgz = (Resolve-Path -LiteralPath $env:MC_BODY_SDK_TGZ).Path
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $tgz).Hash -ne $env:MC_BODY_SDK_SHA256) { throw 'SHA-256 mismatch' }
+$dir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("world-" + [guid]::NewGuid()))
+Copy-Item -Recurse -LiteralPath integrations/mc-task-agent -Destination (Join-Path $dir.FullName 'world')
+Push-Location $dir.FullName
+try {
+  @{private=$true; dependencies=@{
+    'agent-mc-world'=('file:' + $tgz.Replace('\','/'))
+    vec3='0.2.0'
+    cortico='0.2.7'
+    '@types/node'='22.20.5'
+    typescript='5.9.3'
+  }} | ConvertTo-Json | Set-Content package.json
+  pnpm install --no-frozen-lockfile --ignore-scripts
+  node node_modules/typescript/bin/tsc -p world
+  node --experimental-strip-types --test world/tests/*.test.ts world/tests/*.test.mjs
+} finally { Pop-Location }
+```
+
+用例通过真实 SDK 和后台任务循环验证身份隔离、重复连接、事件、原 ID、取消及验收。适配器与模型使用测试替身，实服验收仍需独立的角色授权。
+
 ## 2. 选择服务器和账号
 
 | 选择 | 需要填写 |

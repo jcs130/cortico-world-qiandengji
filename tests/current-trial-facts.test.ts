@@ -29,6 +29,21 @@ it('does not accept another recipient or treat zero enemies / inactive / lastOut
   s.observe(status.replace('remainingMobs=4','remainingMobs=0').replace('globalState=fighting','globalState=cleared').replace('globalFloor=4','globalFloor=5'),'ag_CorMy',1011);
   expect(s.facts(1012).floorCleared).toBe(false);
 });
+it('checks the registered trial condition separately from the claim and loses readiness on disconnect',()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const goal={text:'试炼塔重新组队'},step={do:'等待冷却结束',judgment:'trial.status 显示 canStart:true',claim:'护甲已穿齐四件'};
+  const check=()=>engine.extensionGoalRejection(goal,'milestone',step.do+' '+step.claim,undefined,step);
+  const progress=engine.rpgProgress;
+  progress.bind('minecraft:overworld');
+  engine.progressHere=()=>progress;
+  expect(check()).toContain('canStart:true');
+  engine.trialSearch.observe('MC_TRIAL_STATE '+JSON.stringify({schemaVersion:1,recipient:'self',
+    activityType:'trial_tower',floor:0,maxFloor:15,remainingMobs:0,active:false,participant:false,
+    canStart:true}),'self',Date.now(),'minecraft:overworld');
+  expect(check()).toBeNull();
+  engine.progressHere=()=>undefined;
+  expect(check()).toContain('canStart:true');
+});
 it('delivers the same current challenge evidence to full worker facts and the compact supervisor',()=>{
   const clock=vi.spyOn(Date,'now').mockReturnValue(1000);
   const facts=vi.spyOn(TacticalMinecraftWorld.prototype,'requestFacts').mockReturnValue({text:'body',parts:[{key:'body',text:'body'}],executionPartKeys:['body'],snapshotTypes:[],decision:{sampledAtMs:1000,state:{ready:true}}});

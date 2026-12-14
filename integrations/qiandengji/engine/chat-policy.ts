@@ -18,13 +18,22 @@ export class ChatPolicyState {
   private value:Policy|null=null;
   private unknownAt:string|null=null;
   reset(){this.value=null;this.unknownAt=null;}
-  observe(text:string,uuid:string|undefined):boolean {
+  get observed(){return this.value!==null||this.unknownAt!==null;}
+  observe(text:string,uuid:string|undefined,world?:{key:string|null;uuid:string|null;observedAt:string|null}):boolean {
     const match=/^MC_(?:STATUS|GUIDE|COMMUNICATION) (\{[^\r\n]*\})$/.exec(text);
     if(!match||!uuid||text.length>65536)return false;
     try{
       const envelope=JSON.parse(match[1]),p=envelope.communication;
       if(envelope.schemaVersion!==1||envelope.playerUuid!==uuid||!Number.isFinite(envelope.observedAt)
         ||!p||p.schema!=='agent-mc/chat-policy/v1')return false;
+      if(world){
+        // Same-key respawns need a time boundary too. Do not accept a delayed read from the previous life.
+        const boundary=Date.parse(world.observedAt??'');
+        const last=this.value?.observedAt??this.unknownAt;
+        if(!world.key||world.key==='*'||p.worldKey!==world.key||(world.uuid&&p.worldUuid!==world.uuid)
+          ||!Number.isFinite(boundary)||envelope.observedAt<boundary||envelope.observedAt>Date.now()+1000
+          ||(last&&envelope.observedAt<=Date.parse(last)))return false;
+      }
       if(p.provider==='unknown'){this.reset();this.unknownAt=new Date(envelope.observedAt).toISOString();return true;}
       if(p.provider!=='EssentialsXChat'
         ||!['nearby','server','unknown'].includes(p.defaultChannel)
