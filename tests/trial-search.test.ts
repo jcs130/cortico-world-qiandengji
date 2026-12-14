@@ -46,6 +46,7 @@ it('retains current players and maid agents separately through an identical vers
   expect(partyAt(s,910)).toBeUndefined();
   s.observe(nativeParty(),'me',1000,'minecraft:overworld');
   expect(partyAt(s,1001)).toStrictEqual(party);
+  s.observe('本人试炼：参赛中；全服试炼：第 2/15 层 · 沙漠遗迹，战斗中〔末日〕。奖励存进你的个人箱子，不自动进入背包。本层剩余 5 只怪物。','me',1002);
   s.observe(echo,'me',1030);
   expect(s.facts(1030)).toMatchObject({source:'MC_TRIAL_STATE',run:trialRun,revision:3,observedAtMs:1000,
     floor:2,remainingMobs:5,requiresStatusRead:false,guidance:{nextCommand:'/mycli arena status'}});
@@ -53,6 +54,16 @@ it('retains current players and maid agents separately through an identical vers
   s.observe(echo,'me',61000);
   expect(s.facts(61000)).toMatchObject({fresh:false,observedAtMs:1000});
   expect(partyAt(s,61000)).toBeUndefined();
+});
+it('retains a preparing-stage census when the localized echo omits the mob count, but accepts conflicting evidence',()=>{
+  const s=new TrialSearchState();
+  s.observe(nativeParty({remainingMobs:0}),'me',1000);
+  const line='本人试炼：参赛中；全服试炼：第 2/15 层 · 沙漠遗迹，准备刷怪〔末日〕。奖励存进你的个人箱子，不自动进入背包。';
+  s.observe(line,'me',1002);
+  s.observe(echo.replace('fighting','preparing').replace('remainingMobs=5','remainingMobs=0'),'me',1004);
+  expect(s.facts(1020)).toMatchObject({source:'MC_TRIAL_STATE',observedAtMs:1000,party});
+  s.observe(line.replace('2/15','3/15'),'me',1050);
+  expect(partyAt(s,1050)).toBeUndefined();
 });
 it('updates dynamic counts on a same-revision native observation and drops them on a conflicting summary',()=>{
   const s=new TrialSearchState();

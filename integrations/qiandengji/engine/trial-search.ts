@@ -76,6 +76,18 @@ export class TrialSearchState {
     }
     // The native self/global distinction is mandatory. A global count alone
     // cannot enlist this player or resurrect a previous challenge.
+    // The same /arena status response sends JSON, a localized sentence and
+    // then the legacy wire echo. Keep all three at the JSON observation time.
+    const p=this.progress;
+    if(text.startsWith('本人试炼：')&&p?.source==='MC_TRIAL_STATE'&&now>=p.observedAtMs&&now-p.observedAtMs<=1500){
+      if(!p.participant&&text.startsWith('本人试炼：未参赛；全服试炼：'))return;
+      const heading=/^本人试炼：参赛中；全服试炼：第\s*(\d+)\/\d+\s*层/.exec(text);
+      if(heading&&p.participant&&p.active&&Number(heading[1])===p.floor){
+        const left=/本层剩余\s*(\d+)\s*只怪物[。.]?$/.exec(text);
+        if(left?Number(left[1])===p.remainingMobs:
+          p.remainingMobs===0&&(p.floorCleared?text.includes('秒后自动下楼'):text.includes('准备刷怪')))return;
+      }
+    }
     const match=/^本人试炼：参赛中；全服试炼：第\s*(\d+)\/\d+\s*层[^\n]*本层剩余\s*(\d+)\s*只怪物[。.]?$/.exec(text);
     if(match){this.record({active:true,participant:true,floor:Number(match[1]),remainingMobs:Number(match[2])},'server-message',now);return;}
     const entered=/^(?:附近\s+\d+\s+人进入第|进入第|已恢复第)\s*(\d+)\s*\/\s*\d+\s*层/.exec(text);
