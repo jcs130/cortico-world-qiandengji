@@ -36,6 +36,31 @@ describe('Qiandengji residential plots',()=>{
     expect(brief).not.toContain('goto at:[-36,5,');
     expect(h.brief({...viewer,worldKey:'minecraft:other'},when)).toBeUndefined();
   });
+  it('keeps the reported ground and outside entrance separate from both authorization and a survey anchor',()=>{
+    const h=new Housing(),min=[-490,65,-223],max=[-476,115,-209];
+    const site={min,max,groundBlockY:70,standingY:71,boundsInclusive:true,
+      entrance:{position:[-483,71,-208],insideBounds:false}};
+    h.observe(grant(site),viewer,when);
+    expect(h.grade(viewer,when)).toEqual({min,max,groundBlockY:70,standingY:71});
+    expect(h.brief(viewer,when)).toContain('入口 goto at:[-483,71,-208] 在地块外');
+    expect(h.brief(viewer,when)).toContain('地面块 Y=70，站立层 Y=71');
+    const dry={...house,at:[-484,71,-203] as [number,number,number],dryRun:true};
+    expect(h.admit([dry],viewer,design,when)).toBeNull();
+    expect(h.preview(dry,viewer,design(),when)).toContain('建议 X=-487、Z=-219');
+    expect(h.preview({...dry,at:[-487,70,-219]},viewer,design(),when)).toBeUndefined();
+    expect(h.admit([{...dry,dryRun:false}],viewer,design,when)).toContain('地面块 Y=70');
+    expect(h.admit([{skill:'build',material:'chest',anchors:[[-483,71,-208]]}],viewer,design,when)).not.toBeNull();
+    expect(h.grade(viewer,when+600000)).toBeUndefined();
+    for(const change of [{ownerUuid:'other'},{worldKey:'other'},{revision:2},{connection:2}])
+      expect(h.grade({...viewer,...change},when)).toBeUndefined();
+    for(const change of [{standingY:72},{standingY:70.5},{groundBlockY:64,standingY:65},
+      {groundBlockY:115,standingY:116},{groundBlockY:'70'},{validUntil:when},{boundsInclusive:false}]){
+      h.observe(grant({...site,...change}),viewer,when);
+      expect(h.grade(viewer,when)).toBeUndefined();
+    }
+    h.observe(grant({...site,entrance:{position:[-484,71,-203],insideBounds:false}}),viewer,when);
+    expect(h.brief(viewer,when)).toContain('二维 goto');
+  });
   it('derives inclusive horizontal anchor ranges from the current design and keeps terrain out of the suggestion',()=>{
     const h=new Housing();
     h.observe(grant({min:[-42,5,-29],max:[-28,80,-15]}),viewer,when);
@@ -125,10 +150,12 @@ describe('Qiandengji residential plots',()=>{
       expect(vanilla.extensionAdmission([row])).toBeNull();
       e.extensionMessage(grant());
       expect(e.extensionAdmission([row])).not.toBeNull();
-      e.extensionServerFeedback(grant());
+      e.extensionServerFeedback(grant({groundBlockY:62,standingY:63}));
       expect(e.extensionAdmission([row])).toBeNull();
+      expect(e.extensionResidentialGrade()).toEqual({groundBlockY:62,standingY:63,min:[0,60,0],max:[12,70,10],margin:2});
       bot._client.emit('respawn',{worldName:'minecraft:other'});
       expect(e.extensionAdmission([row])).not.toBeNull();
+      expect(e.extensionResidentialGrade()).toBeUndefined();
     }finally{dispose();}
   });
 });

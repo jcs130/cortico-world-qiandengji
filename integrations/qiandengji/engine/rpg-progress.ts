@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import { QIANDENGJI_SERVER_QUERIES, journalCounts } from './server-query.ts';
+import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedShelterStatus } from './server-query.ts';
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 
@@ -10,7 +10,7 @@ type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
 type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;liveExam?:boolean;
-  journalState?:string;startedAt?:number;
+  journalState?:string;startedAt?:number;needsCooperation?:boolean;
   progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
   issuer?:boolean;participant?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
@@ -61,6 +61,17 @@ export function attemptScope(world:string,kind:Kind,key:string,run:string){
   return kind+':'+createHash('sha256').update(JSON.stringify([world,kind,key,run])).digest('hex');
 }
 const guildExamTarget=(goal:Goal)=>/^guild\.exam\.[a-z][a-z0-9_-]{0,63}$/u.test(goal.target?.trim()??'');
+const cooperationGoal=(goal:Goal)=>/守约协作(?:证书|考试|实操)/u.test(goal.text);
+const cooperationHint='本场考证，晋级另核。服务端还缺协作凭证，需开考后救起倒地队友，或与队友共同通过一层试炼。普通副本结算不能抵扣，完成后查 guild.exam.status，待 ready 再交卷。';
+function awaitingCooperation(r:Row){
+  const d=r.requirements;
+  return r.examId==='cooperation_basic'&&r.purpose==='certificate'&&r.evaluationPolicy==='two_track_v1'
+    &&r.state==='active'&&r.canSubmit===false&&r.reason==='awaiting_contract'
+    &&obj(d)&&d.id===r.examId&&d.enabled===true&&d.allProofs===false
+    &&Array.isArray(d.proofs)&&d.proofs.length===2&&d.proofs.includes('rescue')&&d.proofs.includes('party_clear')
+    &&Array.isArray(r.practiceProofs)&&r.practiceProofs.length===0
+    &&Array.isArray(r.missingPracticeProofs)&&r.missingPracticeProofs.includes('rescue')&&r.missingPracticeProofs.includes('party_clear');
+}
 function goalKind(goal:Goal):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
   if(/trial_tower|试炼塔/.test(value))return 'trial';
@@ -185,18 +196,20 @@ export class RpgProgress {
       const runId=id(r.runId);
       const expiresAt=time(r.expiresAt)??time(r.deadlineAt);
       const reason=id(r.reason);
-      const blockedBy=id(r.blockedBy)??(reason&&!['ok','observed','completed','passed'].includes(reason)?reason:null);
+      const filed=wire[1]==='GUILD_EXAM'&&shelterCertificate(r,now);
+      const blockedBy=id(r.blockedBy)??(!filed&&reason&&!['ok','observed','completed','passed'].includes(reason)?reason:null);
       const fields=counters(r,kind);
-      // "submitted", "available", "ready" and a historical result are never acceptance.
+      // A submission flag alone is never evidence of acceptance.
       const verified=!!(id(r.phase)??id(r.state))&&!!runId&&(!expiresAt||expiresAt>now)&&!blockedBy&&!fields.issuer&&r.durableConfirmed!==false&&
-        (!r.state||r.state===phase)&&!(fields.progress!==undefined&&fields.target!==undefined&&fields.progress<fields.target)&&
-        (kind==='exam'?phase==='passed'&&r.reason!=='timeout'&&!fields.missingProofs?.length&&r.available!==false:
+        (filed||!r.state||r.state===phase)&&!(fields.progress!==undefined&&fields.target!==undefined&&fields.progress<fields.target)&&
+        (kind==='exam'?filed||phase==='passed'&&r.reason!=='timeout'&&!fields.missingProofs?.length&&r.available!==false:
           phase==='completed'&&r.durableConfirmed===true);
       // Only the player's status receipt can override a deadline copied into a goal.
       const started=time(r.startedAt);
-      const liveExam=wire[1]==='GUILD_EXAM'&&r.available===true&&!!runId&&!!expiresAt&&expiresAt>now&&
+      const liveExam=wire[1]==='GUILD_EXAM'&&r.available===true&&!!runId&&(expiresAt?expiresAt>now:untimedShelterStatus(r))&&
         (r.state==='active'||r.state==='ready')&&!!started&&started<=now&&!inactive.has(phase);
       const row={kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,...(liveExam?{liveExam:true}:{}),
+        ...(liveExam&&awaitingCooperation(r)?{needsCooperation:true}:{}),
         ...(wire[1]==='GUILD_EXAM'&&started&&started<=now?{startedAt:started}:{}),
         ...(page&&id(r.journalState)?{journalState:String(r.journalState)}:{}),
         blockedBy,next:cmd(r.nextCommand),reward:reward(r),verified};
@@ -334,7 +347,7 @@ export class RpgProgress {
       (r.floor?' 第'+r.floor+'层':'')+' '+r.phase+(r.verified?' 已验':'')+
       (r.issuer?' 本人发布，等接单者交付':'')+(r.progress===undefined?'':' 进度'+r.progress+'/'+(r.target??'?'))+
       (r.currentStage?' 当前'+r.currentStage:r.stage===undefined?'':' 第'+r.stage+'/'+(r.stages??'?')+'段')+
-      (r.remainingMobs===undefined?'':' 余怪'+r.remainingMobs)+(r.canSubmit===false?' 不可提交':r.canSubmit?' 可提交':'')+
+      (r.remainingMobs===undefined?'':' 余怪'+r.remainingMobs)+(r.verified?'':r.canSubmit===false?' 不可提交':r.canSubmit?' 可提交':'')+
       (r.blockedBy?' 阻碍 '+r.blockedBy:'')+
       (r.kind==='exam'&&inactive.has(r.phase)?' 原考试已失效，撤下旧场次续建计划；先查 guild.exam.status，蓝图名不能当考题 ID。':'')+
       (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+nextCue(r,rows,focus)).join('\n');
@@ -357,7 +370,7 @@ export class RpgProgress {
     return !!(kind&&original.evidenceScope&&!original.evidenceScope.startsWith(kind+':'));
   }
   examContinuity(rows:Progress[],goals:readonly (Goal & {slot:number;evidenceScope?:string;status?:string})[]){
-    const exams=rows.filter(r=>r.kind==='exam'&&r.runId&&!inactive.has(r.phase)&&!r.verified);
+    const exams=rows.filter(r=>r.kind==='exam'&&r.runId&&!inactive.has(r.phase)&&!['submitted','complete'].includes(r.phase)&&!r.verified);
     const existing=goals.filter(g=>goalKind(g)==='exam');
     if(exams.length!==1){
       const stale=existing.find(g=>this.revisionConflict(g,g));
@@ -367,8 +380,9 @@ export class RpgProgress {
     const binding=attemptScope(this.world,'exam',row.id,run);
     const conflicts=existing.filter(g=>g.evidenceScope&&g.evidenceScope!==binding);
     const current=existing.find(g=>g.evidenceScope===binding);
-    const deadline=row.liveExam&&row.expiresAt?examDeadline(row.expiresAt):'';
+    const deadline=row.liveExam?(row.expiresAt?examDeadline(row.expiresAt):'不限时'):'';
     return '[考试现场] '+(deadline?'服务端本场'+deadline+'。目标若写“已过期”，以本场回执为准。':'')+row.id+' @'+run.slice(0,12)+' '+row.phase+'，勿重复报名。'
+      +(row.needsCooperation?cooperationHint:'')
       +(conflicts.length?'#'+conflicts.map(g=>g.slot).join('/#')+' 绑定其他场次，勿继承旧阻塞或成绩。':'')
       +(current?'本场已登记 #'+current.slot+'，勿重建。'+(current.status==='blocked'?'核实障碍已解除才用 resume。':'')
       :conflicts.length?'核对 guild.exam.status，未登记才单列本场。':'');
@@ -398,6 +412,12 @@ export class RpgProgress {
   }
   rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now(),checkpoint?:GoalCheckpoint){
     const kind=goalKind(goal);
+    // A plain-language certificate checklist can exist without a board binding.
+    // Only the current unmet server proof contradicts this specific checkpoint.
+    if(action==='milestone'&&(cooperationGoal(goal)||goal.target==='guild.exam.cooperation_basic')
+      &&/(?:共同|组队|同场).{0,12}(?:通关|通过).{0,8}试炼|救起倒地队友|协作凭证|交卷拿证/u.test(checkpoint?.do??milestone??'')
+      &&this.facts(trial,now).some(r=>r.liveExam&&r.needsCooperation&&r.runId
+        &&(!binding||binding===attemptScope(this.world,'exam',r.id,r.runId))))return cooperationHint;
     if(!kind)return null;
     const text=action==='done'?goal.text:milestone??'';
     if(kind==='trial'&&action==='milestone'&&

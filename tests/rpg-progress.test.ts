@@ -79,6 +79,26 @@ it('rejects stale, expired, quoted or mismatched evidence and distinguishes subm
  expect(r.rejection(goal,'done',none,undefined,undefined,2050)).toBeNull();
  expect(r.facts(none,200000)).toEqual([]);
 });
+it('keeps an outstanding cooperation certificate separate from a dungeon result and a promotion',()=>{
+ const r=create(),goal={kind:'quest',text:'考下守约协作证书晋升白银 III',at:1100};
+ const sample={...exam,examId:'cooperation_basic',purpose:'certificate',state:'active',startedAt:1000,
+   evaluationPolicy:'two_track_v1',reason:'awaiting_contract',canSubmit:false,practiceProofs:[],
+   missingPracticeProofs:['party_clear','rescue'],requirements:{id:'cooperation_basic',enabled:true,
+     allProofs:false,proofs:['rescue','party_clear']}};
+ r.observe('MC_GUILD_EXAM '+JSON.stringify(sample),'me',uuid,1200);
+ const task='共同通关一层试炼或救起倒地队友';
+ const claim='共同通关亡灵墓穴副本，服务端显示已结算';
+ expect(r.examContinuity(r.facts(none,1201),[])).toContain('本场考证，晋级另核');
+ expect(r.rejection(goal,'milestone',none,task+' '+claim,undefined,1201,
+   {do:task,judgment:'考试状态出现对应协作凭证',claim})).toContain('普通副本结算不能抵扣');
+ expect(r.rejection(goal,'milestone',none,'备好护甲和口粮',undefined,1201)).toBeNull();
+ expect(r.scope({...goal,at:999},none,1201)).toBeUndefined();
+ expect(r.examContinuity(r.facts(none,3001),[])).not.toContain('本场考证');
+ expect(r.rejection(goal,'milestone',none,task,undefined,3001)).toBeNull();
+ r.observe('MC_GUILD_EXAM '+JSON.stringify({...sample,state:'ready',canSubmit:true,practiceProofs:['rescue']}),'me',uuid,1600);
+ expect(r.examContinuity(r.facts(none,1601),[])).not.toContain('还缺协作凭证');
+ expect(r.rejection(goal,'milestone',none,task,undefined,1601)).toBeNull();
+});
 it('ties a durable task result to subject, exact run and sequence, clearing when leaving a world',()=>{
  const r=create(),goal={kind:'contract',target:'repair',text:'交付公会委托'};
  const feed=(v={})=>r.observe('MC_TASK_STATE '+JSON.stringify({...task,...v}),'me',uuid,1500);

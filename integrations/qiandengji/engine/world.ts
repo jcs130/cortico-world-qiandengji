@@ -4,6 +4,7 @@ import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
+import { PendingPurchases } from './pending-purchases.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing } from './housing.ts';
@@ -72,6 +73,7 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly housing = new Housing();
   private readonly stations = new StationRecovery();
   private readonly stashMaterials = new StashMaterials();
+  private readonly pendingPurchases = new PendingPurchases();
   private housingViewer(){
     const bot=this.bridge?.bot;
     if(!bot || !this.bridge?.connected || !this.bridge.connectionState?.ready)return;
@@ -119,6 +121,7 @@ protected readonly trialSearch = new TrialSearchState();
     return activeShelter(card)&&card.selected&&!card.selected.missing.length?[card.selected.key]:[];
   }
   private completedShelter(card:Card & {run:string}){
+    if(card.bedRule)return;
     const now=Date.now();
     const sites=this.blueprints.listBindings().filter(s=>s.startedAt!=null&&s.startedAt>=card.started&&s.startedAt<=now
       &&s.totalCells>0&&s.matchedCells===s.totalCells);
@@ -162,7 +165,7 @@ protected readonly trialSearch = new TrialSearchState();
       +'用 build 补装，勿用 use。'+(hint?'候选位置先勘查。'+hint:'')+' 装后查 guild.exam.status。';
   }
   private shelterCue(card:Card,includeCatalog=false){
-    if(!activeShelter(card))return examCue(card);
+    if(!activeShelter(card)||card.bedRule)return examCue(card);
     const finish=this.finishCue(card);
     if(finish)return finish;
     const keys:string[]=[];
@@ -190,6 +193,10 @@ protected readonly trialSearch = new TrialSearchState();
 
   protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal):Promise<ToolOutcome>{
     const result=await super.queryServer(args,signal);
+    if(!result.failed&&result.data?.phase==='replied'&&args.query==='housing.status'){
+      const home=this.housing.brief(this.housingViewer());
+      if(home)return {...result,text:home+'\n'+result.text};
+    }
     if(result.failed||result.data?.phase!=='replied'||!(args.query==='guild.exam.status'||
       (args.query==='guild.exam.info'&&Array.isArray(args.arguments)&&args.arguments[0]==='shelter_basic')))return result;
     const card=this.shelterCard();
@@ -202,8 +209,9 @@ protected readonly trialSearch = new TrialSearchState();
     this.syncRealm();
     const d=this.blueprints.get(key);
     if(!d)return;
-    const fit=this.shelterFit(key)!;
     const card=this.shelterCard();
+    if(card?.bedRule||card?.phase==='filed')return examCue(card);
+    const fit=this.shelterFit(key)!;
     if(activeShelter(card)&&fit.missing.length){
       const finish=this.finishCue(card);
       if(finish)return finish;
@@ -225,7 +233,7 @@ protected readonly trialSearch = new TrialSearchState();
 
   protected override setBlueprint(args:Record<string,unknown>):ToolOutcome{
     const card=this.shelterCard();
-    if(!card||card.phase==='ready'){
+    if(!card||card.phase==='ready'||card.phase==='filed'){
       const outcome=super.setBlueprint(args);
       const cue=!card&&(args.prep||args.inspect||args.replace_material)?this.pendingShelterCue():null;
       return cue?{...outcome,text:cue+'\n'+outcome.text}:outcome;
@@ -247,7 +255,7 @@ protected readonly trialSearch = new TrialSearchState();
       outcome=super.setBlueprint({save:{...plan,key,name:label.name===undefined?plan.name:label.name}});
     }else outcome=super.setBlueprint(args);
     if(outcome.failed)return label&&activeShelter(card)?{...outcome,text:outcome.text+'\n'+this.shelterCue({...card,selected:undefined})}:outcome;
-    if(!card.detail)return {...outcome,text:examCue(card)+'\n'+outcome.text};
+    if(!card.detail||card.bedRule)return {...outcome,text:examCue(card)+'\n'+outcome.text};
     if(record(args.catalog)){
       const tip=choices(typeof args.catalog.query==='string'?args.catalog.query:undefined);
       return {...outcome,text:examCue(card)+'\n'+tip+'\n'+outcome.text};
@@ -265,13 +273,19 @@ protected readonly trialSearch = new TrialSearchState();
     return outcome;
   }
 
+  // Optional on older SDKs. Only the live owner/world grant supplies a grade.
+  protected extensionResidentialGrade(){
+    const grade=this.housing?.grade(this.housingViewer());
+    return grade?{...grade,margin:2}:undefined;
+  }
+  private housingDesign(key:string){
+    this.syncRealm();
+    const d=this.blueprints.get(key);
+    return d?{size:d.blueprint.size_xyz,anchor:this.blueprints.binding(key)?.anchor}:undefined;
+  }
   private checkHousing(steps:readonly SkillCall[],projectChest?:unknown){
     if (!steps.some(s=>(s.skill==='build'||s.skill==='level')&&!s.dryRun))return null;
-    return this.housing.admit(steps,this.housingViewer(),key=>{
-      this.syncRealm();
-      const d=this.blueprints.get(key);
-      return d?{size:d.blueprint.size_xyz,anchor:this.blueprints.binding(key)?.anchor}:undefined;
-    },Date.now(),projectChest);
+    return this.housing.admit(steps,this.housingViewer(),key=>this.housingDesign(key),Date.now(),projectChest);
   }
   private coBuildHere(){
     const bot=this.bridge?.bot;
@@ -395,7 +409,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return storeAdmission(command, () => this.materialReservations(), this.bridge?.bot);
   }
   protected extensionCommandAdmission(command: string) {
-    const denied = this.checkStore(command);
+    const denied = this.checkStore(command)
+      ?? (/^\s*\/mycli +trade +shop +buy\b/i.test(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
     if (!denied) this.stashMaterials?.dispatch(command);
     return denied;
   }
@@ -833,6 +848,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     return false;
   }
   protected override extensionServerFeedback(text: string): void {
+    if (text.startsWith('MC_STASH_TAKE ') || text.startsWith('【购买成功】') || text.includes('；购买 /mycli trade shop buy '))
+      this.pendingPurchases?.feedback(text,this.housingViewer());
     if (text.startsWith('MC_')) this.stashMaterials?.feedback(text, this.housingViewer());
     if (text.startsWith('MC_GUILD_EXAM ')&&this.shelterExam){
       this.shelterExam.observe(text,this.housingViewer(),this.bridge?.bot?.username??'');
@@ -1141,12 +1158,14 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.initialPage?.abort.abort();
     this.initialPage = undefined;
     this.examPage = undefined;
+    this.pendingPurchases?.clear();
     this.stashMaterials?.clear();
     this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset();
     this.resetChatPolicy(refresh?this.bridge?.bot??undefined:undefined);
     const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null);
   }
   protected override attachExtension(bot: Bot) {
+    this.pendingPurchases?.clear();
     this.stashMaterials?.clear();
     this.housing?.clear();
     this.voiceBindings?.close();
@@ -1221,9 +1240,15 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionAdmissionNote(steps: readonly SkillCall[]): string | null {
     for(const step of steps){
+      if((step.skill==='build'||step.skill==='level')&&step.dryRun&&'blueprint' in step&&step.blueprint){
+        const issue=this.housing.preview(step,this.housingViewer(),this.housingDesign(step.blueprint));
+        if(issue)return issue;
+      }
+    }
+    for(const step of steps){
       if((step.skill==='build'||step.skill==='level')&&'blueprint' in step&&step.blueprint){
         const card=this.shelterCard();
-        if(card&&card.phase!=='ready')return card.detail?this.roomPreview(step.blueprint)??null:examCue(card);
+        if(card&&card.phase!=='ready'&&card.phase!=='filed')return card.detail?this.roomPreview(step.blueprint)??null:examCue(card);
         const cue=!card&&this.pendingShelterCue();
         if(cue)return cue;
       }

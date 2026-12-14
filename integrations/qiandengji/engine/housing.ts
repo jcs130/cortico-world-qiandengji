@@ -3,7 +3,9 @@ import type { SkillCall } from 'agent-mc-world/extension';
 type Point = readonly [number, number, number];
 type Design = { size: readonly number[]; anchor?: readonly number[] | null };
 type Viewer = { ownerUuid: string; worldKey: string; revision: number; connection: number };
-type Plot = { plotId: string; min: Point; max: Point; validUntil: number | null };
+type Grade = {groundBlockY:number;standingY:number};
+type Plot = { plotId: string; min: Point; max: Point; validUntil: number | null;
+  grade?:Grade; entrance?:{position:Point;insideBounds:boolean} };
 type Row = Record<string, unknown>;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const point = (p: unknown): p is Point => Array.isArray(p) && p.length === 3 && p.every(Number.isSafeInteger);
@@ -22,11 +24,17 @@ export function housingReply(text: string, ownerUuid?: string): Row | null {
       || typeof d.status !== 'string' || !/^[a-z_]{1,48}$/.test(d.status)) return null;
   if (d.status !== 'assigned') return d;
   const { min, max } = d;
-  if (d.purpose !== 'residence' || typeof d.worldKey !== 'string' || !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(d.worldKey)
+  if (d.purpose !== 'residence' || (d.boundsInclusive!==undefined&&d.boundsInclusive!==true)
+      || typeof d.worldKey !== 'string' || !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(d.worldKey)
       || typeof d.plotId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,96}$/.test(d.plotId)
       || !point(min) || !point(max) || min.some((v,i) => v > max[i])
       || !(d.validUntil === null || Number.isSafeInteger(d.validUntil))) return null;
   return d;
+}
+
+function gradeNote(plot:Plot){
+  const grade=plot.grade;
+  return grade?'服务端地面块 Y='+grade.groundBlockY+'，站立层 Y='+grade.standingY+'。到场实测地基，勿把站立层当现成地面。':'';
 }
 
 const faceDelta: Record<string,Point> = {
@@ -54,7 +62,7 @@ function blueprintRefusal(step: Build, plot: Plot, bp: Design | undefined): stri
   if (x0>x1 || z0>z1 || plot.min[1]+depth>plot.max[1]-rise) return space+'地块容不下当前施工范围，先缩小设计或改选合适蓝图。';
   const x=x0+Math.floor((x1-x0)/2), z=z0+Math.floor((z1-z0)/2);
   return space+'蓝图锚点 X∈['+x0+','+x1+']，Z∈['+z0+','+z1+']。建议 X='+x+'、Z='+z+
-    '，Y 到场实测再定。先 dryRun 复核，勿直接确认。已有绑定换址须用新 at 和原 rebindFrom。';
+    (plot.grade?'。'+gradeNote(plot):'，Y 到场实测再定。')+'先 dryRun 复核，勿直接确认。已有绑定换址须用新 at 和原 rebindFrom。';
 }
 
 // Relative anchors resolve at execution time. Arcs may extend beyond the
@@ -82,7 +90,15 @@ export class Housing {
     this.clear();
     const d=housingReply(text,viewer?.ownerUuid);
     if (!viewer || !d || d.status!=='assigned' || d.worldKey!==viewer.worldKey) return;
-    this.last={viewer:{...viewer},plot:d as Plot,at:now};
+    const {min,max,plotId,validUntil}=d as Plot;
+    const plot:Plot={min,max,plotId,validUntil};
+    const {groundBlockY,standingY}=d;
+    if(typeof groundBlockY==='number'&&Number.isSafeInteger(groundBlockY)&&standingY===groundBlockY+1
+      &&groundBlockY>=min[1]&&standingY<=max[1])plot.grade={groundBlockY,standingY};
+    const entry=d.entrance as Row|undefined,p=entry?.position;
+    if(point(p)&&entry?.insideBounds===contains(plot,p)&&p[1]>=min[1]&&p[1]<=max[1]
+      &&[0,2].every(i=>p[i]>=min[i]-1&&p[i]<=max[i]+1))plot.entrance={position:p,insideBounds:entry.insideBounds};
+    this.last={viewer:{...viewer},plot,at:now};
   }
 
   private current(viewer:Viewer|undefined, now:number){
@@ -92,14 +108,30 @@ export class Housing {
     return grant.plot;
   }
 
+  grade(viewer:Viewer|undefined,now=Date.now()){
+    const plot=this.current(viewer,now);
+    if(!plot?.grade)return;
+    return {min:[...plot.min],max:[...plot.max],...plot.grade};
+  }
+
   brief(viewer:Viewer|undefined,now=Date.now()){
     const plot=this.current(viewer,now);
     if (!plot) return;
     // Legal vertical bounds do not measure terrain. Give a horizontal approach,
     // never derive a foundation height from the corners of a protection volume.
     const centre = [0,2].map(i => Math.floor((plot.min[i]+plot.max[i])/2));
-    return '[本人住宅] '+plot.plotId+' '+viewer!.worldKey+'。二维 goto at:['+centre+'] 仅供返程，蓝图按角点定位，到场实测地表再定地基。'
+    const approach=plot.entrance?'入口 goto at:['+plot.entrance.position+']'+(plot.entrance.insideBounds?'':' 在地块外')+'，仅供返程，勿在入口施工。'
+      :'二维 goto at:['+centre+'] 仅供返程。';
+    return '[本人住宅] '+plot.plotId+' '+viewer!.worldKey+'。'+approach+(gradeNote(plot)||'到场实测地表再定地基。')+'蓝图按最小角定位。'
       +'地权边界 ['+plot.min+'] 至 ['+plot.max+']，下界不是地面，勿朝下界挖。四周留 2 格，下留 3 格。房号和范围写入目标，验收另查。';
+  }
+
+  preview(step:Build, viewer:Viewer|undefined, design:Design|undefined,now=Date.now()){
+    if(!step.dryRun||!('blueprint' in step)||!step.blueprint)return;
+    const plot=this.current(viewer,now);
+    if(!plot)return '试算不授予施工权。'+refresh;
+    const issue=blueprintRefusal(step,plot,design);
+    return issue?'仅试算，当前落点未通过本人住宅施工范围检查。'+issue:undefined;
   }
 
   admit(steps:readonly SkillCall[], viewer:Viewer|undefined, design:(key:string)=>Design|undefined,
