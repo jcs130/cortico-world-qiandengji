@@ -1229,7 +1229,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.stations?.observe(report,this.housingViewer(),this.bridge?.bot??undefined,Date.now());
     }
   }
-  protected override windowReadout(){
+  protected override windowReadout(): ReturnType<TacticalMinecraftWorld['windowReadout']> {
     const result=super.windowReadout();
     const page=stashPage(result.data.title);
     return page ? {...result,text:stashWindowHint(page)+'\n'+result.text} : result;
