@@ -67,7 +67,7 @@ const fittings={
 const fixtureName={bed:'完整床',door:'双格门',window:'外窗玻璃'};
 // The published minimum peer predates goal adjustment. Older SDKs stay passive.
 type GoalPort={
-  goalAdjustment?:(now:number)=>{phase:string;cue:string;partner?:string}|undefined;
+  goalAdjustment?:(now:number)=>{phase:string;cue:string;partner?:string;shortfalls?:number}|undefined;
   noteGoalContact?:(account:string)=>void;
   noteGoalShortfall?:(run:string)=>void;
 };
@@ -432,6 +432,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const contract=this.progressHere()?.cooperation(now),who=this.cooperationIdentity();
     const bot=this.bridge?.bot;
     if(!bot||!contract||!who||contract.stale)return;
+    if(contract.companionWitness===true)return;
     const trial=this.trialSearch.facts(now);
     const busy=trial.fresh&&'participant' in trial&&trial.participant===true&&trial.active===true;
     const goals=this.goalTable().list;
@@ -439,7 +440,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const online=Object.values(bot.players??{}).map(p=>p.uuid);
     const confirmed=this.cooperationParty.together(who.scope,now,online)?2:this.cooperationParty.players(who.scope,now,online);
     return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,
-      label:'守约协作·已核在线队员（含自己）',
+      label:contract.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）',
       invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
       verify:'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
@@ -495,13 +496,18 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const decision=(this as unknown as GoalPort).goalAdjustment?.(now);
     if(!decision)return null;
     if(decision.phase==='engaged')return '本人仍在本轮试炼中，不重复开场。';
+    // Newer servers can credit a witnessed native partner independently of
+    // player headcount. Permit that deliberate route, not repeated solo starts.
+    if(contract.companionWitness===false&&!decision.shortfalls&&goals.some(g=>g.status!=='paused'
+      &&g.status!=='blocked'&&/(?:伙伴|女仆).{0,16}(?:参战|清层|试炼)|试炼.{0,16}(?:伙伴|女仆)/u.test(g.text)))return null;
     const who=this.cooperationIdentity();
     if(decision.phase==='ready'){
       if(who&&this.cooperationParty.together(who.scope,now,Object.values(this.bridge?.bot?.players??{}).map(p=>p.uuid)))return null;
       return '组队不等于到场。两人都上集合平台后查 mc_query trial.status，确认名单至少两人可入场再开。未到先做别的。';
     }
     this.readPartyOnce();
-    return '未开场。女仆不占参赛玩家名额。'+decision.cue+' 队友到场后查 /mycli social party status --json；独立练习须另列明确的单人试炼目标。';
+    const why=contract.companionWitness===false?'伙伴仅跟随不算协作，需有同场参战及清场凭证。':'女仆不占参赛玩家名额。';
+    return '未开场。'+why+decision.cue+' 队友到场后查 /mycli social party status --json；独立练习须另列明确的单人试炼目标。';
   }
   protected extensionCommandAdmission(command: string) {
     const gate=this.cooperationGate?.(command);
