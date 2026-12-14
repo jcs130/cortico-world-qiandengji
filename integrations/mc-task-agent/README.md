@@ -25,7 +25,11 @@ corepack pnpm --dir $extensions add $world
 
 ### 在可信宿主中绑定其他身体
 
-默认导出沿用现有 Mineflayer 接入。千灯纪继续使用专用资料包。新增的具名工厂需要 SDK 公开导出 `createBodyAdapterWorld`，本仓库锁定的 preview.357 可运行原路径，尝试注入时会明确报错并停止。以下示例用于支持该接口的候选 SDK。
+默认导出沿用现有 Mineflayer 接入，千灯纪继续使用专用资料包。具名工厂要求实际安装的 `agent-mc-world/client` 导出 `createBodyAdapterWorld`。旧 SDK（如 preview.357）仍能运行默认接入，注入其他身体时会明确报错并停止。以下示例适用于支持该接口的 SDK。
+
+离线目录描述默认接入。绑定身体后，以运行时的工具列表和专用环境提示为准。工单进度和终态只在原运行、原绑定和原世界可核实时自动投递。缺少实际世界键或收到换世界事件后，旧工单仍可按原 ID 查询，不能把它当作新世界的进度。执行期间紧急事件仍可唤醒宿主。
+
+独立验包时，在消费项目使用与 Cortico 相同的 `node --import tsx` 加载入口。Node 24 内置的类型剥离不支持直接执行 `node_modules` 里的 TypeScript 文件。
 
 宿主从自己的可信代码传入实现 `agent-mc-body/v1` 的 Numen 或车万女仆适配器。宿主已有的 `context` 和 `host` 使用 Cortico World API 6。服务器 ID 与身体 ID 必须与适配器返回的身份相同。使用自定义服地址和账号划分本地档案，实际连接由适配器建立。无需再次登录，配置文件也不会加载模块。
 

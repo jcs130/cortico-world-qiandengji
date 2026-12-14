@@ -9,7 +9,7 @@ import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
-import { bindHostBody, bodyGuide, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
+import { bindHostBody, bodyDeliveryKey, bodyGuide, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
@@ -48,6 +48,7 @@ function parkedBoat(activity: { mode: string; observedAt: number; parkedBoatId?:
 }
 
 const scopeDocs = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
+const bodyDocs = fileURLToPath(new URL('./BODY_ENV_PROMPT.md', import.meta.url));
 const activityTitles = {
   idle: '等待新事件', delivering: '接收新事件', model: '正在决定下一步',
   tools: '正在使用工具', backoff: '等待模型重试', handoff: '整理上下文',
@@ -221,7 +222,7 @@ const definition = (hostBody?: HostBody) => ({
       recovery?:ReturnType<typeof createRecovery>;
       combatDriver?: HostCombatDriver | null;
       worker?: MinecraftTaskWorker;
-      workerOrigin?: { id: string; scope: MinecraftScope };
+      workerOrigin?: { id: string; scope: MinecraftScope; boundary?: string };
       workerHost?: Parameters<World['start']>[0];
       desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
@@ -241,9 +242,15 @@ const definition = (hostBody?: HostBody) => ({
       const key = args[1]?.world?.key;
       return hostBody && key ? { ...scope, world: key } : scope;
     }
-    function sameWorkerWorld(origin: MinecraftScope | undefined, current: MinecraftScope, body: MinecraftAgentClient) {
-      if (!origin || origin.scope !== current.scope || origin.world !== current.world) return false;
-      return hostBody ? body.status().connection?.ready === true : Boolean(current.world);
+    function sameWorkerWorld(origin: ActiveBody['workerOrigin'], current: MinecraftScope, status: ReturnType<MinecraftAgentClient['status']>) {
+      if (!origin || !current.world || origin.scope.scope !== current.scope || origin.scope.world !== current.world) return false;
+      return !hostBody || Boolean(origin.boundary && origin.boundary === bodyDeliveryKey(status));
+    }
+    function currentWorker(scope: MinecraftScope, status: ReturnType<MinecraftAgentClient['status']>) {
+      const summary = active?.worker?.activeSummary();
+      if (!hostBody || !summary) return summary;
+      const origin = active?.workerOrigin;
+      return origin?.id === summary.id && sameWorkerWorld(origin, scope, status) ? summary : undefined;
     }
     let lastAckRead = -Infinity;
     let helpWindow = new ToolHelpWindow();
@@ -317,7 +324,7 @@ const definition = (hostBody?: HostBody) => ({
               return null;
             }
             const parts = { ...rawParts };
-            const workerSummary = active?.worker?.activeSummary() ?? null;
+            const workerSummary = currentWorker(scope, status);
             if (workerSummary) {
               parts.worker = personalActivity(workerSummary.goal, workerSummary.stepCount, workerSummary.lastStep);
               if (parts.place) parts.place = parts.place.replace('我站着没动', '我暂时没挪位置');
@@ -404,16 +411,20 @@ const definition = (hostBody?: HostBody) => ({
         eventObservers: [(event, facts) => {
           if (!current() || event.run !== body.journal.run) return;
           const normalized = hostBody ? hostBodyEvent(event) : packHostEvent(event, serverPack);
+          // A body dimension event invalidates prior context. Its payload is
+          // never authoritative for the next level, which comes from facts().
+          const bodyTransition = hostBody && event.type === 'minecraft.dimension';
           const transition = nativeWorldTransition(normalized);
           if ((normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method')
               && normalized.execution?.terminal) observations.reset();
-          if (transition) {
+          if (transition || bodyTransition) {
+            if (bodyTransition && active?.workerOrigin) active.workerOrigin.boundary = undefined;
             recovery?.reset();
             recentLessons.clear();
             if (active) { active.publicQuietUntil = 0; active.chatEpoch = (active.chatEpoch ?? 0) + 1; }
             const at = Date.parse(event.ts);
             if (Number.isFinite(at) && (!presenceTransition || at >= presenceTransition.at)) {
-              presenceTransition = { key: transition.to, at };
+              presenceTransition = { key: transition?.to ?? null, at };
             }
             transitionResample = undefined;
             pendingScene = undefined;
@@ -444,7 +455,8 @@ const definition = (hostBody?: HostBody) => ({
               || Boolean(normalized.execution && active?.worker?.ownsExecution(normalized.execution.kind, normalized.execution.id));
             const suppressWorkerSubstep = workerOwned && (normalized.type === 'minecraft.task' || normalized.type === 'minecraft.method');
             const workerRunning = Boolean(active?.worker?.activeSummary());
-            const isCriticalSurvival = /掉血|濒死|阵亡|死亡|岩浆|溺水|窒息|苦力怕要炸|\[反射\]/u.test(observation.text);
+            const isCriticalSurvival = observation.trigger === 'interrupt'
+              || /掉血|濒死|阵亡|死亡|岩浆|溺水|窒息|苦力怕要炸|\[反射\]/u.test(observation.text);
             if (isCriticalSurvival) observations.reset();
             let applied;
             if(recovery && !suppressWorkerSubstep && observation.deliver!==false && normalized.type==='minecraft.task'
@@ -453,7 +465,7 @@ const definition = (hostBody?: HostBody) => ({
               catch { log.warn('Recovery probe skipped. Primary task receipt retained.'); }
             }
             const effectiveTrigger = workerRunning && normalized.type === 'minecraft.event'
-              && !transition && !isCriticalSurvival && observation.trigger !== 'piggyback'
+              && !transition && !bodyTransition && !isCriticalSurvival && observation.trigger !== 'piggyback'
               ? 'piggyback' : observation.trigger;
             if (!suppressWorkerSubstep && observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
             void worldHost.pushEvent({
@@ -507,8 +519,9 @@ const definition = (hostBody?: HostBody) => ({
           if (event.type === 'minecraft.task_agent.accepted') {
             const meta = event.meta as { goal?: string; resumed?: boolean };
             const goalText = typeof meta.goal === 'string' && meta.goal.trim() ? meta.goal.trim().slice(0, 120) : '手头的事';
-            const scope = observedScope(instanceScope, body.status().facts);
-            instance.workerOrigin = { id: event.taskId, scope };
+            const status = body.status();
+            const scope = observedScope(instanceScope, status.facts);
+            instance.workerOrigin = { id: event.taskId, scope, boundary: hostBody ? bodyDeliveryKey(status) : undefined };
             armScene(scope.world, event.ts, false, true);
             void worldHost.pushEvent({
               type: OBSERVATION,
@@ -526,8 +539,9 @@ const definition = (hostBody?: HostBody) => ({
           const isMilestone = (meta.stage === 'terminal' || (meta.stage === 'returned' && !meta.step?.execution))
             && typeof meta.stepCount === 'number' && meta.stepCount > 0 && meta.stepCount % 4 === 0;
           if (!isMilestone && !meta.steered) return;
-          const scope = observedScope(instanceScope, body.status().facts);
-          if (instance.workerOrigin?.id !== event.taskId || !sameWorkerWorld(instance.workerOrigin.scope, scope, body)) return;
+          const status = body.status();
+          const scope = observedScope(instanceScope, status.facts);
+          if (instance.workerOrigin?.id !== event.taskId || !sameWorkerWorld(instance.workerOrigin, scope, status)) return;
           armScene(scope.world, event.ts, false, false);
           const msg = meta.steered
             ? `[正在做任务] 我调整了做法：${meta.steered.slice(0, 140)}`
@@ -568,10 +582,11 @@ const definition = (hostBody?: HostBody) => ({
           lastScene = undefined;
           transitionResample = undefined;
         } else if (!pendingScene && !transitionResample) {
-          const key = observedScope(instanceScope, status.facts).world;
+          const scope = observedScope(instanceScope, status.facts);
+          const key = scope.world;
           const previous = key && lastScene?.key === key ? lastScene.parts.travelOptions : undefined;
           const previousWorker = key && lastScene?.key === key ? lastScene.parts.worker : undefined;
-          const hasWorker = Boolean(worker?.activeSummary());
+          const hasWorker = Boolean(currentWorker(scope, status));
           if (key && ((previousWorker !== undefined) !== hasWorker)) {
             armScene(key, undefined, false, true);
           } else if (key && (previous || status.facts?.parts?.some(part => part.key === 'travelOptions'))) {
@@ -751,8 +766,14 @@ const definition = (hostBody?: HostBody) => ({
         const status = active?.body.status();
         if (!active || !status?.connection?.ready) return currentHandoff(undefined,null);
         const scope = observedScope(active.scope,status.facts);
-        return currentHandoff(scope, currentSceneParts(status.facts,Date.now() - 10_000),
-          active.worker?.activeSummary()?.goal);
+        const after = Date.now() - 10_000;
+        const work = currentWorker(scope, status)?.goal;
+        // A companion may publish an SDK observation without Mineflayer
+        // decision facts. Carry just the checked worker goal in that case.
+        const observed = status.facts?.experience?.observation?.at;
+        const parts = currentSceneParts(status.facts, after)
+          ?? (hostBody && work && observed && Date.parse(observed) >= after ? {} : null);
+        return currentHandoff(scope, parts, work);
       },
       disclosureSceneHint: () => {
         const body: (MinecraftAgentClient & SceneHintSource) | undefined = active?.body;
@@ -760,7 +781,7 @@ const definition = (hostBody?: HostBody) => ({
       },
       envPromptRevision: () => `${active?.scope.scope ?? ''}|${active?.scope.scopeLabel ?? ''}|${active?.serverPack ?? ''}|${active?.publicServerAddress ?? ''}`,
       envPromptVars: () => {
-        const serverAddressLine = !active
+        const serverAddressLine = !active || hostBody
           ? ''
           : active.publicServerAddress
             ? ` Public join address: ${active.publicServerAddress}.`
@@ -839,7 +860,7 @@ const definition = (hostBody?: HostBody) => ({
           },
           promptDocs: [{
             key: 'worlds.mc-task-agent.envPrompt', title: 'Minecraft World', description: 'Scope and game tool contract.',
-            path: scopeDocs, role: 'envPrompt',
+            path: hostBody ? bodyDocs : scopeDocs, role: 'envPrompt',
           }],
         };
       },
@@ -991,11 +1012,11 @@ const definition = (hostBody?: HostBody) => ({
             currentRun: () => instance.body.journal.run,
             onSettled: (id, result) => {
               if (active !== instance || !instance.workerHost) return;
-              const facts = instance.body.status().facts;
-              const currentScope = observedScope(instance.scope, facts);
-              const origin = instance.workerOrigin?.id === id ? instance.workerOrigin.scope : undefined;
-              const scope = origin ?? instance.scope;
-              const sameWorld = sameWorkerWorld(origin, currentScope, instance.body);
+              const status = instance.body.status();
+              const currentScope = observedScope(instance.scope, status.facts);
+              const origin = instance.workerOrigin?.id === id ? instance.workerOrigin : undefined;
+              const scope = origin?.scope ?? instance.scope;
+              const sameWorld = sameWorkerWorld(origin, currentScope, status);
               const summary = result.summary.replace(/\s+/gu, ' ').slice(0, 420);
               const rep = result.report;
               const lines: string[] = [];

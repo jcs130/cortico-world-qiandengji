@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import * as sdk from 'agent-mc-world/client';
 import definition, { createMinecraftTaskWorld } from '../src/index.ts';
-import { legacyTicketError, workerPolicy } from '../src/host-body.ts';
+import { bodyDeliveryKey, legacyTicketError, workerPolicy } from '../src/host-body.ts';
 
 function temp(t) {
   const path = mkdtempSync(join(tmpdir(), 'cortico-body-'));
@@ -111,9 +111,9 @@ function fixture(t, kind = 'numen', bodyId = 'role-1', dataDir = temp(t)) {
   return {
     binding, events, acts, lookups, open, call, context, host,
     counts: () => ({ spawns, releases, stops }),
-    async emit(kind, data = {}, text = kind) {
+    async emit(kind, data = {}, text = kind, severity = 2) {
       done = kind === 'action_result';
-      listener({ kind, at: new Date().toISOString(), bodyKind: adapter.kind, bodyId, severity: 2, data, text });
+      listener({ kind, at: new Date().toISOString(), bodyKind: adapter.kind, bodyId, severity, data, text });
       await setImmediate();
     },
   };
@@ -129,7 +129,28 @@ test('JSON cannot opt into host code and a missing SDK body port never falls bac
   assert.equal(f.counts().spawns, 0);
 });
 
+test('the offline catalog describes the default World without advertising a host-only binding', () => {
+  const catalog = JSON.parse(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'));
+  for (const field of ['tools', 'events']) {
+    assert.deepEqual(catalog[field], JSON.parse(JSON.stringify(definition.describe[field])));
+  }
+  assert.ok(!catalog.tools.some(tool => tool.name === 'mc_body'));
+});
+
 const requiresPort = { skip: sdk.createBodyAdapterWorld ? false : 'requires SDK createBodyAdapterWorld' };
+
+test('worker delivery requires a known level, same level revision and a live lease', () => {
+  const world = { key: 'sandbox:one', dimensionType: 'minecraft:overworld', revision: 1 };
+  const key = (patch, run = 'run-1', ready = true) =>
+    bodyDeliveryKey({ run, connection: { ready }, facts: { world: { ...world, ...patch } } });
+  assert.ok(key());
+  assert.equal(key({ key: null }), undefined);
+  assert.equal(key({}, 'run-1', false), undefined);
+  assert.notEqual(key({ key: 'sandbox:two' }), key());
+  assert.notEqual(key({ revision: 2 }), key());
+  assert.notEqual(key({ instanceId: 'new-instance' }), key());
+  assert.notEqual(key({}, 'run-2'), key());
+});
 
 test('body public mentions and whispers preserve account and channel without granting privileges', requiresPort, async t => {
   const f = fixture(t);
@@ -183,6 +204,8 @@ test('the bound profile rejects a competing pack, alternate driver and identity 
 test('Numen and maid share the SDK port, never a driver, receipt or server toolset', requiresPort, async t => {
   const f = fixture(t);
   const maid = fixture(t, 'maid', 'role-1', f.context.dataDir);
+  const tools = createMinecraftTaskWorld(f.binding).describe.tools.map(tool => tool.name);
+  assert.ok(tools.includes('mc_body') && !tools.includes('mc_do'));
   const world = f.open(), other = maid.open();
   assert.deepEqual(world.tools(), []);
   try {
@@ -190,6 +213,11 @@ test('Numen and maid share the SDK port, never a driver, receipt or server tools
     await world.start(f.host);
     await other.start(maid.host);
     assert.notEqual(world.envPromptVars().scope, other.envPromptVars().scope);
+    assert.equal(world.envPromptVars().serverAddressLine, '');
+    const prompt = readFileSync(world.webUi().promptDocs.find(doc => doc.role === 'envPrompt').path, 'utf8');
+    assert.match(prompt, /{{serverGuide}}/);
+    assert.doesNotMatch(prompt, /mc_do|mc_script/);
+    assert.match(world.envPromptVars().serverGuide, /mc_body/);
     assert.deepEqual(world.tools().map(t => t.name), ['mc_body']);
     assert.deepEqual(other.tools().map(t => t.name), ['mc_body']);
     assert.deepEqual(world.tools()[0].parameters.properties.verb.enum, ['move']);
@@ -260,14 +288,36 @@ test('mc_worker validates, reports, verifies, cancels and reads the original tic
     await setImmediate();
     assert.ok(f.events.some(({ event, options }) => event.meta?.workerTaskId === verified.id
       && event.meta.workerStatus === 'completed' && options?.deliver !== false));
+    const identity = f.binding.adapter.identity;
+    f.binding.adapter.identity = () => ({ ...identity(), world: { ...identity().world, worldKey: null } });
+    const unscoped = await start('worker-unknown-level', []);
+    assert.equal((await ticket('wait', unscoped)).status, 'reported');
+    await setImmediate();
+    assert.ok(f.events.some(({ event, options }) => event.meta?.workerTaskId === unscoped.id
+      && event.meta.workerStatus === 'reported' && options?.deliver === false));
+    f.binding.adapter.identity = identity;
     hold = true;
     const pending = await start('worker-003', []);
     await called.promise;
+    await f.call(world, 'mc_body', { op: 'observe' });
+    assert.match(world.handoffState().pending.join(' '), /arrive/);
+    await f.emit('health', {}, 'routine health update');
+    await f.emit('safety', {}, 'native hazard', 3);
+    await f.emit('dimension', { worldTransition: { to: 'spoofed' } }, 'level changed');
+    const native = type => f.events.findLast(({ event }) => event.meta?.nativeType === 'minecraft.' + type);
+    assert.equal(native('health')?.options?.trigger, 'piggyback');
+    assert.equal(native('safety')?.options?.trigger, 'interrupt');
+    assert.equal(native('dimension')?.options?.trigger, 'flush');
+    assert.notEqual(native('dimension')?.event.meta.world, 'spoofed');
+    assert.deepEqual(world.handoffState().pending, []);
     assert.equal((await worker({ action: 'cancel' })).failed, true);
     assert.equal((await ticket('status', pending)).status, 'running');
     assert.equal((await f.call(world, 'mc_body', { op: 'act', verb: 'move' })).failed, true);
     await ticket('cancel', pending);
     assert.equal((await ticket('wait', pending)).status, 'cancelled');
+    await setImmediate();
+    assert.ok(f.events.some(({ event, options }) => event.meta?.workerTaskId === pending.id
+      && event.meta.workerStatus === 'cancelled' && options?.deliver === false));
     assert.equal((await ticket('status', verified)).status, 'completed');
     assert.equal(f.acts.length, 0);
   } finally {

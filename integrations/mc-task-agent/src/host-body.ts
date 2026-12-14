@@ -36,6 +36,15 @@ export function bindHostBody({ adapter, serverId, bodyId }: MinecraftBodyBinding
 
 export type HostBody = ReturnType<typeof bindHostBody>;
 
+/** A receipt can be delivered to a worker only in its original observed
+ * level and lease. The SDK invalidates readiness on an owner/generation
+ * change. Never let two unknown worlds compare equal. */
+export function bodyDeliveryKey(status: Pick<ReturnType<sdk.MinecraftAgentClient['status']>, 'run' | 'connection' | 'facts'>) {
+  const world = status.facts?.world;
+  if (!status.connection?.ready || !world?.key?.trim()) return undefined;
+  return JSON.stringify([status.run, world.key, world.uuid, world.instanceId, world.dimensionType, world.revision]);
+}
+
 /** Route SDK body events through Cortico's existing delivery policies. Only
  * the SDK's verified execution receipt may become terminal evidence. */
 export function hostBodyEvent(event: EventEnvelope): EventEnvelope {
