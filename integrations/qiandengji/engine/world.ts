@@ -989,7 +989,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         const end=this.trialSearch.facts();
         if('terminal' in end&&end.terminal&&end.run===priorTrial.run)this.refreshCooperation();
       }
-      if(this.trialRetry&&/^MC_(?:DUNGEON_START|TRIAL_RESULT) /.test(text)){
+      if(this.trialRetry&&progress?.cooperation?.())this.trialRetry.supersede();
+      else if(this.trialRetry&&/^MC_(?:DUNGEON_START|TRIAL_RESULT) /.test(text)){
         const who=this.cooperationIdentity();
         if(who)this.trialRetry.observe(text,who,Date.now(),()=>this.retryTargets().map(g=>g.at));
       }

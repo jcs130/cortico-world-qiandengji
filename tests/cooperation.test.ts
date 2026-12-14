@@ -96,6 +96,7 @@ it('defers only an actual one-player defeat in the same scope, bounded even on d
   t.observe(result(),self,1000,()=>[9]);
   expect(t.current(self.scope,600040)).toBeUndefined();
   expect(t.current('other',40)).toBeUndefined();
+  t.supersede();expect(t.current(self.scope,41)).toBeUndefined();
 });
 it('uses the shared goal mechanism outside an exam, preserving explicit practice and slot reuse',()=>{
   const t=new TrialRetry();

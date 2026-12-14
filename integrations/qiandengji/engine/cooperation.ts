@@ -70,6 +70,8 @@ export class Cooperation {
 export class TrialRetry {
   private started?:{scope:string;run:string;at:number;revision:number};
   private failed?:{scope:string;run:string;floor:number;at:number;goals:number[]};
+  // Retire the old tactic when a verified assessment takes precedence, even after submission.
+  supersede(){this.started=undefined;this.failed=undefined;}
   observe(text:string,self:Self,now:number,targets:()=>number[]){
     if(!self.name||!uuid(self.uuid)||!self.scope||text.length>65536)return;
     if(text.startsWith('MC_DUNGEON_START ')){
