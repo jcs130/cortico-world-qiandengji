@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { WorldContext } from 'cortico/world.ts';
-import { MinecraftAgentClient, nullLogger, type EventEnvelope, type MinecraftClientOptions, type WorldRequestFacts } from 'agent-mc-world/client';
+import { MinecraftAgentClient, MinecraftTaskWorker, nullLogger, type EventEnvelope, type MinecraftClientOptions, type WorldRequestFacts } from 'agent-mc-world/client';
 import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
 import definition from '../src/index.ts';
 import { createSystem1CombatDriver, minecraftSystem1, system1Settings } from '../src/services.ts';
@@ -27,8 +27,39 @@ function fixture(t: TestContext, presentationActivity = false, settings: Partial
     store: { get: () => undefined, latestCursor: () => 0, range: () => [], around: () => [], grep: () => [] },
     modelFacts: { model: () => 'fixture', accepts: () => false, contextWindow: () => undefined },
   };
-  return { world, host, dataDir };
+  return { world, host, dataDir, context };
 }
+
+test('only an admitted now action yields the current worker; emergency stop stays immediate', async t => {
+  const {world, host, context} = fixture(t);
+  context.secret = name => name === 'CORTICO_MINECRAFT_WORKER_MODEL' ? 'fixture'
+    : name === 'CORTICO_MINECRAFT_WORKER_URL' ? 'https://fixture.invalid/v1' : '';
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftTaskWorker.prototype, 'activeTask', () => ({
+    id:'mining', run:(connect.mock.calls[0].this as MinecraftAgentClient).journal.run,
+  }));
+  const order: string[] = [];
+  t.mock.method(MinecraftTaskWorker.prototype, 'yieldToForeground', () => { order.push('pause'); return true; });
+  t.mock.method(MinecraftAgentClient.prototype, 'call', async (name:string,args:Record<string,unknown>) => {
+    order.push(name);
+    if (JSON.stringify(args).includes('follow')) return {failed:true,text:'follow needs name'};
+    return {text:'accepted',execution:{kind:'task',id:'new',phase:'accepted',terminal:false}};
+  });
+  await world.start(host);
+  try {
+    assert.ok(world.tools().some(t => t.name === 'mc_worker'));
+    const invoke = (name:string,args:Record<string,unknown>) =>
+      world.tools().find(t => t.name === name)!.handler(args,{role:'main',log:host.log});
+    await invoke('mc_do',{queue:'now',steps:[{skill:'follow'}]});
+    await invoke('mc_do',{queue:'append',steps:[{skill:'goto',at:[0,1]}]});
+    assert.deepEqual(order,['mc_do','mc_do']);
+    await invoke('mc_do',{queue:'now',steps:[{skill:'goto',at:[0,1]}]});
+    assert.deepEqual(order.slice(2),['mc_do','pause']);
+    await invoke('mc_stop',{});
+    assert.deepEqual(order.slice(4),['pause','mc_stop']);
+  } finally { await world.stop(); }
+});
 
 for (const pack of ['none','qiandengji']) {
   test('practice is opt-in and reads capabilities from an isolated SDK on ' + pack, async t => {

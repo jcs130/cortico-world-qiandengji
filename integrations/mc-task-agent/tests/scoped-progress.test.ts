@@ -12,6 +12,25 @@ test('handoffs bind the actual world and preserve unmet commitments without carr
   assert.deepEqual(state.blockers,['roof blocked']);
   assert.equal(currentHandoff(scope,null).scope,null);
 });
+test('a verified worker keeps its original ID and does not evict the compact goal board', () => {
+  const scope = {scope:'mc:active',scopeLabel:'long name'.repeat(30),world:'minecraft:custom'};
+  const parts = {goals:'目标'.repeat(300), commitments:'meet Alex'};
+  const ticket = {id:'call_' + 'a'.repeat(43), goal:'gather'.repeat(30)};
+  for (const resume of [true,false]) {
+    const card = currentHandoff(scope, parts, {...ticket, resume});
+    const row = card.pending[0];
+    assert.ok(row.startsWith('id=' + ticket.id));
+    assert.match(row, resume ? /同世界.*核对原单.*resume仅传id/ : /执行中.*勿重开/);
+    assert.equal(card.pending[1], parts.commitments);
+    assert.ok(row.length <= 84);
+    assert.ok(card.goal!.includes(parts.goals.slice(0,265)));
+    assert.ok(card.goal!.length + row.length <= 420);
+  }
+  const long = currentHandoff(scope,parts,{...ticket,id:ticket.id+'9'});
+  assert.match(long.pending[0],/mc_worker list/);
+  assert.ok(!long.pending[0].includes(ticket.id));
+  assert.deepEqual(currentHandoff({...scope,world:undefined},parts,ticket).pending,[]);
+});
 test('terminal unsent drafts yield; errors, ambiguous sends and other tools never do',()=>{
   const data={status:'noop',code:'PUBLIC_CHAT_SUPPRESSED',sent:false,terminal:true,retryable:false};
   assert.equal(terminalChatNoop('mc_chat',data),true);

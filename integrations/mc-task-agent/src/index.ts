@@ -12,7 +12,7 @@ import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, descri
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
-import { contextScopeKey, currentHandoff, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
+import { contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createRecovery } from './recovery.ts';
@@ -225,7 +225,8 @@ const definition = (hostBody?: HostBody) => ({
       recovery?:ReturnType<typeof createRecovery>;
       combatDriver?: HostCombatDriver | null;
       worker?: MinecraftTaskWorker;
-      workerOrigin?: { id: string; scope: MinecraftScope; boundary?: string };
+      foreground: ForegroundAdmission;
+      workerOrigin?: { id: string; run: string; goal: string; scope: MinecraftScope; boundary?: string; resumable?: boolean };
       workerHost?: Parameters<World['start']>[0];
       desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
@@ -426,7 +427,7 @@ const definition = (hostBody?: HostBody) => ({
               && normalized.execution?.terminal) observations.reset();
           if (transition || bodyTransition) {
             obstacles.reset();
-            if (bodyTransition && active?.workerOrigin) active.workerOrigin.boundary = undefined;
+            if (active?.workerOrigin) active.workerOrigin = undefined;
             recovery?.reset();
             recentLessons.clear();
             if (active) { active.publicQuietUntil = 0; active.chatEpoch = (active.chatEpoch ?? 0) + 1; }
@@ -511,8 +512,15 @@ const definition = (hostBody?: HostBody) => ({
       }, serverPack, hostBody);
       const combatDriver = createSystem1CombatDriver(cfg, body, decisions, options.cfg.combatOptions, log);
       const workerDecider = createMinecraftWorkerDecider(worldHost, context.secret);
+      const foreground = new ForegroundAdmission();
       const worker = workerDecider ? new MinecraftTaskWorker(body, {
-        ...workerPolicy(body, workerDecider),
+        ...workerPolicy(body, async (input, signal) => {
+          await foreground.wait(signal);
+          const decision = await workerDecider(input, signal);
+          // A foreground request can also arrive while the model is deciding.
+          await foreground.wait(signal);
+          return decision;
+        }),
         cooperative: true,
         windowed: true,
         watchdogLimit: 3,
@@ -534,7 +542,7 @@ const definition = (hostBody?: HostBody) => ({
             const goalText = typeof meta.goal === 'string' && meta.goal.trim() ? meta.goal.trim().slice(0, 120) : '手头的事';
             const status = body.status();
             const scope = observedScope(instanceScope, status.facts);
-            instance.workerOrigin = { id: event.taskId, scope, boundary: hostBody ? bodyDeliveryKey(status) : undefined };
+            instance.workerOrigin = { id: event.taskId, run: event.bodyRun, goal: goalText, scope, boundary: hostBody ? bodyDeliveryKey(status) : undefined };
             armScene(scope.world, event.ts, false, true);
             void worldHost.pushEvent({
               type: OBSERVATION,
@@ -571,7 +579,7 @@ const definition = (hostBody?: HostBody) => ({
         },
       }) : undefined;
       const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, activeServerId, configPath, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
-        combatDriver, worker, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake, practice: Boolean(practice), recovery,
+        combatDriver, worker, foreground, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake, practice: Boolean(practice), recovery,
         notifyBodyPlan: hostBody ? facts => {
           const key = facts?.world?.key;
           if (key && bodyIntention(facts) !== (lastScene?.key === key ? lastScene.parts.commitments : undefined))
@@ -791,7 +799,11 @@ const definition = (hostBody?: HostBody) => ({
         if (!active || !status?.connection?.ready) return currentHandoff(undefined,null);
         const scope = observedScope(active.scope,status.facts);
         const after = Date.now() - 10_000;
-        const work = currentWorker(scope, status)?.goal;
+        const origin = active.workerOrigin;
+        const ticket = active.worker?.activeTask();
+        const work = origin && origin.run === active.body.journal.run && sameWorkerWorld(origin, scope, status)
+          && (ticket ? ticket.id === origin.id && ticket.run === origin.run : origin.resumable)
+          ? { id: origin.id, goal: origin.goal, resume: !ticket } : undefined;
         // A companion may publish an SDK observation without Mineflayer
         // decision facts. Carry just the checked worker goal in that case.
         const observed = status.facts?.experience?.observation?.at;
@@ -955,8 +967,6 @@ const definition = (hostBody?: HostBody) => ({
                 return { text: '后台目标正在使用该身体。请先按原 id 和 run 取消，或等待结果。', failed: true };
               } else if (tool.name === 'mc_escape') {
                 instance.worker.yieldToForeground('我先脱困，安全后可以接着做。', 'pause');
-              } else if (tool.name === 'mc_do' && args.queue === 'now') {
-                instance.worker.yieldToForeground('我临时改了顺序，之后可以接着做。', 'pause');
               }
             }
             let turnId: string | undefined;
@@ -973,15 +983,20 @@ const definition = (hostBody?: HostBody) => ({
             const boundary = scopedBodyTool ? bodyDeliveryKey(body.status()) : undefined;
             if (scopedBodyTool && !boundary) return { failed: true, text: 'Current body level is unknown.' };
             const generation = body.executionState();
+            const owner = instance.workerOrigin;
             const startingEpoch = instance.chatEpoch;
             const readEpoch = instance.observations.epoch;
             const call = packCall(tool.name, args, mountedPack);
-            const reply = await body.call(call.name, call.args, {
+            const send = () => body.call(call.name, call.args, {
               requestId: ctx.callId,
               signal: ctx.signal,
               turnId,
               ...(ctx.role === 'dream' ? { callerRole: ctx.role } : {}),
-            }).catch(error => {
+            });
+            const reply = await (instance.worker && tool.name === 'mc_do' && args.queue === 'now'
+              ? instance.foreground.dispatch(instance.worker, generation,
+                () => instance === active && owner === instance.workerOrigin ? body.executionState() : undefined, send)
+              : send()).catch(error => {
               // The SDK may reject before returning a receipt on a level switch.
               if (boundary && !ctx.signal?.aborted && (instance !== active || boundary !== bodyDeliveryKey(body.status()))) return null;
               throw error;
@@ -1051,6 +1066,9 @@ const definition = (hostBody?: HostBody) => ({
               const origin = instance.workerOrigin?.id === id ? instance.workerOrigin : undefined;
               const scope = origin?.scope ?? instance.scope;
               const sameWorld = sameWorkerWorld(origin, currentScope, status);
+              if (sameWorld && origin && origin.run === result.run) {
+                origin.resumable = ['paused', 'waiting_window', 'blocked', 'interrupted'].includes(result.status);
+              }
               const summary = result.summary.replace(/\s+/gu, ' ').slice(0, 420);
               const rep = result.report;
               const lines: string[] = [];

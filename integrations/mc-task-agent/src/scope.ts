@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { MinecraftAgentClient } from 'agent-mc-world/client';
+import type { MinecraftAgentClient, MinecraftTaskWorker } from 'agent-mc-world/client';
 
 type Facts = ReturnType<MinecraftAgentClient['status']>['facts'];
 type Execution = ReturnType<MinecraftAgentClient['executionState']>;
@@ -43,19 +43,70 @@ export function sameGeneration(before: Pick<Execution, 'run' | 'generation'>, af
   return before.run === after.run && before.generation === after.generation;
 }
 
+type Generation = Pick<Execution, 'run' | 'generation'>;
+
+/** Hold the next worker decision only while an immediate foreground action is
+ * being admitted. Invalid requests leave the original ticket untouched. */
+export class ForegroundAdmission {
+  private readonly pending = new Set<Promise<void>>();
+
+  async wait(signal: AbortSignal) {
+    while (this.pending.size) {
+      signal.throwIfAborted();
+      let wake!: () => void;
+      const aborted = new Promise<void>(resolve => { wake = resolve; });
+      signal.addEventListener('abort', wake, { once: true });
+      try { await Promise.race([Promise.all(this.pending), aborted]); }
+      finally { signal.removeEventListener('abort', wake); }
+    }
+    signal.throwIfAborted();
+  }
+
+  async dispatch(worker: Pick<MinecraftTaskWorker, 'activeTask' | 'yieldToForeground'>,
+    before: Generation, current: () => Generation | undefined, send: () => ReturnType<MinecraftAgentClient['call']>) {
+    const original = worker.activeTask();
+    if (!original || original.run !== before.run) return send();
+    let release!: () => void;
+    const claim = new Promise<void>(resolve => { release = resolve; });
+    this.pending.add(claim);
+    try {
+      const reply = await send();
+      const receipt = reply.execution;
+      const after = current();
+      if (!reply.failed && receipt?.kind === 'task' && !receipt.terminal
+          && (receipt.phase === 'accepted' || receipt.phase === 'running') && after && sameGeneration(before, after)) {
+        const live = worker.activeTask();
+        if (live?.id === original.id && live.run === original.run)
+          worker.yieldToForeground('我临时改了顺序，之后可以接着做。', 'pause');
+      }
+      return reply;
+    } finally {
+      this.pending.delete(claim);
+      release();
+    }
+  }
+}
+
 /** Opaque token from server, account and the actual level. Never infer a level from its dimension type. */
 export function contextScopeKey(scope: MinecraftScope): string | null {
   return scope.world ? createHash('sha256').update(JSON.stringify([scope.scope, scope.world])).digest('hex') : null;
 }
-export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<string,string> | null, work?: string) {
+export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<string,string> | null,
+  work?: { id: string; goal: string; resume?: boolean }) {
   const key = scope && parts && contextScopeKey(scope);
   if (!key || !scope || !parts) return { scope: null, receipts: [], blockers: ['尚无当前世界的有效读数'], pending: [] };
   const select = (...values:(string | undefined)[]) => values.filter((v): v is string => !!v).map(v => v.slice(0,280));
+  // Never truncate a ticket ID into a different (potentially valid) one.
+  const ticket = work && (/^[A-Za-z0-9_.:-]{1,48}$/.test(work.id) ? 'id=' + work.id : 'mc_worker list核对原id');
+  const pending = work && (ticket + (work.resume
+    ? ' 同世界核对原单后mc_worker resume仅传id：' : ' 执行中，勿重开，尚未验收：') + work.goal).slice(0,84);
+  const prefix = scopePrefix(scope);
+  const heading = prefix.length <= 70 ? prefix : '[Minecraft · ' + scope.world?.slice(0,54) + ']';
   return {
-    scope: key, goal: scopePrefix(scope) + ' ' + (parts.goals || '当前无已核实的登记目标'),
+    scope: key, goal: (heading + ' ' + (parts.goals || '当前无已核实的登记目标')).slice(0,420 - (pending?.length ?? 0)),
     receipts: select(parts.construction, parts.rpgProgress, parts.coBuild, parts.queue),
     blockers: select(parts.lastObstacle),
-    pending: select(parts.commitments, work ? '执行中，尚未验收：' + work.slice(0,110) : undefined),
+    pending: select(pending, parts.commitments),
   };
 }
 

@@ -506,6 +506,7 @@ test('mc_worker validates, reports, verifies, cancels and reads the original tic
     await called.promise;
     await f.call(world, 'mc_body', { op: 'observe' });
     assert.match(world.handoffState().pending.join(' '), /arrive/);
+    assert.match(world.handoffState().pending[0], /^id=worker-003 .*勿重开/);
     await f.emit('health', {}, 'routine health update');
     await f.emit('safety', {}, 'native hazard', 3);
     await f.emit('dimension', { worldTransition: { to: 'spoofed' } }, 'level changed');
