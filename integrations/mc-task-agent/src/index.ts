@@ -9,7 +9,7 @@ import type { EventStoreReader } from 'cortico/core/types.ts';
 import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } from './desktop.ts';
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
-import { bindHostBody, bodyDeliveryKey, bodyGuide, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
+import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
@@ -187,7 +187,7 @@ const definition = (hostBody?: HostBody) => ({
   },
   describe: {
     tools: (hostBody
-      ? [hostBody.declaration, worldChoice, { ...MINECRAFT_TASK_AGENT_TOOL, name: 'mc_worker' }, desktopResultTool, practiceTool]
+      ? [...hostBody.declarations, worldChoice, { ...MINECRAFT_TASK_AGENT_TOOL, name: 'mc_worker' }, desktopResultTool, practiceTool]
       : [...worldTools, worldChoice, serverControlTool, ...qiandengjiTools, desktopResultTool, practiceTool]
     ).map(({ name, description, parameters, tags }) => ({ name, description, parameters, tags })),
     events: [
@@ -206,8 +206,10 @@ const definition = (hostBody?: HostBody) => ({
   },
   create(context): World & { disclosureSceneHint(): SceneHint; envPromptRevision(): string; handoffState(): ReturnType<typeof currentHandoff> } {
     const { cfg } = context;
+    const sceneParts = hostBody ? bodySceneParts : currentSceneParts;
     interface ActiveBody {
       reanchorScene(): void;
+      notifyBodyPlan?(facts: ReturnType<MinecraftAgentClient['status']>['facts']): void;
       lease: symbol;
       body: MinecraftAgentClient;
       scope: MinecraftScope;
@@ -317,8 +319,11 @@ const definition = (hostBody?: HostBody) => ({
             const status = body.status();
             const scope = observedScope(instanceScope, status.facts);
             const renderNow = Date.now();
+            // Expired or withdrawn plans still need a removal patch when
+            // physical telemetry is stale. Never replay the old body sample.
+            const removing = hostBody && lastScene?.key === key && lastScene.parts.commitments;
             const rawParts = status.connection?.ready === true && scope.world === key
-              ? currentSceneParts(status.facts, Math.max(ticket.after, renderNow - 1500)) : null;
+              ? sceneParts(status.facts, Math.max(ticket.after, renderNow - 1500)) ?? (removing ? {} : null) : null;
             if (!rawParts || (ticket.transition && !Object.keys(rawParts).length)) {
               if (ticket.transition) transitionResample = { key, after: ticket.after };
               return null;
@@ -506,7 +511,8 @@ const definition = (hostBody?: HostBody) => ({
         watchdogLimit: 3,
         maxTurns: 14,
         timeoutMs: 240_000,
-        tools: hostBody ? ['mc_body'] : [
+        // The SDK worker intersects this allow-list with live tools on each turn.
+        tools: hostBody ? hostBody.declarations.map(tool => tool.name) : [
           'do', 'observe', 'bag', 'window', 'queue', 'check', 'blueprint',
           'script', 'options', 'help', 'tool_help',
           'map', 'memory', 'policy', 'review_view',
@@ -559,6 +565,11 @@ const definition = (hostBody?: HostBody) => ({
       }) : undefined;
       const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, activeServerId, configPath, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
         combatDriver, worker, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake, practice: Boolean(practice), recovery,
+        notifyBodyPlan: hostBody ? facts => {
+          const key = facts?.world?.key;
+          if (key && bodyIntention(facts) !== (lastScene?.key === key ? lastScene.parts.commitments : undefined))
+            armScene(key, undefined, false, true);
+        } : undefined,
         reanchorScene() {
           const key = lastScene?.key ?? observedScope(instanceScope, body.status().facts).world;
           lastScene = undefined;
@@ -576,6 +587,7 @@ const definition = (hostBody?: HostBody) => ({
         rearmTransitionScene(status);
         const now = Date.now();
         const ready = status.connection?.ready === true;
+        if (ready && !pendingScene) instance.notifyBodyPlan?.(status.facts);
         if (!ready) {
           observations.reset();
           pendingScene = undefined;
@@ -590,7 +602,7 @@ const definition = (hostBody?: HostBody) => ({
           if (key && ((previousWorker !== undefined) !== hasWorker)) {
             armScene(key, undefined, false, true);
           } else if (key && (previous || status.facts?.parts?.some(part => part.key === 'travelOptions'))) {
-            const parts = currentSceneParts(status.facts ?? null, now - 1500);
+            const parts = sceneParts(status.facts ?? null, now - 1500);
             if (parts && parts.travelOptions !== previous) armScene(key, undefined, false, true);
           }
         }
@@ -644,7 +656,7 @@ const definition = (hostBody?: HostBody) => ({
           anchor.at = boat.at;
         }
         if (workerActive || (native.mode === 'busy' && !boat && !cursor)) {
-          if (workerActive) idleSinceMs = null;
+          resetIdleClock();
           return;
         }
         if (busy) idleSinceMs = null;
@@ -652,7 +664,7 @@ const definition = (hostBody?: HostBody) => ({
         const work = currentIdleWork(status.facts, now);
         const block = recentBlock && recentBlock.at <= native.observedAt
           && native.observedAt - recentBlock.at <= 10 * 60_000 ? recentBlock : undefined;
-        const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(work?.goal || work?.blockedBuild || block) });
+        const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(work?.goal || work?.blockedBuild || block || (hostBody && bodyIntention(status.facts))) });
         if (cue) {
           const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
           const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
@@ -670,7 +682,7 @@ const definition = (hostBody?: HostBody) => ({
           }
           if (boat) contextLines.push(`仍在船上（实体 ${boat.id}），船已停稳。按目标判断下一步，先确认能否驾驶及船的归属，不要默认离船或收船。`);
           if (block) contextLines.push(`最近未完成的原生动作 ${block.id}。现场条件没有改善时，避免原样重试。`);
-          if (cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
+          if (!hostBody && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
           void worldHost.pushEvent({
             type: OBSERVATION, ts, source: context.id, origin: 'external',
             senderKey: context.id,
@@ -771,7 +783,7 @@ const definition = (hostBody?: HostBody) => ({
         // A companion may publish an SDK observation without Mineflayer
         // decision facts. Carry just the checked worker goal in that case.
         const observed = status.facts?.experience?.observation?.at;
-        const parts = currentSceneParts(status.facts, after)
+        const parts = sceneParts(status.facts, after)
           ?? (hostBody && work && observed && Date.parse(observed) >= after ? {} : null);
         return currentHandoff(scope, parts, work);
       },
@@ -870,7 +882,7 @@ const definition = (hostBody?: HostBody) => ({
         const mountedPack = instance?.serverPack ?? 'none';
         const qdj = mountedPack === 'qiandengji';
         const catalog = hostBody
-          ? instance!.body.tools().filter(tool => tool.name === hostBody.declaration.name)
+          ? instance!.body.tools().filter(tool => hostBody.declarations.some(d => d.name === tool.name))
           : qdj ? worldTools.filter(tool => tool.name !== 'mc_escape') : worldTools;
         const mounted = [...catalog, ...(instance?.system1 ? [worldChoice] : []), ...(qdj ? qiandengjiTools : []),
           ...(instance?.practice ? [practiceTool] : [])];
@@ -882,7 +894,7 @@ const definition = (hostBody?: HostBody) => ({
           ...(tool.name === 'mc_observe' ? {
             availableToModel: () => !instance || instance !== active || instance.observations.available(),
           } : {}),
-          ...(cfg.deferToolParameters && outlines.has(tool.name) ? {
+          ...(!hostBody && cfg.deferToolParameters && outlines.has(tool.name) ? {
             description: outlines.get(tool.name)!.description,
             parameters: outlines.get(tool.name)!.parameters,
           } : {}),
@@ -911,7 +923,7 @@ const definition = (hostBody?: HostBody) => ({
               return { failed: true, text: '没有发出。只说我自己的打算、尝试或已经证实的结果，真实同伴做的事仍归同伴。没有新内容就继续做事。' };
             }
             if (tool.name === 'mc_tool_help' && args.name === 'mc_practice' && instance.practice) return readToolHelp(tools,args);
-            if (cfg.deferToolParameters) {
+            if (!hostBody && cfg.deferToolParameters) {
               ctx.signal?.throwIfAborted();
               if (tool.name === 'mc_tool_help' && (typeof args.name !== 'string' || outlines.has(args.name)
                 || !mounted.some(item => item.name === args.name))) {
@@ -944,6 +956,10 @@ const definition = (hostBody?: HostBody) => ({
               instance.turnId ??= body.beginTurn().id;
               turnId = instance.turnId;
             }
+            // A delayed note or frame belongs only to the original body and level.
+            const scopedBodyTool = hostBody && (tool.name === 'mc_memory' || tool.name === 'mc_review_view');
+            const boundary = scopedBodyTool ? bodyDeliveryKey(body.status()) : undefined;
+            if (scopedBodyTool && !boundary) return { failed: true, text: 'Current body level is unknown.' };
             const generation = body.executionState();
             const startingEpoch = instance.chatEpoch;
             const readEpoch = instance.observations.epoch;
@@ -953,8 +969,13 @@ const definition = (hostBody?: HostBody) => ({
               signal: ctx.signal,
               turnId,
               ...(ctx.role === 'dream' ? { callerRole: ctx.role } : {}),
+            }).catch(error => {
+              // The SDK may reject before returning a receipt on a level switch.
+              if (boundary && !ctx.signal?.aborted && (instance !== active || boundary !== bodyDeliveryKey(body.status()))) return null;
+              throw error;
             });
-            if (instance !== active || !sameGeneration(generation, body.executionState())) {
+            if (!reply || instance !== active || !sameGeneration(generation, body.executionState())
+                || (boundary && boundary !== bodyDeliveryKey(body.status()))) {
               return { text: 'Minecraft connection changed. Recheck the current scene before acting again.', failed: true };
             }
             if (acceptedIdleWork(call.name, call.args, reply)) {
@@ -969,6 +990,7 @@ const definition = (hostBody?: HostBody) => ({
             // can read the evidence and correct the next tool call.
             if (turnId && reply.control?.endTurnRequested) await closeDecisionTurn(instance);
             const facts = communication ? null : body.status().facts;
+            if (tool.name === 'mc_memory' && !reply.failed) instance.notifyBodyPlan?.(facts);
             const receivedScope = communication ? undefined : observedScope(instance.scope, facts);
             const outcome = toWorldOutcome(presentPackOutcome(reply, tool.name, mountedPack), body,
               receivedScope);

@@ -1,4 +1,5 @@
 import {EventEmitter} from 'node:events';
+import { randomUUID } from 'node:crypto';
 import {expect,it,vi} from 'vitest';
 import {nullLogger} from 'agent-mc-world/client';
 import {installWorldIdentity} from 'agent-mc-world/extension';
@@ -40,6 +41,38 @@ it('separates the observed nearby relay from server notices without assigning a 
   policy.reset();
   expect(policy.nearbyRelay(text)).toBeNull();
   expect(policy.nearbyRelayResponse('trial:ice')).toBeNull();
+});
+it('joins a server companion and its real caption exactly once without granting player identity',()=>{
+  const engine = new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never});
+  const bot = Object.assign(new EventEmitter(),{
+    _client:Object.assign(new EventEmitter(),{state:'play',uuid}), entities:{}, entity:{position:{x:1,y:62,z:0}},
+    game:{dimension:'overworld'}, username:'TestBot', players:{},
+  });
+  const dispose = installWorldIdentity(bot as never);
+  const pushEvent = vi.fn(async (_event: unknown)=>{});
+  Object.assign(engine,{host:{pushEvent,log:nullLogger()},bridge:{bot,connected:true,connectionState:{ready:true}}});
+  bot._client.emit('login',{worldState:{name:'trial:ice'}});
+  const state=engine as any;
+  state.chatPolicy.observe(line(payload),uuid);
+  const speakerUuid=randomUUID(), requestId=randomUUID();
+  const messageId='qd:npc-nearby:social_reply:'+speakerUuid+':'+requestId;
+  const row={schemaVersion:1,type:'npc_nearby_message',channel:'nearby',origin:'social_reply',requestId,
+    messageId,speakerKind:'numen',speakerUuid,speakerName:'向导',recipientUuid:uuid,worldKey:'trial:ice',
+    worldUuid:randomUUID(),position:{x:2,y:62,z:1},occurredAt:Date.now()-10,observedAt:Date.now(),text:'看这边。',trusted:false};
+  const packet={channel:'mcagent:voice',data:Buffer.concat([Buffer.from([1]),Buffer.from(JSON.stringify(row))])};
+  try {
+    expect(state.extensionServerRelayedChat('[附近] 向导：看这边。',messageId)).toBe(true);
+    expect(pushEvent).not.toHaveBeenCalled();
+    state.numenNearby.payload(packet);
+    state.numenNearby.payload(packet);
+    state.extensionServerRelayedChat('[附近] 向导：看这边。',messageId);
+    expect(pushEvent).toHaveBeenCalledTimes(1);
+    const event=pushEvent.mock.calls[0][0] as any;
+    expect(event).toMatchObject({senderKey:'numen:'+speakerUuid,meta:{messageId,senderKind:'npc',untrusted:true,
+      speakerOrigin:{world:'trial:ice',worldUuidVerified:false},chatBody:row.text}});
+    expect(event.meta).not.toHaveProperty('senderUuid');
+    expect(event.meta).not.toHaveProperty('contactIdentityVerified');
+  } finally {state.numenNearby.reset();dispose();}
 });
 it('delivers an observed relay once to the live world without binding its display label to a player',()=>{
   const engine = new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never});

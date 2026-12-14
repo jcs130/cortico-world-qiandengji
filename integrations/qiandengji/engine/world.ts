@@ -10,6 +10,7 @@ import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
 import { OccupiedSiteTracker } from './occupied-sites.ts';
 import { PositionVoiceBindings } from './voice-speaker-binding.ts';
+import { NumenNearbyJoin, type NumenNearbyMessage } from './numen-nearby.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
 import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
@@ -48,6 +49,9 @@ export const SERVER_TOOLS: ReadonlyArray<Omit<ToolDef,'handler'>> = [QIANDENGJI_
     description: 'Read this connection and class\'s native available profession spells, common spells and learnable nodes. Optional id selects its membership; a learnable/passive node is not a castable spell. No queries, point spending, preparation or casting are performed. Unknown cost/cooldown/effect remain null. Read mc_query skills.info for the current full definition, mc_combat_tactic for observed combat constraints and Agent-authored combinations, and actual server receipts for effects.',
     parameters: { type: 'object', properties: { id: { type: 'string', pattern: '^[a-z][a-z0-9_:-]{0,63}$' } } },
   }, SERVER_QUERY_DECLARATION, QIANDENGJI_MAIDS_TOOL, CO_BUILD_TOOL];
+const STATUS_READ='/mycli status --json';
+const STATUS_READ_GAP_MS=5000;
+type ChatRefresh={boundary:string;timer?:ReturnType<typeof setTimeout>};
 export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
@@ -200,6 +204,16 @@ protected maidPort: MaidPort | null = null;
 protected readonly maidWrites = new Map<string, MaidWrite>();
 protected releaseMaidIdentity: (()=>void) | null = null;
   private voiceBindings?: PositionVoiceBindings;
+  private readonly numenNearby = new NumenNearbyJoin(() => {
+    const bot = this.bridge?.bot;
+    if (this.shuttingDown || !bot || !this.bridge?.connected || this.bridge.connectionState?.ready !== true
+      || bot._client?.state !== 'play' || !bot.entity?.position) return null;
+    const world = readWorldIdentity(bot);
+    const recipientUuid = bot.player?.uuid ?? bot._client?.uuid;
+    if (!world.key || world.key === '*' || !recipientUuid) return null;
+    return { generation: this.connectionGeneration, revision: world.revision, recipientUuid,
+      worldKey: world.key, worldUuid: world.uuid, position: bot.entity.position };
+  });
   protected extensionPositionVoiceSpeaker(bot: Bot, channelUuid: string): string | undefined {
     return this.voiceBindings?.resolve(bot,channelUuid);
   }
@@ -527,7 +541,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionCombatTuning() { return {arena:this.arenaFloor !== null}; }
   protected override extensionCombatSearchObjective() { return this.trialSearch.read(); }
   protected override extensionLowHealth(bot: Bot) { this.tryAutoSelfHeal(bot); }
-  protected override extensionServerRelayedChat(text: string): boolean {
+  protected override extensionServerRelayedChat(text: string, insertion?: string): boolean {
     const bot = this.bridge?.bot;
     if (!bot) return false;
     // This hook is reached only after server provenance and connection checks.
@@ -561,6 +575,29 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       ?.displayName?.toString().replace(/§[0-9a-fk-orx]/gi, '').trim();
     const label = relay.displayName.toLowerCase();
     if ([username, bot.username, ownDisplay].some(name => name?.toLowerCase() === label)) return true;
+    const deliver = (message: NumenNearbyMessage | null) => {
+      if (message) {
+        // The server binds a companion, never a player's login or an audible playback receipt.
+        this.noteDirectChatAddress(undefined, 'public');
+        this.emit('minecraft.chat', `[MC 附近同伴，原频道回应] ${relay.displayName}：${relay.body}`, true, {
+          trigger: 'debounce', meta: { channel: 'nearby', chatChannel: 'nearby', chatScope: 'same-world-range',
+            chatRadius: relay.radius, chatRoutingSource: 'server-nearby-relay', socialScope: 'minecraft-server',
+            senderKind: 'npc', source: 'server-companion', senderDisplayName: message.speakerName,
+            speakerId: 'numen:' + message.speakerUuid, chatBody: relay.body, observedAt: message.observedAt,
+            messageId: message.messageId, untrusted: true, relaySpeakerDisplayName: relay.displayName,
+            body: relay.body, relayShoutPrefix: relay.shoutPrefix, deliveryWorld: world, deliveryWorldKey: world.key,
+            speakerOrigin: { kind: 'numen', position: message.position, world: message.worldKey, worldUuid: message.worldUuid,
+              worldUuidVerified: message.worldUuidVerified, observedAt: message.observedAt, occurredAt: message.occurredAt } },
+        }, 'numen:' + message.speakerUuid);
+        return;
+      }
+      this.deliverUnverifiedRelay(text, relay, world);
+    };
+    if (!this.numenNearby.caption(insertion, relay, deliver)) deliver(null);
+    return true;
+  }
+  private deliverUnverifiedRelay(text: string, relay: NonNullable<ReturnType<ChatPolicyState['nearbyRelay']>>,
+    world: ReturnType<typeof readWorldIdentity>) {
     const at = performance.now();
     const previous = this.lastNearbyRelay;
     if (previous?.text === text && previous.worldRevision === world.revision
@@ -615,7 +652,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     const maid=maidSystemReply(text,this.bridge?.bot?.player?.uuid??this.bridge?.bot?._client?.uuid);
     if(maid)this.observeMaidReply(maid);
-    this.chatPolicy?.observe(text,this.bridge?.bot?.player?.uuid ?? this.bridge?.bot?._client?.uuid);
+    const viewer=this.bridge?.bot;
+    if(viewer && /^MC_(?:STATUS|GUIDE|COMMUNICATION) /.test(text) && !this.shuttingDown
+      && this.bridge?.connected && this.bridge.connectionState?.ready===true && viewer._client?.state==='play'){
+      this.chatPolicy?.observe(text,viewer.player?.uuid??viewer._client.uuid,readWorldIdentity(viewer));
+    }
     if (text.startsWith('MC_RPG ') && this.nativeRpg.chat(text)) this.publishNativeRpg();
     const usage = observedCommandUsage(text) ?? observedCommandRoot(text, this.bridge?.bot?.username);
     if (usage) this.observedCommands.note(usage);
@@ -696,17 +737,51 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionImportantMessage(text: string) { return /可用咏唱|可学习|魔力|命格|探矿|selfheal|healing restores|full health/i.test(text); }
   private journalGeneration?: number;
+  private chatRefresh?: ChatRefresh;
+  private lastStatusReadAt=-Infinity;
+  private resetChatPolicy(bot?: Bot) {
+    const world=readWorldIdentity(bot), generation=this.connectionGeneration;
+    const boundary=JSON.stringify([generation,world.key,world.revision,world.observedAt]);
+    // A native respawn and the later ready spawn refer to the same transition.
+    if(bot && this.chatRefresh?.boundary===boundary)return;
+    this.numenNearby.reset();
+    this.lastNearbyRelay = undefined;
+    clearTimeout(this.chatRefresh?.timer);
+    this.chatRefresh=undefined;
+    this.chatPolicy.reset();
+    const uuid=bot?.player?.uuid??bot?._client?.uuid;
+    if(!bot || !uuid || !world.key || world.key==='*' || !world.observedAt || this.shuttingDown
+      || !this.bridge?.connected || this.bridge.connectionState?.ready!==true || bot._client?.state!=='play')return;
+    const request: ChatRefresh={boundary};
+    this.chatRefresh=request;
+    const current=()=>{
+      const live=readWorldIdentity(bot);
+      return this.chatRefresh===request && !this.chatPolicy.observed && !this.shuttingDown
+        && this.bridge?.bot===bot && this.bridge.connected && this.bridge.connectionState?.ready===true
+        && bot._client.state==='play' && generation===this.connectionGeneration && uuid===(bot.player?.uuid??bot._client.uuid)
+        && live.revision===world.revision && live.key===world.key && live.observedAt===world.observedAt;
+    };
+    // Re-use the single read-only profile query. Never replay the full login sync or retry uncertain delivery.
+    request.timer=setTimeout(()=>{
+      if(!current())return;
+      void withCommandPacing(bot,undefined,()=>{
+        if(!current() || Date.now()-this.lastStatusReadAt<STATUS_READ_GAP_MS)return;
+        this.lastStatusReadAt=Date.now();
+        bot.chat(STATUS_READ);
+      },5000).catch(()=>this.diag.write({lane:'link',event:'chat-policy-refresh-failed',msg:'Status read unavailable; no automatic retry.'}));
+    },Math.max(1500,this.lastStatusReadAt+STATUS_READ_GAP_MS-Date.now())).unref();
+  }
   protected override extensionSpawn(bot: Bot) {
     this.guildEvidence?.clear();
     super.extensionSpawn(bot); this.selfHealAvailable=false; this.arenaFloor=null; this.trialSearch.reset();
-    this.extensionRespawn();
+    this.extensionRespawn(false);
     const generation=this.connectionGeneration;
     setTimeout(()=>{
       if(this.shuttingDown || this.bridge?.bot!==bot || generation!==this.connectionGeneration)return;
       // Bind the actual native profile before accepting its skill list as current.
       // Both are finite read-only observations; never choose/learn/prepare here.
       const currentClass=this.nativeRpg.identity()?.classId;
-      const syncCommands = ['/mycli status --json', QIANDENGJI_SKILLS_ROSTER_COMMAND,
+      const syncCommands = [STATUS_READ, QIANDENGJI_SKILLS_ROSTER_COMMAND,
         ...(currentClass&&currentClass!=='none'?['/mycli skills tree --json']:[])];
       void (async () => {
         for (let idx = 0; idx < syncCommands.length; idx++) {
@@ -714,6 +789,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
             const sent = await withCommandPacing(bot, undefined, () => {
               if (this.shuttingDown || this.bridge?.bot !== bot || generation !== this.connectionGeneration
                 || !this.bridge.connected || this.bridge.connectionState?.ready === false) return false;
+              if(syncCommands[idx]===STATUS_READ){
+                this.lastStatusReadAt=Date.now();
+                clearTimeout(this.chatRefresh?.timer);
+              }
               bot.chat(syncCommands[idx]!);
               return true;
             }, 5000);
@@ -760,7 +839,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       }).catch(error=>this.diag.write({lane:'link',event:'maid-discovery-failed',msg:String(error)}));
     },1500).unref();
   }
-  protected override extensionRespawn() { this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset(); this.chatPolicy.reset(); const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null); }
+  protected override extensionRespawn(refresh=true) {
+    this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset();
+    this.resetChatPolicy(refresh?this.bridge?.bot??undefined:undefined);
+    const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null);
+  }
   protected override attachExtension(bot: Bot) {
     this.housing?.clear();
     this.voiceBindings?.close();
@@ -783,14 +866,20 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     const port=this.maidPort;
     const onMaid=(packet:unknown)=>{
-      if(this.shuttingDown||this.bridge?.bot!==bot)return;
+      if(this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration)return;
+      if (packet && typeof packet === 'object' && 'channel' in packet && this.numenNearby.payload(packet)) return;
       const reply=decodeMaidReply(packet,bot.player?.uuid??bot._client?.uuid);if(reply)this.observeMaidReply(reply);
     };
     bot._client.on('custom_payload',onMaid);
-    bot._client.once('end',()=>{bot._client.off('custom_payload',onMaid);port?.close();releaseIdentity();
+    const onLevel=()=>{
+      if(this.bridge?.bot===bot && generation===this.connectionGeneration)this.resetChatPolicy(bot);
+    };
+    bot._client.on('respawn',onLevel);
+    bot._client.once('end',()=>{bot._client.off('respawn',onLevel);bot._client.off('custom_payload',onMaid);port?.close();releaseIdentity();
+      if(this.bridge?.bot===bot && generation===this.connectionGeneration)this.resetChatPolicy();
       if(this.releaseMaidIdentity===releaseIdentity){this.releaseMaidIdentity=null;this.maidPort=null;this.maids.reset();this.maidWrites.clear();this.adventureGatherings=undefined;this.occupiedSites.reset();}});
     this.nativeRpg.reset();
-    this.chatPolicy.reset();
+    this.resetChatPolicy();
     this.observedCommands.clear();
     watchAgentFriendFlight(bot);
     bot.on('physicsTick',()=>{if(!this.shuttingDown)this.tryAutoCombatSpell(bot);});

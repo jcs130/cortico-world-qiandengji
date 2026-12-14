@@ -139,12 +139,17 @@ test('the offline catalog describes the default World without advertising a host
 
 const requiresPort = { skip: sdk.createBodyAdapterWorld ? false : 'requires SDK createBodyAdapterWorld' };
 
+function rawBodyTool(f, name) {
+  return sdk.createBodyAdapterWorld(f.binding.adapter).tools().find(tool => tool.name === name);
+}
+
 test('worker delivery requires a known level, same level revision and a live lease', () => {
   const world = { key: 'sandbox:one', dimensionType: 'minecraft:overworld', revision: 1 };
   const key = (patch, run = 'run-1', ready = true) =>
     bodyDeliveryKey({ run, connection: { ready }, facts: { world: { ...world, ...patch } } });
   assert.ok(key());
   assert.equal(key({ key: null }), undefined);
+  assert.equal(key({ key: '*' }), undefined);
   assert.equal(key({}, 'run-1', false), undefined);
   assert.notEqual(key({ key: 'sandbox:two' }), key());
   assert.notEqual(key({ revision: 2 }), key());
@@ -312,8 +317,9 @@ test('Numen and maid share the SDK port, never a driver, receipt or server tools
     assert.match(prompt, /{{serverGuide}}/);
     assert.doesNotMatch(prompt, /mc_do|mc_script/);
     assert.match(world.envPromptVars().serverGuide, /mc_body/);
-    assert.deepEqual(world.tools().map(t => t.name), ['mc_body']);
-    assert.deepEqual(other.tools().map(t => t.name), ['mc_body']);
+    const expected = rawBodyTool(f, 'mc_memory') ? ['mc_body', 'mc_memory'] : ['mc_body'];
+    assert.deepEqual(world.tools().map(t => t.name).sort(), expected);
+    assert.deepEqual(other.tools().map(t => t.name).sort(), expected);
     assert.deepEqual(world.tools()[0].parameters.properties.verb.enum, ['move']);
     assert.ok(f.events.some(({ event }) => event.meta?.world === 'sandbox:overworld'));
     const duplicate = f.open({ ...f.context, dataDir: temp(t) });
@@ -348,6 +354,109 @@ test('Numen and maid share the SDK port, never a driver, receipt or server tools
   assert.deepEqual(world.tools(), []);
 });
 
+test('body notebooks keep the SDK schema and cannot bleed across bodies or an unknown level', requiresPort, async t => {
+  const f = fixture(t), other = fixture(t, 'maid', f.binding.bodyId, f.context.dataDir);
+  const memory = rawBodyTool(f, 'mc_memory');
+  if (!memory) return t.skip('SDK lacks scoped body notebooks');
+  const world = f.open(), second = other.open();
+  try {
+    await world.start(f.host);
+    await second.start(other.host);
+    const mounted = world.tools().find(t => t.name === 'mc_memory');
+    assert.deepEqual(mounted.parameters, memory.parameters);
+    await f.call(world, 'mc_body', { op: 'observe' });
+    const saved = await f.call(world, 'mc_memory', {
+      action: 'remember', kind: 'task', tags: ['resume'], summary: 'orchard42', content: 'orchard42', source: { kind: 'agent_note' },
+    });
+    assert.equal(saved.failed, undefined);
+    const snapshot = () => f.events.findLast(({ event }) => event.type === 'mc-task-agent.snapshot').event.render();
+    assert.match(snapshot(), /历史.*orchard42/);
+    assert.match(world.handoffState().pending.join(' '), /历史.*orchard42/);
+    assert.deepEqual(world.handoffState().receipts, []);
+    const query = { action: 'search', query: 'orchard42' };
+    assert.match((await f.call(world, 'mc_memory', query)).text, /orchard42/);
+    assert.doesNotMatch((await other.call(second, 'mc_memory', query)).text, /orchard42/);
+    const { entry } = JSON.parse(saved.text.slice(saved.text.indexOf('\n') + 1));
+    assert.equal((await f.call(world, 'mc_memory', {
+      action: 'archive', id: entry.id, expectedRevision: entry.revision,
+    })).failed, undefined);
+    assert.match(snapshot(), /已失效.*commitments/);
+    assert.deepEqual(world.handoffState().pending, []);
+    await f.call(world, 'mc_memory', { action: 'remember', kind: 'note',
+      summary: 'orchard42', content: 'new note', source: { kind: 'agent_note' } });
+    const identity = f.binding.adapter.identity;
+    f.binding.adapter.identity = () => ({ ...identity(), world: { ...identity().world, worldKey: 'sandbox:other' } });
+    assert.doesNotMatch((await f.call(world, 'mc_memory', query)).text, /orchard42/);
+    assert.deepEqual(world.handoffState().pending, []);
+    f.binding.adapter.identity = () => ({ ...identity(), world: { ...identity().world, worldKey: null } });
+    const result = await mounted.handler(query, { role: 'main', callId: crypto.randomUUID(), log: f.host.log });
+    assert.ok(result.failed && !result.text.includes('orchard42'));
+  } finally {
+    await world.stop();
+    await second.stop();
+  }
+});
+
+test('only a live SDK camera plus a supported image route can expose a body view', requiresPort, async t => {
+  const f = fixture(t, 'maid');
+  let captures = 0, level = 'sandbox:one';
+  const identity = f.binding.adapter.identity;
+  f.binding.adapter.identity = () => ({ ...identity(), world: { ...identity().world, worldKey: level } });
+  f.binding.adapter.vision = {
+    modes: ['first'],
+    async capture(mode) {
+      const { kind, bodyId, generation, world } = f.binding.adapter.identity();
+      if (++captures === 2) level = 'sandbox:two';
+      return { bodyKind: kind, bodyId, generation, serverId: world.serverId, worldKey: world.worldKey, mode,
+        observedAt: Date.now(),
+        png: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') };
+    },
+  };
+  const view = rawBodyTool(f, 'mc_review_view');
+  const definition = createMinecraftTaskWorld(f.binding);
+  assert.equal(definition.describe.tools.some(t => t.name === 'mc_review_view'), !!view);
+  const world = definition.create(f.context);
+  try {
+    await world.start(f.host);
+    assert.ok(!world.tools().some(t => t.name === 'mc_review_view'));
+    f.host.modelFacts.accepts = mime => mime === 'image/png';
+    const mounted = world.tools().find(t => t.name === 'mc_review_view');
+    assert.equal(!!mounted, !!view);
+    if (!view) return;
+    assert.deepEqual(mounted.parameters.properties.mode.enum, ['first']);
+    const photo = await f.call(world, 'mc_review_view', { mode: 'first' });
+    assert.equal(photo.blobs?.[0]?.mime, 'image/png');
+    const stale = await f.call(world, 'mc_review_view', { mode: 'first' });
+    assert.ok(stale.failed && !stale.blobs);
+    assert.deepEqual(f.acts, []);
+  } finally {
+    await world.stop();
+  }
+
+  // A text-only primary can still consume the SDK's asynchronous image review.
+  f.host.modelFacts.accepts = () => false;
+  f.host.reportUsage = () => {};
+  f.context.secret = name => ({ CORTICO_MINECRAFT_ANALYSIS_MODEL: 'fixture-review',
+    CORTICO_MINECRAFT_ANALYSIS_URL: 'https://fixture.invalid/v1' })[name] ?? '';
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    assert.equal(JSON.parse(body).model, 'fixture-review');
+    assert.match(body, /data:image\/png;base64,/);
+    return Response.json({ status: 'completed', output: [{ type: 'message', role: 'assistant',
+      content: [{ type: 'output_text', text: 'camera sample' }] }] });
+  });
+  const reviewed = f.open();
+  try {
+    await reviewed.start(f.host);
+    const accepted = await f.call(reviewed, 'mc_review_view', { mode: 'first' });
+    assert.ok(!accepted.failed && !accepted.blobs);
+    await setImmediate();
+    assert.ok(f.events.some(({ event }) => event.type === 'mc-task-agent.analysis'
+      && event.meta?.analysis?.status === 'completed' && event.meta.world === level && event.text.includes('camera sample')));
+  } finally {
+    await reviewed.stop();
+  }
+});
+
 test('mc_worker validates, reports, verifies, cancels and reads the original ticket', requiresPort, async t => {
   const f = fixture(t);
   f.context.secret = name => ({ CORTICO_MINECRAFT_WORKER_MODEL: 'fixture-worker',
@@ -358,6 +467,8 @@ test('mc_worker validates, reports, verifies, cancels and reads the original tic
   t.mock.method(globalThis, 'fetch', async (_url, { body, signal }) => {
     const tools = JSON.parse(body).tools.map(t => t.name);
     assert.ok(tools.includes('mc_body') && !tools.includes('mc_do'));
+    assert.equal(tools.includes('mc_memory'), world.tools().some(t => t.name === 'mc_memory'));
+    assert.ok(!tools.includes('mc_review_view'));
     if (hold) {
       called.resolve();
       return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
