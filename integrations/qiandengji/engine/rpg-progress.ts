@@ -4,6 +4,7 @@ import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 
 type Goal={kind?:string|null;text:string;target?:string|null};
+export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
@@ -40,6 +41,18 @@ function counters(r:Row,kind:Kind):Partial<Progress>{
 }
 function reward(r:Row){
   return r.rewardClaimed===true?'claimed':r.rewardClaimed===false?'unclaimed':id(r.rewardStatus)??'unknown';
+}
+// A readiness assertion is narrower than preparing equipment, asking whether
+// entry is available, or just mentioning a later start in the goal title.
+function assertsTrialReady(text:string|null){
+  return text?.split(/[，,。；;\n]/u).some(clause=>{
+    if(/是否|能否|可否|是不是|[?？]|吗|如果|假如|若|还是\s*false|不要求|无需|询问/iu.test(clause))return false;
+    return /\bcanStart\b["']?\s*(?:[:：=]+|为)\s*true\b/iu.test(clause)||
+      /(?<![不未无非])可(?:以)?(?:开场|入场|进入(?:试炼塔?)?)(?=$|[\s、！!]|且|并)/u.test(clause.trim());
+  })??false;
+}
+function attemptScope(world:string,kind:Kind,key:string,run:string){
+  return kind+':'+createHash('sha256').update(JSON.stringify([world,kind,key,run])).digest('hex');
 }
 function goalKind(goal:Goal):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
@@ -300,12 +313,28 @@ export class RpgProgress {
   scope(goal:Goal,trial:Trial,now=Date.now()){
     const row=this.match(goal,trial,now);
     if(!row?.runId||inactive.has(row.phase))return;
-    return row.kind+':'+createHash('sha256').update(JSON.stringify([this.world,row.kind,row.id,row.runId])).digest('hex');
+    return attemptScope(this.world,row.kind,row.id,row.runId);
   }
-  rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now()){
+  rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now(),checkpoint?:GoalCheckpoint){
     const kind=goalKind(goal);
     if(!kind)return null;
     const text=action==='done'?goal.text:milestone??'';
+    if(kind==='trial'&&action==='milestone'&&
+      (checkpoint?[checkpoint.judgment,checkpoint.do,checkpoint.claim].some(assertsTrialReady):assertsTrialReady(text))){
+      // Before the first start the server does not allocate a run. Never use
+      // lastOutcome.run as the current attempt, even when the prior run won.
+      if(!('run' in trial)||trial.source!=='MC_TRIAL_STATE'||!trial.fresh||trial.worldKey!==this.world||
+        !this.world||trial.active||trial.participant||trial.canStart!==true){
+        return '本次尚无可开场凭据。请查 mc_query trial.status，以当前世界本人 canStart:true 为准。整备完成可单独记录。';
+      }
+      if(binding&&(!trial.run||trial.revision===null||attemptScope(this.world,'trial','trial_tower',trial.run)!==binding)){
+        return '开场资格不属于原绑定场次。请查 mc_query trial.status 核对；若已换场，另建本轮目标。';
+      }
+      const conditions=checkpoint?.judgment?.split(/(?:并且|且|同时|以及|&&)/u);
+      if(conditions&&conditions.length>1&&!conditions.every(assertsTrialReady)){
+        return 'canStart:true 只证明可开场。请将其他验收条件拆为独立步骤，分别核对。';
+      }
+    }
     if(action==='milestone'&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text))return null;
     const row=this.match(goal,trial,now);
     const query=kind==='trial'?'trial.status':kind==='exam'?'guild.exam.status':

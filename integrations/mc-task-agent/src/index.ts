@@ -981,7 +981,7 @@ const definition = (hostBody?: HostBody) => ({
             }
             if (terminalChatNoop(tool.name, reply.data)) {
               const data = reply.data as Record<string, unknown>;
-              if (tool.name === 'mc_chat' && data.code === 'PUBLIC_CHAT_SUPPRESSED' &&
+              if (tool.name === 'mc_chat' && (data.code === 'PUBLIC_CHAT_SUPPRESSED' || data.code === 'CHAT_DUPLICATE') &&
                   startingEpoch === instance.chatEpoch && typeof data.unsolicitedQuietUntil === 'number' &&
                   Number.isSafeInteger(data.unsolicitedQuietUntil)) {
                 instance.publicQuietUntil = Math.max(instance.publicQuietUntil ?? 0,

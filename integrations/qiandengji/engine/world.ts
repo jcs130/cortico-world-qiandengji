@@ -5,7 +5,7 @@ import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing } from './housing.ts';
-import { RpgProgress } from './rpg-progress.ts';
+import { RpgProgress, type GoalCheckpoint } from './rpg-progress.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
 import { OccupiedSiteTracker } from './occupied-sites.ts';
@@ -180,9 +180,10 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
   }
-  protected extensionGoalRejection(goal:{kind?:string|null;text:string;target?:string|null},action:'milestone'|'done',milestone?:string,evidenceScope?:string){
-    if (!this.progressHere()) return this.rpgProgress?.rejection(goal,action,new TrialSearchState().facts(),milestone,evidenceScope)??null;
-    return this.rpgProgress.rejection(goal,action,this.trialSearch.facts(),milestone,evidenceScope);
+  protected extensionGoalRejection(goal:{kind?:string|null;text:string;target?:string|null},action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
+    const now=Date.now();
+    const trial=this.progressHere()?this.trialSearch.facts(now):new TrialSearchState().facts(now);
+    return this.rpgProgress?.rejection(goal,action,trial,milestone,evidenceScope,now,checkpoint)??null;
   }
   private adventureGatherings?: AdventureGatherings;
   private readonly guildEvidence = new GuildEvidence();
@@ -600,7 +601,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (text.startsWith('MC_GUILD_EXAM '))this.shelterExam?.observe(text,this.housingViewer(),this.bridge?.bot?.username??'');
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     this.combatSpells.noteTargetFeedback(text);
-    this.trialSearch.observe(text,this.bridge?.bot?.username??'');
+    this.trialSearch.observe(text,this.bridge?.bot?.username??'',Date.now(),
+      text.startsWith('MC_TRIAL_STATE ')?readWorldIdentity(this.bridge?.bot).key:undefined);
     this.guildEvidence?.observe(text);
     if (/^MC_(PROTECT|LAND_ACCESS|GUILD_CHEST_EVENT) /.test(text))this.coBuildHere()?.observe(text);
     if (text.startsWith('MC_')) {

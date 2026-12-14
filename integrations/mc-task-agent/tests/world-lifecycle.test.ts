@@ -1058,14 +1058,14 @@ test('operator reads only a bound companion ACK, once, without access to writes 
   }finally{await world.stop();}
 });
 
-test('public chat rejection survives unrelated wakes but fresh incoming chat reopens the tool immediately', async t => {
+for (const rejection of ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE']) test(rejection + ' survives unrelated wakes but fresh incoming chat reopens the tool immediately', async t => {
   t.mock.timers.enable({apis:['Date','setInterval'],now:2_000_000});
   const {world,host}=fixture(t,false,{},'qiandengji');
   const connect=t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready:true,phase:'online'}}));
-  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'not sent',failed:true,
-    data:{status:'noop',code:'PUBLIC_CHAT_SUPPRESSED',terminal:true,retryable:false,sent:false,
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'not sent',failed:rejection==='PUBLIC_CHAT_SUPPRESSED',
+    data:{status:'noop',code:rejection,terminal:true,retryable:false,sent:false,
       unsolicitedQuietUntil:Date.now()+25000}}));
   await world.start(host);
   try {

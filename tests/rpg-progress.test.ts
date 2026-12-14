@@ -54,6 +54,56 @@ it('does not upgrade a single layer or failed run to cleared, nor resurrect a te
  expect(s.facts(1004)).toMatchObject({active:false,terminal:{outcome:'failed'}});
  expect(r.rejection(g,'done',s.facts(1004),undefined,undefined,1004)).toContain('failed');
 });
+const startGoal={text:'试炼塔冷却后可开场，组队再战'};
+const checkpoint={do:'等待试炼冷却结束',judgment:'trial.status 显示 canStart:true',claim:'护甲已穿齐四件'};
+const readyWire=(extra:Record<string,unknown>={})=>'MC_TRIAL_STATE '+JSON.stringify({
+  schemaVersion:1,recipient:'self',activityType:'trial_tower',worldKey:'minecraft:overworld',
+  active:false,participant:false,floor:0,maxFloor:15,remainingMobs:0,canStart:true,
+  lastOutcome:{run:'old',revision:9,outcome:'won',canStart:true},...extra
+});
+it('only accepts fresh native pre-start eligibility, not an armor claim or the prior trial result',()=>{
+ const s=new TrialSearchState(),r=create();
+ const check=(now=1002)=>r.rejection(startGoal,'milestone',s.facts(now),checkpoint.do+' '+checkpoint.claim,undefined,now,checkpoint);
+ expect(check()).toContain('canStart:true');
+ s.observe(readyWire({recipient:'someone-else'}),'self',1000);
+ expect(check()).toContain('canStart:true');
+ for(const change of [{canStart:false},{canStart:undefined},{canStart:'true'},{participant:true,active:true},{worldKey:'minecraft:elsewhere'}]){
+   s.observe(readyWire(change),'self',1000);
+   expect(check()).toContain('canStart:true');
+ }
+ s.observe(readyWire(),'self',1001);
+ expect(s.facts(1002)).toMatchObject({canStart:true,run:null});
+ expect(check()).toBeNull();
+ expect(check(61001)).toContain('canStart:true');
+ expect(s.facts(61001).canStart).toBeUndefined();
+ r.bind('minecraft:elsewhere');
+ expect(check()).toContain('canStart:true');
+});
+it('does not rebind an older trial or treat a start permit as proof of other criteria',()=>{
+ const s=new TrialSearchState(),r=create();
+ s.observe(readyWire({active:true,participant:true,run:'old',revision:3,floor:1,canStart:false}),'self',1000);
+ const binding=r.scope(startGoal,s.facts(1001),1001);
+ expect(binding).toMatch(/^trial:/);
+ s.observe(readyWire(),'self',1002);
+ expect(r.rejection(startGoal,'milestone',s.facts(1003),'整备',binding,1003,checkpoint)).toContain('原绑定场次');
+ expect(r.rejection(startGoal,'milestone',s.facts(1003),'整备',undefined,1003,
+  {...checkpoint,judgment:'trial.status 显示 canStart=true 且一名队员在场'})).toContain('独立步骤');
+ expect(r.rejection(startGoal,'milestone',s.facts(1003),'通关第2层',undefined,1003,
+  {...checkpoint,claim:'通关第2层'})).toContain('有效场次');
+});
+it.each(['确认本场可开场','已经可以进入试炼塔','trial.status 显示 canStart=true','"canStart": true'])(
+ 'checks explicit trial eligibility %s even when it is only in the registered step or claim',statement=>{
+ const r=create();
+ for(const field of ['do','judgment','claim']){
+   const step={do:'整备',judgment:null,claim:'整备完成',[field]:statement};
+   expect(r.rejection(startGoal,'milestone',none,'整备',undefined,1000,step)).toContain('canStart:true');
+ }
+});
+it.each(['检查是否可开场','确认能否入场','查询可开场条件','能进入吗？','确认 canStart 为 false','trial.status 返回 canStart:false','穿齐护甲'])(
+ 'does not gate a question, preparation or a negative status %s on positive entry evidence',statement=>{
+ const step={do:statement,judgment:'已完成检查',claim:'当前不可开场'};
+ expect(create().rejection(startGoal,'milestone',none,statement,undefined,1000,step)).toBeNull();
+});
 it('scopes commission observations by server, account and native world without relabeling legacy data',()=>{
  const dir=mkdtempSync(join(tmpdir(),'guild-scope-'));
  try{
