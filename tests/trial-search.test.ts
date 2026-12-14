@@ -76,6 +76,22 @@ it('updates dynamic counts on a same-revision native observation and drops them 
   expect(s.facts(1200)).toMatchObject({remainingMobs:1,observedAtMs:1200,requiresStatusRead:true});
   expect(partyAt(s,1200)).toBeUndefined();
 });
+it('keeps the participants through both wait_next_floor echoes, including the last tick without a countdown',()=>{
+  for(const timer of [{intermission:true,nextFloor:3,waitSeconds:8},{}]){
+    const s=new TrialSearchState();
+    s.observe(nativeParty({reason:'wait_next_floor',remainingMobs:0,...timer}),'me',500);
+    s.observe('本人试炼：参赛中；全服试炼：第 2/15 层 · 试炼室，约 0 秒后自动下楼〔普通〕。奖励存进你的个人箱子，不自动进入背包。','me',501);
+    s.observe(echo.replace('fighting','cleared').replace('remainingMobs=5','remainingMobs=0'),'me',502);
+    expect(s.facts(503)).toMatchObject({floorCleared:true,source:'MC_TRIAL_STATE',party,observedAtMs:500,requiresStatusRead:false});
+  }
+});
+it('does not infer a floor clear from no mobs, waiting for spawn, or contradictory floor data',()=>{
+  for(const change of [{reason:'wait_spawn'},{reason:'wait_clear'},{globalState:'fighting'},{floor:3},{nextFloor:4},{participant:false},{run:undefined}]){
+    const s=new TrialSearchState();
+    s.observe(nativeParty({reason:'wait_next_floor',remainingMobs:0,...change}),'me',1000);
+    expect(s.facts(1001).floorCleared).toBe(false);
+  }
+});
 it('does not carry a floor census into a different run, floor, terminal or reset',()=>{
   const result='MC_TRIAL_RESULT '+JSON.stringify({...terminal,run:trialRun,revision:6,floor:3,
     status:'cancelled',outcome:'failed',reason:'party_defeated'});
