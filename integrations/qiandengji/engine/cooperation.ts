@@ -64,3 +64,37 @@ export class Cooperation {
     return !!a&&a.scope===scope&&now>=a.at&&now-a.at<15_000&&a.others.some(id=>online.map(uuid).includes(id));
   }
 }
+
+/** A failed one-player run is a reason to try a different tactic for a
+ * short window. It is never proof of an exam requirement or its completion. */
+export class TrialRetry {
+  private started?:{scope:string;run:string;at:number;revision:number};
+  private failed?:{scope:string;run:string;floor:number;at:number;goals:number[]};
+  observe(text:string,self:Self,now:number,targets:()=>number[]){
+    if(!self.name||!uuid(self.uuid)||!self.scope||text.length>65536)return;
+    if(text.startsWith('MC_DUNGEON_START ')){
+      const f=Object.fromEntries(text.slice(17).trim().split(/\s+/u).map(p=>p.split('=')));
+      if(f.recipient!==self.name||!uuid(f.run)||!/^\d+$/u.test(f.revision)||!Number.isSafeInteger(+f.revision))return;
+      if(this.failed?.run===f.run||this.started?.run===f.run)return;
+      this.failed=undefined;
+      this.started=f.partySize==='1'?{scope:self.scope,run:f.run,at:now,revision:+f.revision}:undefined;
+      return;
+    }
+    const start=this.started;
+    if(!start||start.scope!==self.scope||now<start.at||now-start.at>3600000||!text.startsWith('MC_TRIAL_RESULT '))return;
+    let r:unknown;
+    try{r=JSON.parse(text.slice('MC_TRIAL_RESULT '.length));}catch{return;}
+    if(!obj(r)||r.recipient!==self.name||r.schemaVersion!==1||r.activityType!=='trial_tower'||r.run!==start.run||
+      !Number.isSafeInteger(r.revision)||Number(r.revision)<=start.revision||
+      r.returnPending!==false||!Number.isSafeInteger(r.floor)||Number(r.floor)<1)return;
+    this.started=undefined;
+    if(r.status!=='cancelled'||r.reason!=='party_defeated'||r.outcome!=='failed')return;
+    const goals=targets().filter(at=>at<=start.at);
+    if(goals.length)this.failed={scope:self.scope,run:start.run,at:now,floor:Number(r.floor),goals};
+  }
+  current(scope:string,now:number){
+    const f=this.failed;
+    if(!f||scope!==f.scope||now<f.at||now>=f.at+600000)return;
+    return {attempt:'trial-retry:'+f.run,expiresAt:f.at+600000,floor:f.floor,goals:f.goals};
+  }
+}
