@@ -4,6 +4,7 @@ import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 
 type Goal={kind?:string|null;text:string;target?:string|null};
+type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null})[]};
 export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
@@ -11,7 +12,7 @@ type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
 type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;
   journalState?:string;
   progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
-  issuer?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
+  issuer?:boolean;participant?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
 const obj=(v:unknown):v is Row=>!!v && typeof v==='object' && !Array.isArray(v);
 const id=(v:unknown)=>typeof v==='string'&&/^[\w:.-]{1,100}$/u.test(v)?v:null;
@@ -35,6 +36,7 @@ function counters(r:Row,kind:Kind):Partial<Progress>{
   }else if(count(r.stages)!==undefined)result.stages=Number(r.stages);
   if(kind==='commission'&&r.nextAction==='本人发布的托管委托，等待接单者实际交付')result.issuer=true;
   if(time(r.acceptedAt))result.acceptedAt=Number(r.acceptedAt);
+  if(r.participant===true)result.participant=true;
   if(typeof r.canSubmit==='boolean')result.canSubmit=r.canSubmit;
   if(Array.isArray(r.missingProofs))result.missingProofs=r.missingProofs.filter(x=>!!id(x)).slice(0,8);
   return result;
@@ -69,6 +71,25 @@ function goalKind(goal:Goal):Kind|undefined{
   if(/(?:打通|通关|完成|打完).{0,12}副本|副本.{0,24}(?:打通|通关|领奖|领取奖励)|\bdungeon\b/.test(value))return 'dungeon';
   if(/公会委托|\bcontract\b/.test(value))return 'contract';
   if(/主线任务|主线第|\bmainline\b|\bstory:|\bact\d+_/.test(value))return 'main';
+}
+
+// A standing story stage in the journal is not a direction to abandon
+// the board's current step. Keep scoped evidence and its command intact.
+function nextCue(r:Progress,rows:Progress[],focus?:GoalFocus){
+  const next=' 下一步 '+(r.next??'journal');
+  if(!focus?.goal.next||r.kind!=='main'||r.phase!=='active'||!r.currentStage||!r.next
+    ||r.runId||r.participant||r.acceptedAt||r.verified||r.expiresAt||r.blockedBy||r.canSubmit
+    ||r.reward!=='unknown'||(r.journalState&&r.journalState!=='in_progress'))return next;
+  const current=focus.goals.find(g=>g.slot===focus.goal.slot);
+  if(!current||current.status==='blocked'||current.status==='paused')return next;
+  const dungeon=r.next.match(/^\/mycli dungeon (?:info|status) ([\w.-]+)$/u)?.[1];
+  const keys=new Set([r.id,'story:'+r.id,'main:'+r.id,r.currentStage,...(dungeon?[dungeon]:[])]);
+  const matches=(text:string)=>text.split(/[^a-zA-Z0-9_.:-]+/u).some(token=>keys.has(token));
+  if(goalKind(current)==='main'||matches([current.target,current.text,focus.goal.next].join(' '))
+    ||rows.some(v=>v.runId&&!inactive.has(v.phase)&&!v.verified&&
+      (v.kind==='trial'||(v.kind==='dungeon'&&(!dungeon||v.id===dungeon)))))return next;
+  const blocked=focus.goals.find(g=>g.status==='blocked'&&matches([g.target,g.text,g.blockerReason].join(' ')));
+  return ' 可选线索 '+r.next+(blocked?'；#'+blocked.slot+' 受阻，查 mc_query journal ["story"] 复核':'');
 }
 
 /** Receives only trusted server notices, scoped to one live connection and actual world.
@@ -277,7 +298,7 @@ export class RpgProgress {
     const page=this.journalPage;
     return page?.counts&&page.at<=now+5000&&now<page.validUntil?{...page.counts}:undefined;
   }
-  brief(rows:Progress[],now=Date.now()){
+  brief(rows:Progress[],now=Date.now(),focus?:GoalFocus){
     const c=this.taskCounts(now);
     const totals=c?'[本人任务] '+(c.sourcesPending?'暂见':'')+'已接 '+c.accepted+'（进行中 '+c.in_progress+
       '、暂停 '+c.paused+'、待交付 '+c.ready_to_turn_in+'、待领奖 '+c.ready_to_claim+'、受阻 '+c.blocked+
@@ -291,7 +312,7 @@ export class RpgProgress {
       (r.remainingMobs===undefined?'':' 余怪'+r.remainingMobs)+(r.canSubmit===false?' 不可提交':r.canSubmit?' 可提交':'')+
       (r.blockedBy?' 阻碍 '+r.blockedBy:'')+
       (r.kind==='exam'&&inactive.has(r.phase)?' 原考试已失效，撤下旧场次续建计划；先查 guild.exam.status，蓝图名不能当考题 ID。':'')+
-      (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+' 下一步 '+(r.next??'journal')).join('\n');
+      (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+nextCue(r,rows,focus)).join('\n');
     return (totals?totals+'\n':'')+'[本服当前实证，未验不算完成] '+details;
   }
   coBuild(building:boolean,now=Date.now()){
