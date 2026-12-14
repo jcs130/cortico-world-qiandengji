@@ -440,7 +440,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const confirmed=this.cooperationParty.together(who.scope,now,online)?2:this.cooperationParty.players(who.scope,now,online);
     return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,
       label:'守约协作·已核在线队员（含自己）',
-      invite:'用 mc_chat 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
+      invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
       verify:'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){
@@ -459,6 +459,19 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(invited)(this as unknown as GoalPort).noteGoalContact?.(invited);
     if(trialEntry(command)||/^\/mycli\s+(?:social|guild)\s+party\s+(?:leave|disband|kick|accept)\b/iu.test(command))
       this.cooperationParty?.reset();
+  }
+  private cooperationRecheck?:ReturnType<typeof setTimeout>;
+  protected extensionGoalRecheckAfter(delayMs:number){
+    const scope=this.cooperationIdentity()?.scope;
+    if(!scope||!this.progressHere()?.cooperation())return;
+    clearTimeout(this.cooperationRecheck);
+    // One status read, no polling and never an automatic invitation.
+    this.cooperationRecheck=setTimeout(()=>{
+      this.cooperationRecheck=undefined;
+      if(!this.shuttingDown&&this.cooperationIdentity()?.scope===scope&&this.progressHere()?.cooperation())
+        this.refreshCooperation();
+    },delayMs);
+    this.cooperationRecheck.unref();
   }
   private refreshCooperation(){
     const now=Date.now();
@@ -1255,6 +1268,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     },1500).unref();
   }
   protected override extensionRespawn(refresh=true) {
+    clearTimeout(this.cooperationRecheck);
+    this.cooperationRecheck=undefined;
     this.cooperationParty?.reset();
     this.partyCheckAt=this.examCheckAt=-Infinity;
     this.initialPage?.abort.abort();

@@ -1,4 +1,4 @@
-import {it, expect} from 'vitest';
+import {it, expect, vi} from 'vitest';
 import { Cooperation, trialEntry, invitationTarget } from '../integrations/qiandengji/engine/cooperation.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
 const uuid='00000000-0000-4000-8000-000000000001', peer=uuid.replace(/1$/u,'2');
@@ -61,4 +61,18 @@ it('gates starts and confirmations, never delays unrelated goals or independent 
  expect(check()).toBeNull();
  c.reset(); fixture.goalTable=()=>({list:[{text:'单人练习试炼'}]});
  expect(check()).toBeNull();
+});
+
+it('refreshes the contract once after contact, never across a changed attempt',()=>{
+ vi.useFakeTimers();
+ try{
+   let scope='a';
+   const refreshCooperation=vi.fn(), w={cooperationIdentity:()=>({scope}),progressHere:()=>({cooperation:()=>({})}),refreshCooperation};
+   const schedule=(ms:number)=>(QiandengjiEngine.prototype as any).extensionGoalRecheckAfter.call(w,ms);
+   schedule(75_000);schedule(300_000);
+   vi.advanceTimersByTime(299_999);expect(refreshCooperation).not.toHaveBeenCalled();
+   vi.advanceTimersByTime(1);expect(refreshCooperation).toHaveBeenCalledTimes(1);
+   schedule(75_000);scope='b';vi.advanceTimersByTime(400_000);
+   expect(refreshCooperation).toHaveBeenCalledTimes(1);
+ }finally{vi.useRealTimers();}
 });
