@@ -10,6 +10,32 @@ function stashTakeArguments(command: string): { slot: number; limit: number } | 
   return slot >= 1 && slot <= 540 && limit >= 1 && limit <= 64 ? { slot, limit } : null;
 }
 
+/** The trial reward GUI has page-local slots. It is never a physical chest. */
+export function stashPage(title: string | null): number | null {
+  const page = /^个人试炼箱\s*·\s*([1-9]|10)\s*\/\s*10$/u.exec(title?.replace(/§./gu, '').trim() ?? '');
+  return page ? Number(page[1]) : null;
+}
+
+export function stashWindowHint(page: number) {
+  return '个人试炼箱是分页面板。取货先关窗，用 mc_query {"query":"storage.stash","arguments":["'+page+'"]} 核实全局槽号，'
+    + '再发 /mycli arena stash take <全局槽> [数量1–64]。只取所需并核对到账，勿按面板序号猜槽。';
+}
+
+export function stashWindowMisuse(steps: readonly SkillCall[], currentPage: () => number | null) {
+  let page: number | null | undefined;
+  for (const step of steps) {
+    if (step.skill === 'menu_close' || step.skill === 'use') page = null;
+    if (step.skill === 'chat') {
+      const m = /^\/mycli +arena +(?:rewards|stash +page +([1-9]|10))$/i.exec(step.text.trim());
+      if (m) page = Number(m[1] ?? 1);
+    }
+    if (step.skill !== 'take' || step.at) continue;
+    if (page === undefined) page = currentPage();
+    if (page) return '本单未执行。take 默认会去附近地面箱找物品，from:"open" 也不适用于此窗口。'+stashWindowHint(page);
+  }
+  return null;
+}
+
 export function stashTakeAdmission(steps: readonly SkillCall[]): string | null {
   const index = steps.findIndex(step => {
     if (step.skill === 'server_travel') return stashTakePrefix.test(step.command.trim());

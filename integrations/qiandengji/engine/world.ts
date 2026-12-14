@@ -3,7 +3,7 @@ import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, r
 import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
-import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
+import { stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
 import { PendingPurchases } from './pending-purchases.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
@@ -1229,13 +1229,19 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.stations?.observe(report,this.housingViewer(),this.bridge?.bot??undefined,Date.now());
     }
   }
+  protected override windowReadout(){
+    const result=super.windowReadout();
+    const page=stashPage(result.data.title);
+    return page ? {...result,text:stashWindowHint(page)+'\n'+result.text} : result;
+  }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
     for (const [index, step] of steps.entries()) {
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
       const denied = command && this.checkStore(command);
       if (denied) return `第 ${index + 1} 步${denied}`;
     }
-    return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps)
+    return stashWindowMisuse(steps,()=>this.bridge?.bot ? stashPage(super.windowReadout().data.title) : null)
+      ?? stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps)
       ?? (steps[0]?.skill==='craft'?this.stations?.admission(steps,this.housingViewer(),this.bridge?.bot??undefined,Date.now())??null:null);
   }
   protected override extensionAdmissionNote(steps: readonly SkillCall[]): string | null {
