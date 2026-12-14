@@ -3,14 +3,14 @@ import { QIANDENGJI_SERVER_QUERIES, journalCounts } from './server-query.ts';
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 
-type Goal={kind?:string|null;text:string;target?:string|null};
+type Goal={kind?:string|null;text:string;target?:string|null;at?:number};
 type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null})[]};
 export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
 type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;liveExam?:boolean;
-  journalState?:string;
+  journalState?:string;startedAt?:number;
   progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
   issuer?:boolean;participant?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
@@ -60,12 +60,13 @@ function assertsTrialReady(text:string|null){
 export function attemptScope(world:string,kind:Kind,key:string,run:string){
   return kind+':'+createHash('sha256').update(JSON.stringify([world,kind,key,run])).digest('hex');
 }
+const guildExamTarget=(goal:Goal)=>/^guild\.exam\.[a-z][a-z0-9_-]{0,63}$/u.test(goal.target?.trim()??'');
 function goalKind(goal:Goal):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
   if(/trial_tower|试炼塔/.test(value))return 'trial';
   // A hyphenated design key is not an assessment. A postmortem without an
   // acceptance claim has its own local completion criteria.
-  if(/公会(?:晋升|晋级)?(?:实操)?考试|公会实操|晋级考|(?<![\w.-])(?:exam|assessment)(?![\w.-])/iu.test(value)){
+  if(guildExamTarget(goal)||/公会(?:晋升|晋级)?(?:实操)?考试|公会实操|晋级考|(?<![\w.-])(?:exam|assessment)(?![\w.-])/iu.test(value)){
     if(/失败复盘|记录失败原因/u.test(goal.text)&&!/通过|验收|领奖|完成|晋升成功|及格|合格/u.test(goal.text)
       && !/^(?:exam|assessment)$/u.test(goal.kind??''))return;
     return 'exam';
@@ -102,7 +103,13 @@ export class RpgProgress {
   private records=new Map<string,Progress>();
   // v1 has no shared snapshot revision. A page is a view, never a replacement
   // for the domain ledger and never a fragment to append to an earlier page.
-  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number};
+  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string};
+  /** A journal summary can prompt a read, never stand in for a status receipt. */
+  journalShelter(now=Date.now()){
+    const page=this.journalPage;
+    const row=page?.rows.get('exam:shelter_basic');
+    if(page?.shelterRun&&row?.runId===page.shelterRun&&now<page.validUntil&&!row.verified&&!inactive.has(row.phase))return row.runId;
+  }
   private sequence=new Map<string,number>();
   private visits=new Map<string,{run:string;seen:number}>();
   private world='';
@@ -190,6 +197,7 @@ export class RpgProgress {
       const liveExam=wire[1]==='GUILD_EXAM'&&r.available===true&&!!runId&&!!expiresAt&&expiresAt>now&&
         (r.state==='active'||r.state==='ready')&&!!started&&started<=now&&!inactive.has(phase);
       const row={kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,...(liveExam?{liveExam:true}:{}),
+        ...(wire[1]==='GUILD_EXAM'&&started&&started<=now?{startedAt:started}:{}),
         ...(page&&id(r.journalState)?{journalState:String(r.journalState)}:{}),
         blockedBy,next:cmd(r.nextCommand),reward:reward(r),verified};
       if(!page){this.store(row);return;}
@@ -245,7 +253,15 @@ export class RpgProgress {
         }
       }
       const newer=[...this.records.values()].some(r=>r.observedAt>at&&r.kind!=='village'&&r.kind!=='dungeon');
-      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil};
+      // Count before Map deduplication: two attempts for the same subject are ambiguous.
+      const active=(v.items as Row[]).filter(r=>r.sourceSystem==='assessment'&&r.state==='active'
+        &&(r.journalState===undefined||r.journalState==='in_progress'));
+      const one=active.length===1?active[0]:undefined;
+      const shelterRun=one?.sourceId==='shelter_basic'&&one.group==='guild'&&v.filter==='all'&&v.page===1
+        &&(one.worldKey===undefined||one.worldKey===this.world)&&one.available!==false
+        &&['active','awaiting_structure','in_progress'].includes(String(one.phase??one.state))
+        &&(time(one.expiresAt)??time(one.deadlineAt)??Infinity)>now?id(one.runId)??undefined:undefined;
+      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun};
     }
   }
   /** The published dungeon query identifies a recipient, not a subject UUID.
@@ -366,7 +382,7 @@ export class RpgProgress {
       if(runs.some(run=>!rows.some(r=>r.runId===run||run.length>=8&&r.runId?.startsWith(run))))return;
     }
     const tokens=goal.text.split(/[^a-z0-9_.:-]+/i);
-    const explicit=rows.filter(r=>[r.id,r.kind+':'+r.id,...(r.kind==='main'?['story:'+r.id]:r.kind==='exam'?['assessment:'+r.id]:[])]
+    const explicit=rows.filter(r=>[r.id,r.kind+':'+r.id,...(r.kind==='main'?['story:'+r.id]:r.kind==='exam'?['assessment:'+r.id,'guild.exam.'+r.id]:[])]
       .some(k=>target?k===target:tokens.includes(k)));
     if(explicit.length===1)return explicit[0];
     if(kind==='trial')return rows[0];
@@ -376,6 +392,8 @@ export class RpgProgress {
   scope(goal:Goal,trial:Trial,now=Date.now()){
     const row=this.match(goal,trial,now);
     if(!row?.runId||inactive.has(row.phase))return;
+    // The host also calls this hook when merely reading an old board.
+    if(guildExamTarget(goal)&&(!row.liveExam||!row.startedAt||goal.at!==undefined&&goal.at<row.startedAt))return;
     return attemptScope(this.world,row.kind,row.id,row.runId);
   }
   rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now(),checkpoint?:GoalCheckpoint){
@@ -404,7 +422,12 @@ export class RpgProgress {
       kind==='dungeon'&&row?'dungeon.status '+row.id:'journal';
     const reject=(why:string)=>why+'。先查 mc_query '+query+'，按原任务和场次核对，不能把完成一步、历史成绩或已提交当验收。';
     if(!row?.runId||row.phase==='expired')return reject(kind==='exam'?'未匹配当前考试场次，蓝图名不是考题 ID，旧场次不可续用':'没有该目标的有效场次');
-    if(binding&&!['failed','lost','aborted','interrupted'].includes(row.phase)&&this.scope(goal,trial,now)!==binding)return reject('场次已变更');
+    if(guildExamTarget(goal)&&!binding&&row.startedAt&&goal.at!==undefined&&goal.at<row.startedAt)return reject('目标登记早于本场开考');
+    // A final result may validate the original binding but must not create a new one.
+    if(binding&&!['failed','lost','aborted','interrupted'].includes(row.phase)){
+      const scope=guildExamTarget(goal)&&row.verified?attemptScope(this.world,row.kind,row.id,row.runId):this.scope(goal,trial,now);
+      if(scope!==binding)return reject('场次已变更');
+    }
     if(/领奖|领取奖励/.test(text)&&row.reward!=='claimed')return reject('未确认奖励领取');
     if(kind==='trial'){
       const floor=Math.max(0,...Array.from(text.matchAll(/(?:第|到|至)\s*(\d+)\s*层/g),m=>Number(m[1])));

@@ -124,7 +124,8 @@ it('only accepts fresh native pre-start eligibility, not an armor claim or the p
  expect(s.facts(1002)).toMatchObject({canStart:true,run:null});
  expect(check()).toBeNull();
  expect(check(61001)).toContain('canStart:true');
- expect(s.facts(61001).canStart).toBeUndefined();
+ const expired=s.facts(61001);
+ expect('canStart' in expired?expired.canStart:undefined).toBeUndefined();
  r.bind('minecraft:elsewhere');
  expect(check()).toContain('canStart:true');
 });
@@ -196,6 +197,33 @@ const journal=(items:Record<string,unknown>[])=>'MC_JOURNAL '+JSON.stringify({
  schemaVersion:1,type:'journal',scope:'self',readOnly:true,subjectUuid:uuid,filter:'all',groups:['guild','skills'],
  page:1,pages:1,pageSize:7,items:items.map(row=>({group:'guild',itemId:row.sourceSystem+':'+row.sourceId,
  state:'active',nextCommand:'/mycli journal',reason:'observed',...row}))});
+it('uses one live journal assessment as a read hint, never as a goal binding or an action',()=>{
+ const r=create(),row={sourceSystem:'assessment',sourceId:'shelter_basic',state:'active',phase:'awaiting_structure',
+   journalState:'in_progress',runId:'exam1',nextCommand:'/mycli guild exam submit'};
+ const goal={text:'完成小屋安居',kind:'quest',target:'guild.exam.shelter_basic',at:1050};
+ for(const items of [[row,{...row,runId:'another'}],[row,{...row,sourceId:'other'}],
+   [{...row,worldKey:'minecraft:other'}],[{...row,state:'submitted'}],[{...row,phase:'expired'}],
+   [{...row,deadlineAt:999}],[{...row,journalState:'passed'}],[{...row,runId:null}]]){
+   r.observe(journal(items),'me',uuid,1100);
+   expect(r.journalShelter(1100)).toBeUndefined();
+ }
+ r.observe(journal([row]),'me',uuid,1200);
+ expect(r.journalShelter(1201)).toBe('exam1');
+ expect(r.journalShelter(121202)).toBeUndefined();
+ expect(r.scope(goal,none,1201)).toBeUndefined();
+ r.observe('MC_GUILD_EXAM '+JSON.stringify({...exam,state:'active',startedAt:1000}),'me',uuid,1300);
+ expect(r.journalShelter(1301)).toBeUndefined();
+ const scope=r.scope(goal,none,1301);
+ expect(scope).toMatch(/^exam:/);
+ expect(r.scope({...goal,at:999},none,1301)).toBeUndefined();
+ expect(r.scope({...goal,target:'guild.exam.wrong'},none,1301)).toBeUndefined();
+ expect(r.scope({...goal,target:'work-guild.exam.shelter_basic'},none,1301)).toBeUndefined();
+ expect(r.rejection(goal,'done',none,undefined,'exam:old',1301)).toContain('场次已变更');
+ r.observe('MC_GUILD_EXAM '+JSON.stringify({...exam,state:'passed',startedAt:1000}),'me',uuid,1400);
+ expect(r.scope(goal,none,1401)).toBeUndefined();
+ expect(r.rejection(goal,'done',none,undefined,scope,1401)).toBeNull();
+ expect(r.rejection({...goal,at:999},'done',none,undefined,undefined,1401)).toContain('早于本场开考');
+});
 it('keeps dated domain evidence and its original lifetime across stale or empty v1 journal views',()=>{
  const r=create(),goal={kind:'contract',target:'repair',text:'领取奖励'};
  r.observe('MC_TASK_STATE '+JSON.stringify({...task,state:'completed',rewardClaimed:true}),'me',uuid,1200);

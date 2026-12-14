@@ -1,6 +1,7 @@
+import {EventEmitter} from 'node:events';
 import {TacticalMinecraftWorld} from 'agent-mc-world/tactics';
 import {expect,it,vi} from 'vitest';
-import {listBlueprintCatalog,selectBlueprintCatalog} from 'agent-mc-world/extension';
+import {installWorldIdentity,listBlueprintCatalog,selectBlueprintCatalog} from 'agent-mc-world/extension';
 import {MYMC_DEFAULTS} from '../integrations/qiandengji/config.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
 import {ShelterExam,choices,examCue,review,roomPlan,roomId} from '../integrations/qiandengji/engine/shelter-exam.ts';
@@ -224,6 +225,8 @@ it('opts in only on a qualified single-key prep, leaving inspect, catalog, goal 
   call({prep:{key:'home-b',targets:[{item:'cobblestone',count:4}]}});
   expect(projects()).toEqual([]);
   const picked=call({prep:{key:'home-a'}});
+  expect(picked.text).toContain('小屋安居｜本场截止');
+  expect(e['extensionAdmissionNote']([{skill:'build',blueprint:'home-a'}])).toContain('小屋安居｜本场截止');
   expect(picked.text).toContain('已按 home-a 的备料单预留');
   expect(picked.text).toContain('备料不改变目标绑定');
   expect(projects()).toEqual(['home-a']);
@@ -256,6 +259,62 @@ it('does not override an actual conflicting attempt binding, a paused goal or pr
   const binding=vi.spyOn(e['blueprints'],'binding').mockReturnValue({startedAt:current.startedAt-1,cursor:1} as never);
   try{expect(e['canSelectShelter'](e['shelterCard']() as never,'home-a')).toBe(false);}
   finally{binding.mockRestore();}
+});
+
+it.each(['fast','delayed','slow status','world change','blocked'] as const)('restores the shelter rubric after a %s login journal without sending actions',async mode=>{
+  vi.useFakeTimers();
+  const e=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const spawn=vi.spyOn(TacticalMinecraftWorld.prototype as any,'extensionSpawn').mockImplementation(()=>{});
+  const emit=vi.spyOn(TacticalMinecraftWorld.prototype as any,'emit').mockImplementation(()=>{});
+  const journal='MC_JOURNAL '+JSON.stringify({schemaVersion:1,type:'journal',filter:'all',scope:'self',
+    readOnly:true,subjectUuid:player.ownerUuid,groups:['guild','skills'],page:1,pages:2,pageSize:7,items:[
+      {itemId:'assessment:shelter_basic',sourceSystem:'assessment',sourceId:'shelter_basic',group:'guild',
+        runId:current.runId,state:'active',phase:'awaiting_structure',journalState:'in_progress',
+        nextCommand:'/mycli guild exam submit'}]});
+  let seq=0;
+  const receive=(text:string)=>{
+    e.serverQueries.receive(text,e.queryGeneration(),'Agent',++seq);
+    e.extensionServerFeedback(text);
+  };
+  const status='/mycli guild exam status --json';
+  const stash='/mycli arena stash list 1';
+  const chat=vi.fn((cmd:string)=>{
+    if(cmd==='/mycli journal --json'){
+      const delayed=mode==='delayed'||mode==='world change';
+      setTimeout(()=>receive(journal),delayed?1100:1);
+      if(mode==='world change')setTimeout(()=>bot._client.emit('respawn',{worldName:'minecraft:other'}),1500);
+    }else if(cmd===status)setTimeout(()=>receive(wire()),mode==='slow status'?1200:50);
+    else if(cmd===stash)setTimeout(()=>receive('MC_STASH_SUMMARY occupied=0/54 page=1 pages=10 capacity=540'),1);
+  });
+  const bot=Object.assign(new EventEmitter(),{username:'Agent',player:{uuid:player.ownerUuid},game:{dimension:'overworld'},
+    _client:Object.assign(new EventEmitter(),{state:'play'}),chat});
+  const dispose=installWorldIdentity(bot as never);
+  e.bridge={bot,connected:true,connectionState:{ready:true}};
+  e.connectionGeneration=player.connection;
+  e.cfg.serverSafety={commands:{mode:'all',block:mode==='blocked'?[status.slice(1)]:[]}};
+  bot._client.emit('login',{worldName:player.worldKey});
+  try{
+    e.extensionSpawn(bot);
+    await vi.advanceTimersByTimeAsync(10000);
+    const commands=()=>chat.mock.calls.map(([cmd])=>cmd).filter(cmd=>/exam|stash/.test(cmd));
+    if(mode==='world change'||mode==='blocked'){
+      expect(commands()).toEqual([]);
+      if(mode==='blocked'){
+        expect(e.setBlueprint({inspect:{key:'hut'}}).text).toContain('待 guild.exam.status 核实');
+        expect(e.extensionAdmissionNote([{skill:'build',blueprint:'hut'}])).toContain('先保留基底');
+      }
+      return;
+    }
+    expect(commands()).toEqual([status,stash]);
+    expect(e.shelterCard()?.run).toBe(current.runId);
+    expect(e.setBlueprint({import_template:{key:'hut',id:'cozy-cabin'}}).failed).not.toBe(true);
+    for(const op of ['prep','inspect'])expect(e.setBlueprint({[op]:{key:'hut'}}).text).toContain('本场有效');
+    expect(e.extensionAdmissionNote([{skill:'build',blueprint:'hut'}])).toContain('完整床');
+    expect(e.extensionMaterialProjects()).toEqual([]);
+    e.extensionSpawn(bot);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(commands()).toEqual([status,stash]);
+  }finally{e.serverQueries.reset('done');spawn.mockRestore();emit.mockRestore();dispose();vi.useRealTimers();}
 });
 
 it('reads one background page before selection and ignores an old attempt terminal without suppressing explicit page two',async()=>{
