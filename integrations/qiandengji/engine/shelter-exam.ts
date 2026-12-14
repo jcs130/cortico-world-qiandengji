@@ -5,7 +5,9 @@ import { examDeadline } from './rpg-progress.ts';
 
 export type Viewer = { ownerUuid:string; worldKey:string; revision:number; connection:number };
 export type RoomChoice = {key:string; version:string; missing:string[]; source:'prep'|'import'|'goal'; slot?:number};
-export type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'; version?:string; detail:boolean; placed?:number; selected?:RoomChoice; unfit?:RoomChoice };
+type Fixture='bed'|'door'|'window';
+export type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'; version?:string; detail:boolean; placed?:number; selected?:RoomChoice; unfit?:RoomChoice;
+  roomOpen?:boolean; checks?:Partial<Record<Fixture,boolean>> };
 const exam='shelter_basic';
 export const roomId='guild-cozy-room';
 const info='先用 mc_query {"query":"guild.exam.info","arguments":["shelter_basic"]} 读题，再选图。';
@@ -56,9 +58,24 @@ export class ShelterExam {
       !!(same&&prev.detail&&a.evaluationPolicy===undefined);
     const result=record(a.result)?a.result:undefined;
     const placed=result?.newStructuralBlocks;
+    const checks:Card['checks']=same?{...prev.checks}:{};
+    const roomOpen=!!live&&(a.houseReason==='room_open_or_over_225_cells'||result?.reason==='room_open_or_over_225_cells');
+    if(live){
+      const report=record(result?.checks)?result.checks:record(a.houseChecks)?a.houseChecks:undefined;
+      const missing=result?.missingProofs??a.missingProofs;
+      // Without a complete bed the validator may return all-false defaults
+      // before it even identifies a room. Those are not missing door/window evidence.
+      const waiting=result?.reason==='place_complete_bed'||a.houseReason==='place_complete_bed'||
+        (report?.bed===false&&report.door===false&&report.window===false);
+      for(const name of ['bed','door','window'] as const){
+        if(report?.[name]===true)checks[name]=true;
+        else if(waiting&&name!=='bed')continue;
+        else if(waiting||report?.[name]===false||(Array.isArray(missing)&&missing.includes(name)))checks[name]=false;
+      }
+    }
     if(record(d)&&!detail)return this.clear(); // A different rubric cannot be evaluated here.
     this.scope=scope(v);
-    this.card={run,started,expires,version,detail,selected:same&&detail?prev.selected:undefined,until:Math.min(now+600_000,run?expires:Infinity),
+    this.card={run,started,expires,version,detail,checks,roomOpen,selected:same&&detail?prev.selected:undefined,until:Math.min(now+600_000,run?expires:Infinity),
       phase:!run?'preview':a.state==='ready'||a.canSubmit===true||result?.ready===true?'ready':
         live?'active':same?prev.phase:'unknown',
       placed:typeof placed==='number'&&Number.isSafeInteger(placed)&&placed>=0?placed:undefined};
