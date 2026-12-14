@@ -7,7 +7,7 @@ export type Viewer = { ownerUuid:string; worldKey:string; revision:number; conne
 export type RoomChoice = {key:string; version:string; missing:string[]; source:'prep'|'import'|'goal'; slot?:number};
 type Fixture='bed'|'door'|'window';
 export type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'; version?:string; detail:boolean; placed?:number; selected?:RoomChoice; unfit?:RoomChoice;
-  checks?:Partial<Record<Fixture,boolean>> };
+  roomOpen?:boolean; checks?:Partial<Record<Fixture,boolean>> };
 const exam='shelter_basic';
 export const roomId='guild-cozy-room';
 const info='先用 mc_query {"query":"guild.exam.info","arguments":["shelter_basic"]} 读题，再选图。';
@@ -59,6 +59,7 @@ export class ShelterExam {
     const result=record(a.result)?a.result:undefined;
     const placed=result?.newStructuralBlocks;
     const checks:Card['checks']=same?{...prev.checks}:{};
+    const roomOpen=live&&(a.houseReason==='room_open_or_over_225_cells'||result?.reason==='room_open_or_over_225_cells');
     if(live){
       const report=record(result?.checks)?result.checks:record(a.houseChecks)?a.houseChecks:undefined;
       const missing=result?.missingProofs??a.missingProofs;
@@ -74,7 +75,7 @@ export class ShelterExam {
     }
     if(record(d)&&!detail)return this.clear(); // A different rubric cannot be evaluated here.
     this.scope=scope(v);
-    this.card={run,started,expires,version,detail,checks,selected:same&&detail?prev.selected:undefined,until:Math.min(now+600_000,run?expires:Infinity),
+    this.card={run,started,expires,version,detail,checks,roomOpen,selected:same&&detail?prev.selected:undefined,until:Math.min(now+600_000,run?expires:Infinity),
       phase:!run?'preview':a.state==='ready'||a.canSubmit===true||result?.ready===true?'ready':
         live?'active':same?prev.phase:'unknown',
       placed:typeof placed==='number'&&Number.isSafeInteger(placed)&&placed>=0?placed:undefined};

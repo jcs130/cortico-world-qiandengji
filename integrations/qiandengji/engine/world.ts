@@ -145,9 +145,11 @@ protected readonly trialSearch = new TrialSearchState();
     const done=this.completedShelter(card);
     if(!done)return;
     const {site,needs}=done;
+    const correction=card.roomOpen&&card.checks?.bed===true
+      ?'服务端认到床，但从床出发房间未闭合或超过225格。先查床是否在屋内；若是自己放在屋外的床，回收移到室内，勿再做床。核对门洞、外墙缺口与入户台阶，复验后再备料。':'';
     const head='小屋安居｜本场'+examDeadline(card.expires)+'。'+JSON.stringify(site.key)+' 旧图已齐 '
-      +site.matchedCells+'/'+site.totalCells+' 格，保留现房，不重建，无需为旧图再补木料。';
-    if(!needs.length)return head+'在屋内查 guild.exam.status 核对剩余验收项，不重复安装。';
+      +site.matchedCells+'/'+site.totalCells+' 格，保留现房，不重建，无需为旧图再补木料。'+correction;
+    if(!needs.length&&!correction)return head+'在屋内查 guild.exam.status 核对剩余验收项，不重复安装。';
     const held=this.heldFittings();
     const next=needs.map(k=>{
       const item=fittings[k].find(id=>held.has(id));
@@ -155,7 +157,7 @@ protected readonly trialSearch = new TrialSearchState();
     });
     const hint=(this as unknown as {roomLayoutHint?:(key:string)=>string|null}).roomLayoutHint?.(site.key);
     return head+(card.checks?.bed===false?'服务端尚未认到完整床，先核床位。':'')
-      +'现场核对'+next.join('、')+'，只补实缺，已有勿重复放。'
+      +(needs.length?'现场核对'+next.join('、')+'，只补实缺，已有勿重复放。':'')
       +(needs.includes('bed')?'床放室内相邻两格实底上，避开锚点和悬空处。':'')
       +'用 build 补装，勿用 use。'+(hint?'候选位置先勘查。'+hint:'')+' 装后查 guild.exam.status。';
   }

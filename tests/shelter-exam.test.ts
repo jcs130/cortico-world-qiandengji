@@ -236,7 +236,11 @@ it('reserves one choice per missing fixture, honoring held variants, real checks
     expect(choices().map(g=>g[0])).toEqual(['white_bed','spruce_door','red_stained_glass_pane']);
     expect(e['shelterCue'](e['shelterCard']()!)).toContain('已有 white_bed');
     expect(choices().flat()).not.toContain('iron_door');
+    observe({reason:'room_open_or_over_225_cells',checks:{bed:true,door:false,window:false}});
+    expect(e['shelterCue'](e['shelterCard']()!)).toContain('回收移到室内，勿再做床');
+    expect(choices().flat().some(id=>id.endsWith('_bed'))).toBe(false);
     observe({checks:{bed:true,door:true,window:false}});
+    expect(e['shelterCue'](e['shelterCard']()!)).not.toContain('移到室内');
     expect(choices().map(g=>g[0])).toEqual(['red_stained_glass_pane']);
     observe({checks:{bed:true,door:true,window:true}});
     expect(choices()).toEqual([]);
