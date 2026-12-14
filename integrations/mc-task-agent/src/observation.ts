@@ -17,7 +17,7 @@ const OBSERVATIONS = new Set([
 // Server-pack RPG parts (nativeRpg, guildState, companions, etc.) are only emitted by packs that support them (0 overhead on vanilla/TIG).
 const SCENE_PARTS = new Set([
   'place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'socialRoster', 'goals', 'explorationPulse', 'travelOptions',
-  'construction', 'commitments', 'lastObstacle', 'rpgProgress', 'coBuild',
+  'construction', 'goalMaterials', 'commitments', 'lastObstacle', 'rpgProgress', 'coBuild',
   'nativeRpg', 'guildState', 'currentTrial', 'trialHistory', 'companions', 'occupiedSites', 'adventureGatherings', 'communication', 'messages',
 ]);
 const EFFECT_CHANGE_KEYS = ['target', 'inventory', 'position', 'window'] as const;
@@ -296,7 +296,7 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   const map: Record<string, string> = {};
   const partLimit = (key: string) =>
     key === 'rpgProgress' ? 500 : key === 'coBuild' ? 360 : key === 'construction' ? 380 : key === 'nativeRpg' ? 650
-      : key === 'goals' ? 520
+      : key === 'goals' ? 520 : key === 'goalMaterials' ? 380
         : key === 'guildState' || key === 'companions' ? 450
           : key === 'travelOptions' ? 420
             : key === 'explorationPulse' ? 360

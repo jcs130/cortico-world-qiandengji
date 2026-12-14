@@ -9,7 +9,7 @@ export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
-type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;
+type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;liveExam?:boolean;
   journalState?:string;
   progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
   issuer?:boolean;participant?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
@@ -22,6 +22,10 @@ const count=(n:unknown)=>Number.isSafeInteger(n)&&Number(n)>=0?Number(n):undefin
 const kindOf=(v:unknown):Kind|undefined=>v==='assessment'?'exam':v==='contract'||v==='commission'||v==='dungeon'?v:
   v==='story'||v==='mainline'||v==='main'?'main':undefined;
 const inactive=new Set(['expired','interrupted','failed','lost','aborted','unavailable','cancelled','not_started','history']);
+// Stable across fact refreshes. The deadline belongs to the receipt, not the card TTL.
+const examClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',
+  hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+export const examDeadline=(expiresAt:number)=>'截止 '+examClock.format(expiresAt)+'（北京时间）';
 /** Keep only typed server values. Never project freeform titles, author names or arbitrary player instructions. */
 function counters(r:Row,kind:Kind):Partial<Progress>{
   const result:Partial<Progress>={};
@@ -179,8 +183,13 @@ export class RpgProgress {
       // "submitted", "available", "ready" and a historical result are never acceptance.
       const verified=!!(id(r.phase)??id(r.state))&&!!runId&&(!expiresAt||expiresAt>now)&&!blockedBy&&!fields.issuer&&r.durableConfirmed!==false&&
         (!r.state||r.state===phase)&&!(fields.progress!==undefined&&fields.target!==undefined&&fields.progress<fields.target)&&
-        (kind==='exam'? phase==='passed' && r.reason!=='timeout':phase==='completed'&&r.durableConfirmed===true);
-      const row={kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,
+        (kind==='exam'?phase==='passed'&&r.reason!=='timeout'&&!fields.missingProofs?.length&&r.available!==false:
+          phase==='completed'&&r.durableConfirmed===true);
+      // Only the player's status receipt can override a deadline copied into a goal.
+      const started=time(r.startedAt);
+      const liveExam=wire[1]==='GUILD_EXAM'&&r.available===true&&!!runId&&!!expiresAt&&expiresAt>now&&
+        (r.state==='active'||r.state==='ready')&&!!started&&started<=now&&!inactive.has(phase);
+      const row={kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,...(liveExam?{liveExam:true}:{}),
         ...(page&&id(r.journalState)?{journalState:String(r.journalState)}:{}),
         blockedBy,next:cmd(r.nextCommand),reward:reward(r),verified};
       if(!page){this.store(row);return;}
@@ -290,7 +299,7 @@ export class RpgProgress {
     for(const row of observed.reverse()){
       if(now-row.observedAt>120000||now<row.observedAt-5000)continue;
       rows.push(row.expiresAt!==null&&now>=row.expiresAt&&!row.verified?
-        {...row,phase:'expired',blockedBy:'timeout',verified:false,next:row.kind==='exam'?'guild.exam.status':'journal'}:{...row});
+        {...row,...(row.liveExam?{liveExam:false}:{}),phase:'expired',blockedBy:'timeout',verified:false,next:row.kind==='exam'?'guild.exam.status':'journal'}:{...row});
     }
     return rows;
   }
@@ -342,10 +351,11 @@ export class RpgProgress {
     const binding=attemptScope(this.world,'exam',row.id,run);
     const conflicts=existing.filter(g=>g.evidenceScope&&g.evidenceScope!==binding);
     const current=existing.find(g=>g.evidenceScope===binding);
-    return '[考试现场] '+row.id+' @'+run.slice(0,12)+' '+row.phase+'，勿重复报名。'
-      +(conflicts.length?'#'+conflicts.map(g=>g.slot).join('/#')+' 绑定其他场次，不能用改标题或恢复继承成绩。核对 guild.exam.status，收起旧单，复用已有备料。':'')
+    const deadline=row.liveExam&&row.expiresAt?examDeadline(row.expiresAt):'';
+    return '[考试现场] '+(deadline?'服务端本场'+deadline+'。目标若写“已过期”，以本场回执为准。':'')+row.id+' @'+run.slice(0,12)+' '+row.phase+'，勿重复报名。'
+      +(conflicts.length?'#'+conflicts.map(g=>g.slot).join('/#')+' 绑定其他场次，勿继承旧阻塞或成绩。':'')
       +(current?'本场已登记 #'+current.slot+'，勿重建。'+(current.status==='blocked'?'核实障碍已解除才用 resume。':'')
-      :conflicts.length?'先查目标板，未登记才单列本场。':'');
+      :conflicts.length?'核对 guild.exam.status，未登记才单列本场。':'');
   }
   private match(goal:Goal,trial:Trial,now:number){
     const kind=goalKind(goal);

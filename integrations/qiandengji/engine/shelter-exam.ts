@@ -1,9 +1,10 @@
 import { listBlueprintCatalog, selectBlueprintCatalog, type BlueprintCatalogPlan } from 'agent-mc-world/extension';
 import { qiandengjiServerQueriesForPlayer } from './server-query.ts';
 import { inspectShelter, type ShelterFit } from './shelter-plan.ts';
+import { examDeadline } from './rpg-progress.ts';
 
 type Viewer = { ownerUuid:string; worldKey:string; revision:number; connection:number };
-type Card = { run:string|null; until:number; started:number; phase:'preview'|'active'|'unknown'|'ready'; version?:string; detail:boolean; placed?:number; selected?:{key:string; version:string; missing:string[]} };
+type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'; version?:string; detail:boolean; placed?:number; selected?:{key:string; version:string; missing:string[]} };
 const exam='shelter_basic';
 export const roomId='guild-cozy-room';
 const info='先用 mc_query {"query":"guild.exam.info","arguments":["shelter_basic"]} 读题，再选图。';
@@ -32,8 +33,8 @@ export class ShelterExam {
     const prev=this.current(v,now);
     if(live&&(a.examId!==exam||!a.available||!['active','ready'].includes(String(a.state))))return this.clear();
     const run=typeof a.runId==='string'&&a.runId?a.runId:null;
-    const started=typeof a.startedAt==='number'?a.startedAt:0;
-    const expires=typeof a.expiresAt==='number'?a.expiresAt:0;
+    const started=typeof a.startedAt==='number'&&Number.isSafeInteger(a.startedAt)?a.startedAt:0;
+    const expires=typeof a.expiresAt==='number'&&Number.isSafeInteger(a.expiresAt)&&a.expiresAt<8640000000000000?a.expiresAt:0;
     if(!live&&!run&&prev?.run)return;
     if(prev?.run&&run&&prev.run!==run&&started<prev.started)return;
     if((live||run)&&(!run||!(started>0&&started<=now&&expires>now)))return this.clear();
@@ -48,24 +49,27 @@ export class ShelterExam {
     const placed=result?.newStructuralBlocks;
     if(record(d)&&!detail)return this.clear(); // A different rubric cannot be evaluated here.
     this.scope=scope(v);
-    this.card={run,started,version,detail,selected:same&&detail?prev.selected:undefined,until:Math.min(now+600_000,run?expires:Infinity),
+    this.card={run,started,expires,version,detail,selected:same&&detail?prev.selected:undefined,until:Math.min(now+600_000,run?expires:Infinity),
       phase:!run?'preview':a.state==='ready'||a.canSubmit===true||result?.ready===true?'ready':
         live?'active':same?prev.phase:'unknown',
       placed:typeof placed==='number'&&Number.isSafeInteger(placed)&&placed>=0?placed:undefined};
   }
 }
 
-export function examCue(c:Card){
-  if(c.phase==='ready')return '小屋现场已达标，核对本场交卷状态，不要重建。';
-  if(!c.detail)return info;
-  const stage=c.phase==='preview'?'仅预选，先报名再施工。':c.phase==='unknown'?status:
-    c.placed?('本场现场已计'+c.placed+'格，先查缺补漏。'):'报名后本人新建，旧房不算。';
+export function examCue(c:Card,now=Date.now()){
+  if(now>=c.until||c.phase==='unknown')return status;
+  const live=c.phase==='active'||c.phase==='ready';
+  const head='小屋安居｜'+(live?'本场'+examDeadline(c.expires)+'，勿重复报名。':'仅预选，先报名再施工。');
+  if(c.phase==='ready')return head+'核对交卷回执，待交卷不等于通过。';
+  if(!c.detail)return head+info;
+  const stage=c.placed?'已计'+c.placed+'格，先查缺补漏。':live?'本人新建，旧房不算。':'';
+  const materials='以现图 prep 为准。缺木种或装饰时，用 replace_material 换手边同类，换后重验并重算。';
   if(c.selected){
     const gap=c.selected.missing;
-    return '小屋安居｜'+stage+'图 '+c.selected.key+(gap.length?' 待核或缺 '+gap.join('、')+'，先改或换图。':' 结构预检符合，核对住宅地块与本场施工记录。');
+    return head+stage+'图 '+c.selected.key+(gap.length?' 待核或缺 '+gap.join('、')+'，先改或换图。':' 结构预检符合，优先复用。'+materials+'地块与施工另验。');
   }
-  if(c.placed)return '小屋安居｜'+stage+'按现场缺项修补，勿重复整建。';
-  return '小屋安居｜'+stage+'先核住宅地块，用 mc_blueprint {"catalog":{}} 对题选图。';
+  if(c.placed)return head+stage+'按现场缺项修补，勿重复整建。';
+  return head+stage+'核住宅地块，mc_blueprint inspect 复核并优先复用合格图，无合适图再查 catalog。'+materials;
 }
 function expand(p:BlueprintCatalogPlan){
   return p.layers.map(l=>l.map(r=>r.map(i=>p.palette[i])));
@@ -113,6 +117,6 @@ export function choices(query?:string){
   const reasons=options.filter(id=>!suitable.includes(id)).slice(0,query?3:1)
     .map(id=>id+' 缺或待核 '+grade(id)?.missing.join('、')).join('；');
   return '对题预选｜同室完整床、≥3×3实底、两格封墙、全屋顶、外窗和可通行外门。'+
-    (best?'可选 '+suitable.join('、')+'。'+review(grade(best)!)+' mc_blueprint '+JSON.stringify({import_template:{id:best,key:'exam-home'}})+'（键需未占用）。':'暂无可确认的整图。')+
+    (best?'可选 '+suitable.join('、')+'。'+review(grade(best)!)+' 需要新图才用 mc_blueprint import_template，指定 id 和未占用的 key。':'暂无可确认的整图。')+
     (reasons?'\n'+reasons:'');
 }

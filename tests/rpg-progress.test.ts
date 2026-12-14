@@ -12,6 +12,26 @@ const task={schemaVersion:1,kind:'task_transition',scope:'self',subjectUuid:uuid
 const exam={schemaVersion:1,type:'status',scope:'self',subjectUuid:uuid,examId:'shelter_basic',
   state:'submitted',runId:'exam1',expiresAt:3000,gradeIndex:1,available:true,nextCommand:'/mycli guild exam status'};
 function create(){const r=new RpgProgress();r.bind('minecraft:overworld');return r;}
+it('puts the trusted live exam clock ahead of an old slot deadline without transferring the slot or its outcome',()=>{
+ const r=create();
+ const stale={slot:2,status:'blocked',text:'公会晋升考试，旧记录显示已过期',evidenceScope:'trial:prior'};
+ const status={...exam,state:'active',phase:'awaiting_structure',startedAt:1000,expiresAt:73100,canSubmit:false};
+ r.observe('MC_GUILD_EXAM '+JSON.stringify(status),'me',uuid,1100);
+ const cue=(now:number)=>r.examContinuity(r.facts(none,now),[stale]);
+ expect(cue(1100)).toContain('服务端本场截止');
+ expect(cue(1100)).toContain('08:01:13（北京时间）');
+ expect(cue(13100)).toBe(cue(1100));
+ expect(cue(13100)).toContain('勿重复报名');
+ expect(cue(13100)).toContain('#2 绑定其他场次');
+ expect(r.facts(none,13100)[0].verified).toBe(false);
+ expect(r.rejection(stale,'done',none,undefined,stale.evidenceScope,13100)).toContain('场次已变更');
+ expect(cue(73100)).not.toMatch(/本场截止|勿重复报名/);
+ expect(stale.evidenceScope).toBe('trial:prior');
+ for(const change of [{missingProofs:['bed']},{available:false}]){
+   r.observe('MC_GUILD_EXAM '+JSON.stringify({...exam,state:'passed',...change}),'me',uuid,1400);
+   expect(r.facts(none,1400)[0].verified).toBe(false);
+ }
+});
 it('separates building materials, postmortems and an actual promotion attempt across a reused slot',()=>{
  const r=create(),line=(v={})=>'MC_GUILD_EXAM '+JSON.stringify({...exam,...v});
  r.observe(line({state:'active',runId:'12345678-abcd'}),'me',uuid,1100);

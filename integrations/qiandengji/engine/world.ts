@@ -3,6 +3,7 @@ import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
+import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing } from './housing.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
@@ -61,6 +62,7 @@ protected readonly trialSearch = new TrialSearchState();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
   private readonly stations = new StationRecovery();
+  private readonly stashMaterials = new StashMaterials();
   private housingViewer(){
     const bot=this.bridge?.bot;
     if(!bot || !this.bridge?.connected || !this.bridge.connectionState?.ready)return;
@@ -241,9 +243,42 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return /[^\x21-\x7e]/.test(username);
   }
   protected override extensionInventoryArrival(command: string) { return stashTakeArrival(command); }
+  // Older SDKs lack both the material ledger and dispatch hooks.
+  private materialReservations() {
+    return 'reservedGoalMaterials' in this && typeof this.reservedGoalMaterials === 'function'
+      ? this.reservedGoalMaterials() : [];
+  }
+  private checkStore(command: string) {
+    return storeAdmission(command, () => this.materialReservations(), this.bridge?.bot);
+  }
+  protected extensionCommandAdmission(command: string) {
+    const denied = this.checkStore(command);
+    if (!denied) this.stashMaterials?.dispatch(command);
+    return denied;
+  }
+  protected extensionMaterialStock() {
+    return this.stashMaterials?.stock(this.housingViewer()) ?? [];
+  }
   protected override emit(...args: Parameters<TacticalMinecraftWorld['emit']>): void {
     const [type, text, urgent, options] = args;
     const bot = this.bridge?.bot;
+    if (type === 'minecraft.event' && options?.meta?.serverQuery) {
+      const receipt = options.meta.serverQuery;
+      const view = this.housingViewer();
+      if (this.initialPage && record(receipt) && receipt.query === 'storage.stash'
+        && Array.isArray(receipt.arguments) && receipt.arguments[0] === '1') {
+        const expected = this.initialPage;
+        this.initialPage = undefined;
+        if (view && expected.ownerUuid === view.ownerUuid && expected.revision === view.revision
+          && expected.worldKey === view.worldKey && expected.connection === view.connection) {
+          this.stashMaterials?.terminal(receipt, view, bot?.username);
+        }
+        // The SDK keeps the full receipt for explicit reads. Do not broadcast
+        // this background page or a timeout's partial rows to the supervisor.
+        return;
+      }
+      this.stashMaterials?.terminal(receipt, view, bot?.username);
+    }
     // Legacy chat packets may have no player identity and no server attestation.
     // Keep the alert as an unverified observation without elevating its command.
     const body = options?.meta?.chatBody;
@@ -647,6 +682,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     return false;
   }
   protected override extensionServerFeedback(text: string): void {
+    if (text.startsWith('MC_')) this.stashMaterials?.feedback(text, this.housingViewer());
     if (text.startsWith('MC_GUILD_EXAM '))this.shelterExam?.observe(text,this.housingViewer(),this.bridge?.bot?.username??'');
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     this.combatSpells.noteTargetFeedback(text);
@@ -688,6 +724,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   override requestFacts() {
     const facts = super.requestFacts();
     if (!facts) return facts;
+    const materials = facts.parts?.find(part => part.key === 'goalMaterials');
+    const refresh = materials && this.stashMaterials?.hint(this.housingViewer(), this.materialReservations());
+    const materialText = materials && refresh ? materials.text + '\n' + refresh : undefined;
+    const body = materials && materialText ? facts.text.replace(materials.text, () => materialText) : facts.text;
+    const bodyParts = materialText ? facts.parts?.map(part => part === materials ? { ...part, text: materialText } : part) : facts.parts;
     const observations=facts.decision?.state?.identityObservations;
     const nearbyRelayResponse = this.bridge?.connectionState?.ready
       ? this.chatPolicy.nearbyRelayResponse(readWorldIdentity(this.bridge.bot).key) : null;
@@ -729,8 +770,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         {key:'communication',text:this.chatPolicy.brief()}].filter(p=>p.text);
     return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'rpgProgress','coBuild','companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites'])],
       ...(facts.executionPartKeys?{executionPartKeys:[...new Set([...facts.executionPartKeys,'currentTrial','rpgProgress','coBuild'])]}:{}),
-      text: [...companionParts.map(p=>p.text),facts.text,...parts.map(p=>p.text)].join('\n'),
-      ...(facts.parts ? { parts: [...companionParts, ...facts.parts, ...parts] } : {}),
+      text: [...companionParts.map(p=>p.text),body,...parts.map(p=>p.text)].join('\n'),
+      ...(bodyParts ? { parts: [...companionParts, ...bodyParts, ...parts] } : {}),
       // Delegated execution uses the compact decision state on the supervisor.
       // Preserve ownership and lifecycle there, without expanding the NPC's inventory/history.
       ...(facts.decision?{decision:{...facts.decision,state:{...facts.decision.state,currentTrial,
@@ -751,6 +792,25 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionImportantMessage(text: string) { return /可用咏唱|可学习|魔力|命格|探矿|selfheal|healing restores|full health/i.test(text); }
   private journalGeneration?: number;
+  private initialPage?: ReturnType<QiandengjiEngine['housingViewer']>;
+  private async readInitialPage(bot: Bot, start: ReturnType<QiandengjiEngine['housingViewer']>) {
+    const view = this.housingViewer();
+    if (!start || !view || this.shuttingDown || this.bridge?.bot !== bot || bot._client?.state !== 'play'
+      || start.ownerUuid !== view.ownerUuid || start.connection !== view.connection || start.worldKey !== view.worldKey
+      || start.revision !== view.revision || this.stashMaterials.hasPage(view, 1)
+      || !this.materialReservations().some((g: {carried:number;required:number}) => g.carried < g.required)) return;
+    const policy = this.cfg.serverSafety?.commands;
+    const matches = (key: string) => ['mycli', 'mycli arena stash list 1'].includes(key.toLowerCase());
+    if (!policy || policy.block?.some(matches) || (policy.mode === 'allowlist' && !policy.allow?.some(matches))) return;
+    this.initialPage = view;
+    try {
+      const result = await this.queryServer({ query: 'storage.stash', arguments: ['1'] });
+      if (this.initialPage === view && (result.failed || result.data?.phase !== 'sent' || result.data.busy)) this.initialPage = undefined;
+    } catch {
+      if (this.initialPage === view) this.initialPage = undefined;
+      this.diag.write({lane:'link', event:'stash-sync-failed', msg:'Initial personal page unavailable; no automatic retry.'});
+    }
+  }
   private chatRefresh?: ChatRefresh;
   private lastStatusReadAt=-Infinity;
   private resetChatPolicy(bot?: Bot) {
@@ -790,6 +850,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     super.extensionSpawn(bot); this.selfHealAvailable=false; this.arenaFloor=null; this.trialSearch.reset();
     this.extensionRespawn(false);
     const generation=this.connectionGeneration;
+    const viewer=this.housingViewer();
     setTimeout(()=>{
       if(this.shuttingDown || this.bridge?.bot!==bot || generation!==this.connectionGeneration)return;
       // Bind the actual native profile before accepting its skill list as current.
@@ -823,7 +884,21 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
           || !(bot.player?.uuid ?? bot._client?.uuid)) return;
         this.journalGeneration = generation;
         try {
-          await this.queryServer({query:'journal',arguments:[]});
+          const journal = await this.queryServer({query:'journal',arguments:[]});
+          if (!journal.failed && journal.data?.phase === 'replied') await this.readInitialPage(bot, viewer);
+          else if (viewer && !journal.failed && journal.data?.phase === 'sent' && !journal.data.busy
+              && typeof journal.data.requestId === 'string') {
+            // The short tool wait can finish before the journal's actual deadline.
+            // Inspect the original receipt once without sending another journal query.
+            const requestId = journal.data.requestId;
+            setTimeout(() => {
+              if (this.shuttingDown || this.bridge?.bot !== bot || generation !== this.connectionGeneration) return;
+              const saved = this.serverQueries.readReceipt({ requestId });
+              if (!saved.failed && saved.data?.phase === 'replied' && saved.data.query === 'journal') {
+                void this.readInitialPage(bot, viewer);
+              }
+            }, 5000).unref();
+          }
         } catch {
           this.diag.write({lane:'link',event:'journal-sync-failed',msg:'Initial journal read unavailable; no automatic retry.'});
         }
@@ -854,11 +929,14 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     },1500).unref();
   }
   protected override extensionRespawn(refresh=true) {
+    this.initialPage = undefined;
+    this.stashMaterials?.clear();
     this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset();
     this.resetChatPolicy(refresh?this.bridge?.bot??undefined:undefined);
     const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null);
   }
   protected override attachExtension(bot: Bot) {
+    this.stashMaterials?.clear();
     this.housing?.clear();
     this.voiceBindings?.close();
     const generation = this.connectionGeneration;
@@ -922,6 +1000,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
   }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
+    for (const [index, step] of steps.entries()) {
+      const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
+      const denied = command && this.checkStore(command);
+      if (denied) return `第 ${index + 1} 步${denied}`;
+    }
     return stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps)
       ?? (steps[0]?.skill==='craft'?this.stations?.admission(steps,this.housingViewer(),this.bridge?.bot??undefined,Date.now())??null:null);
   }
