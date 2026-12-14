@@ -8,7 +8,7 @@ import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing } from './housing.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
-import { RpgProgress, attemptScope, type GoalCheckpoint } from './rpg-progress.ts';
+import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
 import { OccupiedSiteTracker } from './occupied-sites.ts';
@@ -156,21 +156,26 @@ protected readonly trialSearch = new TrialSearchState();
       if(source&&!card.selected)card.unfit={key,version:d.versionId,missing:fit.missing,source};
       return review(fit)+'\n'+this.shelterCue({...card,selected:undefined});
     }
+    const verdict=(activeShelter(card)?'小屋安居｜本场'+examDeadline(card.expires)+'。':'')+review(fit);
     if(source && activeShelter(card)){
-      if(!this.canSelectShelter(card,key))return review(fit)+' 本图与本场目标或旧工地进度冲突，未改变备料选择。';
+      if(!this.canSelectShelter(card,key))return verdict+' 本图与本场目标或旧工地进度冲突，未改变备料选择。';
       card.unfit=undefined;
       card.selected={key,version:d.versionId,missing:fit.missing,source,slot};
       const rows=this.materialReservations();
       const line=rows.length?`已按 ${key} 的备料单预留。`:`已选 ${key}，随身预留量待核实。`;
       const hint=this.stashMaterials.hint(this.housingViewer(),rows);
-      return review(fit)+' '+line+(source==='prep'?'备料不改变目标绑定。':'')+hint;
+      return verdict+' '+line+(source==='prep'?'备料不改变目标绑定。':'')+hint;
     }
-    return review(fit);
+    return verdict;
   }
 
   protected override setBlueprint(args:Record<string,unknown>):ToolOutcome{
     const card=this.shelterCard();
-    if(!card||card.phase==='ready')return super.setBlueprint(args);
+    if(!card||card.phase==='ready'){
+      const outcome=super.setBlueprint(args);
+      const cue=!card&&(args.prep||args.inspect||args.replace_material)?this.pendingShelterCue():null;
+      return cue?{...outcome,text:cue+'\n'+outcome.text}:outcome;
+    }
     const label=args.import_template;
     let outcome:ToolOutcome;
     if(record(label)&&label.id===roomId&&card.detail){
@@ -853,7 +858,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[exam&&this.shelterCue(exam),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),
+      parts=[{key:'rpgProgress',text:[exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
@@ -886,6 +891,39 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionImportantMessage(text: string) { return /可用咏唱|可学习|魔力|命格|探矿|selfheal|healing restores|full health/i.test(text); }
   private journalGeneration?: number;
+  private pendingShelterCue(){
+    return this.progressHere()?.journalShelter()?'任务日志有小屋考试，题目和现场待 guild.exam.status 核实。先保留基底，勿叠建或拆改。':null;
+  }
+  private canReadAtSpawn(command:string){
+    const policy=this.cfg.serverSafety?.commands;
+    const matches=(key:string)=>['mycli',command].includes(key.toLowerCase());
+    return !!policy&&!policy.block?.some(matches)&&(policy.mode!=='allowlist'||!!policy.allow?.some(matches));
+  }
+  private async afterJournal(bot:Bot,start:Viewer|undefined){
+    const view=this.housingViewer();
+    if(!start||!view||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'
+      ||start.connection!==view.connection||start.worldKey!==view.worldKey||start.revision!==view.revision
+      ||start.ownerUuid!==view.ownerUuid)return;
+    // Only the once-per-connection journal can initiate this read. A live
+    // status (including a late reply) owns its own scoped first-page check.
+    if(!this.shelterExam.current(view)?.run&&this.progressHere()?.journalShelter()
+      &&this.canReadAtSpawn('mycli guild exam status --json')){
+      try{
+        const status=await this.queryServer({query:'guild.exam.status',arguments:[]});
+        if(status.data?.phase==='sent'){
+          // Preserve the independent supply check after the lane deadline,
+          // without repeating the status query or the exam's own page read.
+          setTimeout(()=>{
+            if(!activeShelter(this.shelterExam.current(this.housingViewer())))void this.readInitialPage(bot,start);
+          },5000).unref();
+          return;
+        }
+      }catch{
+        this.diag.write({lane:'link',event:'exam-sync-failed',msg:'Initial exam status unavailable; no automatic retry.'});
+      }
+    }
+    if(!activeShelter(this.shelterExam.current(this.housingViewer())))await this.readInitialPage(bot,start);
+  }
   private initialPage?:PageRead;
   private examPage?:string;
   private lastPageRead=-Infinity;
@@ -914,9 +952,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       || start.revision !== view.revision || this.stashMaterials.hasPage(view, 1)
       || (exam ? exam!==shelterReadKey(this.shelterExam.current(view),view)
         : !this.materialReservations().some((g: {carried:number;required:number}) => g.carried < g.required))) return;
-    const policy = this.cfg.serverSafety?.commands;
-    const matches = (key: string) => ['mycli', 'mycli arena stash list 1'].includes(key.toLowerCase());
-    if (!policy || policy.block?.some(matches) || (policy.mode === 'allowlist' && !policy.allow?.some(matches))) return;
+    if(!this.canReadAtSpawn('mycli arena stash list 1'))return;
     const pending:PageRead={view,exam,abort:new AbortController()};
     this.initialPage = pending;
     this.lastPageRead=Date.now();
@@ -1004,7 +1040,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         this.journalGeneration = generation;
         try {
           const journal = await this.queryServer({query:'journal',arguments:[]});
-          if (!journal.failed && journal.data?.phase === 'replied') await this.readInitialPage(bot, viewer);
+          if (!journal.failed && journal.data?.phase === 'replied') await this.afterJournal(bot, viewer);
           else if (viewer && !journal.failed && journal.data?.phase === 'sent' && !journal.data.busy
               && typeof journal.data.requestId === 'string') {
             // The short tool wait can finish before the journal's actual deadline.
@@ -1014,7 +1050,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
               if (this.shuttingDown || this.bridge?.bot !== bot || generation !== this.connectionGeneration) return;
               const saved = this.serverQueries.readReceipt({ requestId });
               if (!saved.failed && saved.data?.phase === 'replied' && saved.data.query === 'journal') {
-                void this.readInitialPage(bot, viewer);
+                void this.afterJournal(bot, viewer);
               }
             }, 5000).unref();
           }
@@ -1134,6 +1170,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if((step.skill==='build'||step.skill==='level')&&'blueprint' in step&&step.blueprint){
         const card=this.shelterCard();
         if(card&&card.phase!=='ready')return card.detail?this.roomPreview(step.blueprint)??null:examCue(card);
+        const cue=!card&&this.pendingShelterCue();
+        if(cue)return cue;
       }
     }
     const bot = this.bridge?.bot;
