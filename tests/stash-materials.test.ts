@@ -64,6 +64,11 @@ it('checks Bukkit slots against the active window, permitting only actual surplu
   bot.inventory.slots[11] = { name: 'dirt', count: 11 };
   engine.reservedGoalMaterials = reserved;
   const check = (args: string) => engine.extensionCommandAdmission('/mycli arena stash ' + args);
+  expect(check('take 0')).toContain('storage.stash');
+  expect(check('take 541')).toContain('全局槽号');
+  expect(check('take 1 65')).toContain('1–64');
+  expect(check('take 1 1')).toBeNull();
+  expect(check('take 540 64')).toBeNull();
   expect(check('putslot 0 1')).toContain('spruce_log');
   expect(check('putslot 11 11')).toBeNull();
   expect(check('put minecraft:spruce_log 2')).toContain('spruce_log');

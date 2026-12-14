@@ -36,10 +36,16 @@ export function stashWindowMisuse(steps: readonly SkillCall[], currentPage: () =
   return null;
 }
 
+export function stashTakeCommandIssue(command: string): string | null {
+  return stashTakePrefix.test(command.trim()) && !stashTakeArguments(command)
+    ? '取货未发送。个人箱用全局槽号 1–540，数量 1–64。先关窗，用 mc_query {"query":"storage.stash","arguments":["1"]} 找对应页和实际物品，再发 /mycli arena stash take <全局槽> [数量]。勿用界面槽号 0 或地面箱代替。'
+    : null;
+}
+
 export function stashTakeAdmission(steps: readonly SkillCall[]): string | null {
   const index = steps.findIndex(step => {
     if (step.skill === 'server_travel') return stashTakePrefix.test(step.command.trim());
-    return step.skill === 'chat' && stashTakePrefix.test(step.text.trim()) && !stashTakeArguments(step.text);
+    return step.skill === 'chat' && !!stashTakeCommandIssue(step.text);
   });
   if (index < 0) return null;
   return `第 ${index + 1} 步未发送。用 chat.text 发送 /mycli arena stash take <全局箱槽 1–540> [数量 1–64]。先用 storage.stash 查询对应页的物品和实际槽号。`

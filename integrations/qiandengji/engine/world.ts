@@ -3,7 +3,7 @@ import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, r
 import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
-import { stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival } from './storage-trade-query.ts';
+import { stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival, stashTakeCommandIssue } from './storage-trade-query.ts';
 import { PendingPurchases } from './pending-purchases.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
@@ -409,7 +409,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return storeAdmission(command, () => this.materialReservations(), this.bridge?.bot);
   }
   protected extensionCommandAdmission(command: string) {
-    const denied = this.checkStore(command)
+    const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
       ?? (/^\s*\/mycli +trade +shop +buy\b/i.test(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
     if (!denied) this.stashMaterials?.dispatch(command);
     return denied;

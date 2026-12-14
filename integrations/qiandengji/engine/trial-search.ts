@@ -124,13 +124,21 @@ export class TrialSearchState {
     if(run&&run===previous?.run&&(previous.terminal||revision===null&&previous.revision!==null))return;
     if(run&&run===this.progress?.run&&revision!==null&&this.progress.revision!==null&&revision<this.progress.revision)return;
     if(run&&run!==this.progress?.run)this.epoch++;
+    // AgentFriend's JSON uses a reason during the floor break. The textual
+    // echo uses globalState=cleared. The countdown fields disappear on the
+    // last tick, so neither a timer nor a zero mob count proves a clear.
+    const intermission=source==='MC_TRIAL_STATE'&&!!run&&revision!==null&&floor>0
+      &&native.reason==='wait_next_floor'&&native.floor===floor&&floor<Number(native.maxFloor)
+      &&(native.nextFloor===undefined||native.nextFloor===floor+1)
+      &&(native.state===undefined||native.state==='cleared')
+      &&(native.globalState===undefined||native.globalState==='cleared');
     this.progress={source,run,revision,participant:native.participant===true,active:native.active===true,
       party:source==='MC_TRIAL_STATE'?floorParty(native,floor):undefined,
       canStart:typeof native.canStart==='boolean'?native.canStart:undefined,
       worldKey:typeof native.worldKey==='string'?native.worldKey:undefined,
       floor,remainingMobs:remaining,floorCleared:native.participant===true&&native.active===true&&remaining===0
         &&(native.globalFloor===undefined||Number(native.globalFloor)===floor)
-        &&(native.globalState==='cleared'||native.state==='cleared'),observedAtMs:now,
+        &&(native.globalState==='cleared'||native.state==='cleared'||intermission),observedAtMs:now,
       guidance:this.guidance(native)};
     if(native.active&&native.participant&&remaining>0)this.set(floor,remaining,now);
     else this.current=undefined;
