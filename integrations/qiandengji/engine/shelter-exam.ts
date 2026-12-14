@@ -1,13 +1,14 @@
 import { listBlueprintCatalog, selectBlueprintCatalog, type BlueprintCatalogPlan } from 'agent-mc-world/extension';
-import { qiandengjiServerQueriesForPlayer } from './server-query.ts';
+import { qiandengjiServerQueriesForPlayer, shelterCertificate, untimedShelterStatus } from './server-query.ts';
 import { inspectShelter, type ShelterFit } from './shelter-plan.ts';
 import { examDeadline } from './rpg-progress.ts';
 
 export type Viewer = { ownerUuid:string; worldKey:string; revision:number; connection:number };
 export type RoomChoice = {key:string; version:string; missing:string[]; source:'prep'|'import'|'goal'; slot?:number};
 type Fixture='bed'|'door'|'window';
-export type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'; version?:string; detail:boolean; placed?:number; selected?:RoomChoice; unfit?:RoomChoice;
-  roomOpen?:boolean; checks?:Partial<Record<Fixture,boolean>> };
+type BedRule={step:'bed'|'cover'|'clearance'|'check';point?:[number,number,number]};
+export type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'|'filed'; version?:string; detail:boolean; placed?:number; selected?:RoomChoice; unfit?:RoomChoice;
+  roomOpen?:boolean; checks?:Partial<Record<Fixture,boolean>>; bedRule?:BedRule };
 const exam='shelter_basic';
 export const roomId='guild-cozy-room';
 const info='先用 mc_query {"query":"guild.exam.info","arguments":["shelter_basic"]} 读题，再选图。';
@@ -16,6 +17,28 @@ export function record(x:unknown):x is Record<string,unknown>{
   return !!x&&typeof x==='object'&&!Array.isArray(x);
 }
 const scope=(v:Viewer)=>JSON.stringify([v.ownerUuid,v.worldKey,v.revision,v.connection]);
+
+function position(value:unknown):[number,number,number]|undefined{
+  if(!record(value))return;
+  const {x,y,z}=value;
+  if(typeof x==='number'&&typeof y==='number'&&typeof z==='number'&&[x,y,z].every(Number.isSafeInteger)
+    &&Math.abs(x)<=30_000_000&&Math.abs(z)<=30_000_000&&Math.abs(y)<=2048)return [x,y,z];
+}
+
+/** A validator issue is a diagnostic cell, never a general build origin.
+ * Only a checked column over the two adjacent bed halves can identify a repair. */
+function bedRule(result:Record<string,unknown>):BedRule{
+  if(result.reason==='place_complete_bed')return {step:'bed'};
+  const step=result.reason==='cover_bed'?'cover':result.reason==='bed_clearance'?'clearance':'check';
+  const foot=position(result.bedFoot),head=position(result.bedHead),p=position(result.issue);
+  if(!foot||!head||!p||!record(result.issue)||foot[1]!==head[1]
+    ||Math.abs(foot[0]-head[0])+Math.abs(foot[2]-head[2])!==1)return {step};
+  const check=result.issue.check;
+  const index=[foot,head].findIndex(c=>c[0]===p[0]&&c[2]===p[2]);
+  if(index>=0&&((step==='clearance'&&check==='bed_clearance'&&p[1]===foot[1]+1)
+    ||(step==='cover'&&check===(index===0?'foot_roof':'head_roof')&&p[1]>=foot[1]+2)))return {step,point:p};
+  return {step};
+}
 
 export function activeShelter(card:Card|undefined):card is Card & {run:string} {
   return !!card && !!card.run && card.detail && card.phase==='active' && Date.now()<card.until;
@@ -41,14 +64,22 @@ export class ShelterExam {
     const live=match('guild.exam.status',[]);
     const a=live??match('guild.exam.info',[exam]);
     if(!record(a))return;
+    if(a.worldKey!==undefined&&a.worldKey!==v.worldKey)return;
     const prev=this.current(v,now);
     const run=typeof a.runId==='string'&&a.runId?a.runId:null;
     const started=typeof a.startedAt==='number'&&Number.isSafeInteger(a.startedAt)?a.startedAt:0;
     const expires=typeof a.expiresAt==='number'&&Number.isSafeInteger(a.expiresAt)&&a.expiresAt<8640000000000000?a.expiresAt:0;
     if(!live&&!run&&prev?.run)return;
+    if(!live&&!run&&a.untimed===true)return this.clear();
     if(prev?.run&&run&&prev.run!==run&&started<prev.started)return;
+    if(live&&shelterCertificate(a,now)){
+      this.scope=scope(v);
+      this.card={run,started,expires,phase:'filed',detail:true,until:now+600_000};
+      return;
+    }
+    if(prev?.phase==='filed'&&run===prev.run&&started===prev.started)return;
     if(live&&(a.examId!==exam||!a.available||!['active','ready'].includes(String(a.state))))return this.clear();
-    if((live||run)&&(!run||!(started>0&&started<=now&&expires>now)))return this.clear();
+    if((live||run)&&(!run||!(started>0&&started<=now&&(expires>now||untimedShelterStatus(a)))))return this.clear();
     if(!live&&a.eligibility!==(run?'in_progress':'ready'))return this.clear();
     const d=live?a.requirements:a;
     const version=typeof a.version==='string'?a.version:undefined;
@@ -57,9 +88,12 @@ export class ShelterExam {
       Array.isArray(d.proofs)&&d.proofs.length===1&&d.proofs[0]==='shelter'&&a.evaluationPolicy==='direct_result_v1':
       !!(same&&prev.detail&&a.evaluationPolicy===undefined);
     const result=record(a.result)?a.result:undefined;
+    if(result?.policy!==undefined&&result.policy!=='bed_and_roof_v1')return this.clear();
+    const rule=result?.policy==='bed_and_roof_v1'?bedRule(result):same?prev.bedRule:undefined;
     const placed=result?.newStructuralBlocks;
     const checks:Card['checks']=same?{...prev.checks}:{};
-    const roomOpen=!!live&&(a.houseReason==='room_open_or_over_225_cells'||result?.reason==='room_open_or_over_225_cells');
+    const roomOpen=!!live&&(a.houseReason==='room_open_or_over_225_cells'||result?.reason==='room_open_or_over_225_cells'
+      ||record(result?.issue)&&result.issue.check==='scan_boundary');
     if(live){
       const report=record(result?.checks)?result.checks:record(a.houseChecks)?a.houseChecks:undefined;
       const missing=result?.missingProofs??a.missingProofs;
@@ -75,7 +109,8 @@ export class ShelterExam {
     }
     if(record(d)&&!detail)return this.clear(); // A different rubric cannot be evaluated here.
     this.scope=scope(v);
-    this.card={run,started,expires,version,detail,checks,roomOpen,selected:same&&detail?prev.selected:undefined,until:Math.min(now+600_000,run?expires:Infinity),
+    this.card={run,started,expires,version,detail,checks,roomOpen,bedRule:rule,selected:same&&detail&&!rule?prev.selected:undefined,
+      until:Math.min(now+600_000,expires||Infinity),
       phase:!run?'preview':a.state==='ready'||a.canSubmit===true||result?.ready===true?'ready':
         live?'active':same?prev.phase:'unknown',
       placed:typeof placed==='number'&&Number.isSafeInteger(placed)&&placed>=0?placed:undefined};
@@ -84,10 +119,21 @@ export class ShelterExam {
 
 export function examCue(c:Card,now=Date.now(),local:readonly string[]=[]){
   if(now>=c.until||c.phase==='unknown')return status;
+  if(c.phase==='filed')return '小屋安居｜本场床和屋顶已验，证书已入档。保留现房，无需返回、重建或重复交卷。下一段查 guild.exam.promotion。';
   const live=c.phase==='active'||c.phase==='ready';
-  const head='小屋安居｜'+(live?'本场'+examDeadline(c.expires)+'，勿重复报名。':'仅预选，先报名再施工。');
+  const head='小屋安居｜'+(live?'本场'+(c.expires?examDeadline(c.expires):'不限时')+'，勿重复报名。':'仅预选，先报名再施工。');
   if(c.phase==='ready')return head+'核对交卷回执，待交卷不等于通过。';
   if(!c.detail)return head+info;
+  if(c.bedRule){
+    const {point,step}=c.bedRule;
+    const cell=point?'['+point.join(',')+']':'';
+    const action=step==='clearance'?'床已定位，检查床上方净空'+cell+'，只移开确认可拆的本人障碍，勿拆床或屋顶。':
+      step==='cover'?'床已定位，在床头和床脚各留一格空气，再核对屋顶'+cell+'，仅补缺处。':
+      step==='bed'?'附近未定位到完整床，先靠近自己屋内的床复验。确无床再亲手放床，屋顶尚未验。':
+      '核对本人完整床、床头床脚上方各一格空气及两列屋顶。';
+    return head+'本场只验床与屋顶。'+action+'保留现房，不重建。验收坐标不是蓝图锚点。站到床边查 guild.exam.status。';
+  }
+  if(c.roomOpen)return head+'服务端从床出发扫描未闭合或过大。扫描边界不是施工坐标，勿拿它当蓝图锚点。先核床位、门洞和墙体缺口，保留现房。';
   const stage=c.placed?'已计'+c.placed+'格，先查缺补漏。':live?'本人新建，旧房不算。':'';
   const materials='以现图 prep 为准。缺木种或装饰时，用 replace_material 换手边同类，换后重验并重算。';
   if(c.selected){

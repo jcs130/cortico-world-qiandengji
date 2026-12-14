@@ -6,7 +6,8 @@ import {MYMC_DEFAULTS} from '../integrations/qiandengji/config.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
 import {ShelterExam,choices,examCue,review,roomPlan,roomId} from '../integrations/qiandengji/engine/shelter-exam.ts';
 import {inspectShelter} from '../integrations/qiandengji/engine/shelter-plan.ts';
-import {attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
+import {attemptScope,RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
+import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 
 const player={ownerUuid:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',worldKey:'minecraft:overworld',revision:2,connection:3};
 const definition={id:'shelter_basic',version:'v1',enabled:true,primitive:'contract_record',proofs:['shelter']};
@@ -168,6 +169,71 @@ function existingRooms(){
   e['shelterExam'].observe(wire(),player,'example');
   return e;
 }
+const newRule={untimed:true,timeLimitSeconds:0,expiresAt:undefined,requirements:{...definition,untimed:true,timeLimitSeconds:0,timeout:0}};
+const bed={policy:'bed_and_roof_v1',available:true,ready:false,reason:'cover_bed',checks:{bed:true,roof:false},
+  bedFoot:{x:-485,y:71,z:-211},bedHead:{x:-484,y:71,z:-211},issue:{x:-485,y:73,z:-211,check:'foot_roof'}};
+const filed={...newRule,state:'submitted',reason:'submitted',phase:'complete',practiceProofs:['shelter'],
+  missingPracticeProofs:[],missingProofs:[],canSubmit:false,result:{...bed,issue:undefined,reason:'ready',
+    actorUuid:player.ownerUuid,runId:current.runId,startedAt:current.startedAt,observedAt:Date.now(),ready:true,
+    missingProofs:[],unchecked:[],checks:{bed:true,roof:true},placementProofs:{bed:true,roof:true}}};
+it('uses only the verified bed columns for the untimed rubric, avoiding scans and unrelated construction',()=>{
+  const e=existingRooms(),s=e['shelterExam'];
+  const show=(result:Record<string,unknown>)=>{
+    s.observe(wire({...newRule,result}),player,'example');
+    return e['shelterCue'](s.current(player)!);
+  };
+  const outside={x:-484,y:71,z:-203,check:'scan_boundary'};
+  s.observe(wire({result:{issue:outside}}),player,'example');
+  expect(e['shelterCue'](s.current(player)!)).toContain('扫描边界不是施工坐标');
+  expect(show({...bed,reason:'place_complete_bed',unchecked:['roof']})).toContain('屋顶尚未验');
+  expect(show(bed)).toContain('再核对屋顶[-485,73,-211]');
+  expect(show({...bed,issue:{...outside,check:'foot_roof'}})).not.toContain('-203');
+  const cue=show({...bed,reason:'bed_clearance',checks:{bed:false,roof:true},
+    issue:{x:-485,y:72,z:-211,check:'bed_clearance'}});
+  expect(cue).toContain('本场不限时');
+  expect(cue).toContain('净空[-485,72,-211]');
+  for(const output of [cue,e['setBlueprint']({inspect:{key:'incomplete'}}).text,
+    e['extensionAdmissionNote']([{skill:'build',blueprint:'incomplete'}])]){
+    expect(output).toContain('只验床与屋顶');
+    expect(output).not.toMatch(/双格门|外窗|截止|六项|31\/62/);
+  }
+  expect(e['extensionMaterialAlternatives']()).toEqual([]);
+  expect(e['extensionMaterialProjects']()).toEqual([]);
+  expect(s.current(player,Date.now()+600001)).toBeUndefined();
+  for(const change of [{untimed:false},{timeLimitSeconds:400},{expiresAt:1},{result:{policy:'unknown'}},{requirements:definition}]){
+    s.observe(wire({...newRule,result:bed,...change}),player,'example');
+    expect(s.current(player)).toBeUndefined();
+  }
+});
+it('requires a matched filed certificate to close a shelter attempt and does not turn info into a new exam',()=>{
+  const e=existingRooms(),s=e['shelterExam'],r=new RpgProgress(),trial=new TrialSearchState().facts();
+  const goal={kind:'quest',target:'guild.exam.shelter_basic',text:'通过公会考试'};
+  r.bind(player.worldKey);
+  const feed=(a:Record<string,unknown>)=>{
+    s.observe(wire(a),player,'example');
+    r.observe(wire(a),'example',player.ownerUuid);
+  };
+  feed({...newRule,result:bed,phase:'awaiting_structure'});
+  const scope=r.scope(goal,trial);
+  expect(scope).toMatch(/^exam:/);
+  for(const bad of [{actorUuid:'other'},{runId:'old'},{startedAt:1},{checks:{bed:true,roof:false}},
+    {placementProofs:{bed:false,roof:true}},{unchecked:['roof']},{missingProofs:['bed']}]) {
+    feed({...filed,result:{...filed.result,...bad}});
+    expect(r.facts(trial)[0].verified).toBe(false);
+    expect(s.current(player)).toBeUndefined();
+  }
+  feed(filed);
+  expect(r.facts(trial)[0].verified).toBe(true);
+  expect(r.rejection(goal,'done',trial,undefined,scope)).toBeNull();
+  expect(r.rejection(goal,'done',trial,undefined,'exam:old')).toContain('场次已变更');
+  expect(r.scope(goal,trial)).toBeUndefined();
+  feed({type:'definition',...newRule.requirements,eligibility:'ready',runId:null,startedAt:null,expiresAt:null});
+  expect(examCue(s.current(player)!)).toContain('证书已入档');
+  expect(e['extensionAdmissionNote']([{skill:'build',blueprint:'incomplete'}])).toBeNull();
+  expect(e['setBlueprint']({inspect:{key:'incomplete'}}).text).not.toContain('小屋考题');
+  feed({examId:'cooperation_basic',runId:'new',startedAt:current.startedAt+1});
+  expect(s.current(player)).toBeUndefined();
+});
 it('prefers at most two exact local keys to another import, including after an occupied key or failed fit',async()=>{
   const e=existingRooms();
   const query=vi.spyOn(TacticalMinecraftWorld.prototype as any,'queryServer').mockResolvedValue({text:'wire',data:{phase:'replied'}});

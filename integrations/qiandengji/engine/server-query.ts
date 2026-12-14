@@ -96,6 +96,33 @@ const talentTree: ServerQueryDefinition = {
 // The shared lane verifies server provenance/current connection/arrival; this
 // contract preserves subjectUuid but does not claim a separate UUID comparison
 // or unique request nonce. Never accept an unrelated mutation/error as a query.
+/** The clock can be absent only on the explicit untimed protocol. The caller
+ * must already have authenticated this account's status via matchReply. */
+export function untimedShelterStatus(a:Record<string,unknown>){
+  const d=a.requirements;
+  return a.type==='status'&&a.examId==='shelter_basic'&&a.untimed===true&&a.timeLimitSeconds===0
+    &&a.expiresAt==null&&a.deadlineAt==null&&a.evaluationPolicy==='direct_result_v1'
+    &&object(d)&&d.id===a.examId&&d.primitive==='contract_record'&&d.enabled===true
+    &&d.untimed===true&&d.timeLimitSeconds===0&&d.timeout===0&&d.version===a.version
+    &&Array.isArray(d.proofs)&&d.proofs.length===1&&d.proofs[0]==='shelter'
+    &&object(a.result)&&a.result.policy==='bed_and_roof_v1';
+}
+
+/** "submitted" by itself is neither a pass nor a reason to resume building.
+ * Require the filed certificate's original subject, attempt and physical proofs. */
+export function shelterCertificate(a:Record<string,unknown>,now:number){
+  const result=a.result;
+  const empty=(v:unknown)=>Array.isArray(v)&&v.length===0;
+  return untimedShelterStatus(a)&&a.available===true&&a.state==='submitted'&&a.reason==='submitted'
+    &&a.phase==='complete'&&a.canSubmit===false&&a.durableConfirmed!==false
+    &&typeof a.runId==='string'&&!!a.runId&&typeof a.startedAt==='number'&&Number.isSafeInteger(a.startedAt)&&a.startedAt>0
+    &&Array.isArray(a.practiceProofs)&&a.practiceProofs.includes('shelter')&&empty(a.missingPracticeProofs)&&empty(a.missingProofs)
+    &&object(result)&&result.ready===true&&result.available===true&&result.actorUuid===a.subjectUuid
+    &&result.runId===a.runId&&result.startedAt===a.startedAt&&typeof result.observedAt==='number'
+    &&Number.isSafeInteger(result.observedAt)&&result.observedAt>=a.startedAt&&result.observedAt<=now+5000
+    &&empty(result.missingProofs)&&empty(result.unchecked)&&object(result.checks)&&result.checks.bed===true&&result.checks.roof===true
+    &&object(result.placementProofs)&&result.placementProofs.bed===true&&result.placementProofs.roof===true;
+}
 function guildExam(kind: 'promotion' | 'status' | 'info'): ServerQueryDefinition {
   const valid = (args: readonly string[]) => kind === 'info'
     ? args.length === 1 && subjectId.test(args[0]) : args.length === 0;
