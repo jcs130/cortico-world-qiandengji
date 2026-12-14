@@ -1,4 +1,4 @@
-import { Cooperation, invitationTarget, trialEntry } from './cooperation.ts';
+import { TrialRetry, Cooperation, invitationTarget, trialEntry } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
   type Card, type RoomChoice, type Viewer } from './shelter-exam.ts';
 import { inspectShelter } from './shelter-plan.ts';
@@ -419,6 +419,19 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private checkStore(command: string) {
     return storeAdmission(command, () => this.materialReservations(), this.bridge?.bot);
   }
+  private readonly trialRetry=new TrialRetry();
+  private retryTargets(){
+    return this.goalTable().list.filter(g=>g.target==='trial_tower'&&g.status!=='paused'&&Number.isSafeInteger(g.at)
+      &&!/(?:单人|单刷|独自|独闯|守约协作)/u.test(g.text));
+  }
+  private retryNeed(now:number){
+    if(!this.trialRetry)return;
+    const scope=this.cooperationIdentity()?.scope;
+    const retry=scope&&this.trialRetry?.current(scope,now);
+    if(!retry)return;
+    const slots=this.retryTargets().filter(g=>retry.goals.includes(g.at)).map(g=>g.slot);
+    if(slots.length)return {...retry,slots,practice:true as const,stale:false,companionWitness:undefined};
+  }
   private readonly cooperationParty=new Cooperation();
   private partyCheckAt=-Infinity;
   private examCheckAt=-Infinity;
@@ -429,20 +442,21 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return {name:bot.username,uuid,world,scope:JSON.stringify([this.connectionGeneration,uuid,world,this.rpgProgress?.cooperation()?.attempt])};
   }
   protected extensionGoalRequirement(now:number){
-    const contract=this.progressHere()?.cooperation(now),who=this.cooperationIdentity();
+    const exam=this.progressHere()?.cooperation(now),retry=exam?undefined:this.retryNeed?.(now);
+    const contract=exam??retry,who=this.cooperationIdentity();
     const bot=this.bridge?.bot;
     if(!bot||!contract||!who||contract.stale)return;
     if(contract.companionWitness===true)return;
     const trial=this.trialSearch.facts(now);
     const busy=trial.fresh&&'participant' in trial&&trial.participant===true&&trial.active===true;
     const goals=this.goalTable().list;
-    const slots=goals.filter(g=>g.target==='guild.exam.cooperation_basic'||/守约协作|组队通关|party_clear/u.test(g.text)).map(g=>g.slot);
+    const slots=retry?.slots??goals.filter(g=>g.target==='guild.exam.cooperation_basic'||/守约协作|组队通关|party_clear/u.test(g.text)).map(g=>g.slot);
     const online=Object.values(bot.players??{}).map(p=>p.uuid);
     const confirmed=this.cooperationParty.together(who.scope,now,online)?2:this.cooperationParty.players(who.scope,now,online);
     return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,
-      label:contract.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）',
+      label:retry?'第'+retry.floor+'层单玩家开场后战败，换策略试试组队（非考证）':contract.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）',
       invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
-      verify:'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
+      verify:retry?'核对集合平台名单再挑战。单人练习可明确另订目标。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){
     const bot=this.bridge?.bot,who=this.cooperationIdentity(),now=Date.now();
@@ -451,7 +465,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     this.partyCheckAt=now;
     void withCommandPacing(bot,undefined,()=>{
       if(this.shuttingDown||bot!==this.bridge?.bot||this.cooperationIdentity()?.scope!==who.scope
-        ||bot._client?.state!=='play'||!this.progressHere()?.cooperation())return;
+        ||bot._client?.state!=='play'||!(this.progressHere()?.cooperation()||this.retryNeed(Date.now())))return;
       bot.chat('/mycli social party status --json');
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
   }
@@ -464,13 +478,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private cooperationRecheck?:ReturnType<typeof setTimeout>;
   protected extensionGoalRecheckAfter(delayMs:number){
     const scope=this.cooperationIdentity()?.scope;
-    if(!scope||!this.progressHere()?.cooperation())return;
+    if(!scope||!(this.progressHere()?.cooperation()||this.retryNeed?.(Date.now())))return;
     clearTimeout(this.cooperationRecheck);
     // One status read, no polling and never an automatic invitation.
     this.cooperationRecheck=setTimeout(()=>{
       this.cooperationRecheck=undefined;
-      if(!this.shuttingDown&&this.cooperationIdentity()?.scope===scope&&this.progressHere()?.cooperation())
-        this.refreshCooperation();
+      if(this.shuttingDown||this.cooperationIdentity()?.scope!==scope)return;
+      if(this.progressHere()?.cooperation())this.refreshCooperation();
+      else if(this.retryNeed?.(Date.now()))this.readPartyOnce();
     },delayMs);
     this.cooperationRecheck.unref();
   }
@@ -484,7 +499,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   private cooperationGate(command:string){
     if(!trialEntry(command))return null;
-    const now=Date.now(),contract=this.progressHere()?.cooperation(now);
+    const now=Date.now(),contract=this.progressHere()?.cooperation(now)??this.retryNeed?.(now);
     if(!contract)return null;
     const goals=this.goalTable().list;
     if(goals.some(g=>g.status!=='paused'&&g.status!=='blocked'&&/(?:单人|单刷|独自).{0,10}试炼|试炼.{0,10}(?:单人练习|单刷)/u.test(g.text)
@@ -506,6 +521,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       return '组队不等于到场。两人都上集合平台后查 mc_query trial.status，确认名单至少两人可入场再开。未到先做别的。';
     }
     this.readPartyOnce();
+    if('practice' in contract)return '未开场。'+decision.cue+' 暂缓原打法，先补给、推进别的任务或邀人。若要专门单练，请明确写入单人试炼目标。';
     const why=contract.companionWitness===false?'伙伴仅跟随不算协作，需有同场参战及清场凭证。':'女仆不占参赛玩家名额。';
     return '未开场。'+why+decision.cue+' 队友到场后查 /mycli social party status --json；独立练习须另列明确的单人试炼目标。';
   }
@@ -973,7 +989,13 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         const end=this.trialSearch.facts();
         if('terminal' in end&&end.terminal&&end.run===priorTrial.run)this.refreshCooperation();
       }
-      if(progress?.cooperation?.()&&/^MC_(?:DUNGEON_START|TRIAL_ASSEMBLY|TRIAL_STATE|GUILD_EXAM|PARTY_STATE) /.test(text)){
+      if(this.trialRetry&&progress?.cooperation?.())this.trialRetry.supersede();
+      else if(this.trialRetry&&/^MC_(?:DUNGEON_START|TRIAL_RESULT) /.test(text)){
+        const who=this.cooperationIdentity();
+        if(who)this.trialRetry.observe(text,who,Date.now(),()=>this.retryTargets().map(g=>g.at));
+      }
+      if(/^MC_(?:DUNGEON_START|TRIAL_ASSEMBLY|TRIAL_STATE|GUILD_EXAM|PARTY_STATE) /.test(text)
+        &&(progress?.cooperation?.()||this.retryNeed?.(Date.now()))){
         const who=this.cooperationIdentity();
         const solo=who&&this.cooperationParty.observe(text,who,Date.now());
         const trial=text.startsWith('MC_TRIAL_STATE ')?this.trialSearch.facts():undefined;

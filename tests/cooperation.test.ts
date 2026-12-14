@@ -1,5 +1,5 @@
 import {it, expect, vi} from 'vitest';
-import { Cooperation, trialEntry, invitationTarget } from '../integrations/qiandengji/engine/cooperation.ts';
+import { TrialRetry, Cooperation, trialEntry, invitationTarget } from '../integrations/qiandengji/engine/cooperation.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
 const uuid='00000000-0000-4000-8000-000000000001', peer=uuid.replace(/1$/u,'2');
 const self={name:'Tester',uuid,scope:'attempt',world:'minecraft:overworld'};
@@ -75,4 +75,41 @@ it('refreshes the contract once after contact, never across a changed attempt',(
    schedule(75_000);scope='b';vi.advanceTimersByTime(400_000);
    expect(refreshCooperation).toHaveBeenCalledTimes(1);
  }finally{vi.useRealTimers();}
+});
+
+const start='MC_DUNGEON_START partySize=1 recipient=Tester run='+peer+' revision=1';
+const defeat={schemaVersion:1,activityType:'trial_tower',run:peer,recipient:'Tester',revision:10,
+  floor:5,returnPending:false,status:'cancelled',reason:'party_defeated',outcome:'failed'};
+const result=(fields={})=>'MC_TRIAL_RESULT '+JSON.stringify({...defeat,...fields});
+it('defers only an actual one-player defeat in the same scope, bounded even on duplicate results',()=>{
+  for(const invalid of [{run:uuid},{recipient:'Other'},{returnPending:true},{reason:'stop'},{revision:1},{status:'completed',outcome:'won'}]){
+    const t=new TrialRetry();
+    t.observe(start,self,1,()=>[7]);
+    t.observe(result(invalid),self,2,()=>[7]);
+    expect(t.current(self.scope,2)).toBeUndefined();
+  }
+  const t=new TrialRetry();
+  t.observe(start.replace('partySize=1','partySize=2'),self,1,()=>[7]);
+  t.observe(result(),self,2,()=>[7]);expect(t.current(self.scope,2)).toBeUndefined();
+  t.observe(start,self,30,()=>[7]);t.observe(result(),self,40,()=>[7,41]);
+  expect(t.current(self.scope,40)).toMatchObject({floor:5,goals:[7]});
+  t.observe(result(),self,1000,()=>[9]);
+  expect(t.current(self.scope,600040)).toBeUndefined();
+  expect(t.current('other',40)).toBeUndefined();
+  t.supersede();expect(t.current(self.scope,41)).toBeUndefined();
+});
+it('uses the shared goal mechanism outside an exam, preserving explicit practice and slot reuse',()=>{
+  const t=new TrialRetry();
+  const goal={target:'trial_tower',slot:2,text:'试炼塔冲层',status:'blocked',at:7};
+  const w=Object.assign(Object.create(QiandengjiEngine.prototype),{
+    goalTable:()=>({list:[goal]}),trialRetry:t,cooperationIdentity:()=>self,
+    progressHere:()=>({cooperation:()=>undefined}),readPartyOnce:()=>{},
+    goalAdjustment:()=>({phase:'invite',cue:'ask Guest'})});
+  const now=Date.now();
+  t.observe(start,self,now-2,()=>[7]);t.observe(result(),self,now-1,()=>[7]);
+  expect(w.retryNeed(now).slots).toEqual([2]);
+  expect(w.cooperationGate('/mycli arena start')).toContain('ask Guest');
+  expect(w.cooperationGate('/mycli arena status')).toBeNull();
+  goal.at=8;expect(w.cooperationGate('/mycli arena start')).toBeNull();
+  goal.at=7;goal.text='试炼塔单人练习';expect(w.cooperationGate('/mycli arena start')).toBeNull();
 });
