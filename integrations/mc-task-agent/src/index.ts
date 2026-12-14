@@ -656,7 +656,11 @@ const definition = (hostBody?: HostBody) => ({
           anchor.at = boat.at;
         }
         if (workerActive || (native.mode === 'busy' && !boat && !cursor)) {
-          resetIdleClock();
+          // Attached bodies must prove a new idle interval after native work.
+          // A transient busy sample during a local read must not consume or
+          // restart the bounded follow-up for a still-unfinished goal.
+          if (hostBody) resetIdleClock();
+          else if (workerActive) idleSinceMs = null;
           return;
         }
         if (busy) idleSinceMs = null;
