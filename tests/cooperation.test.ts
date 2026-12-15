@@ -386,6 +386,8 @@ it('uses the actual self roster for a pending invite, never a display alias or a
   expect(w.cooperationParty.waiting(self.scope,Date.now())).toBeUndefined();
   expect(w.cooperationGate(invite)).toContain('已在本人队伍');
   expect(w.cooperationGate('/mycli social party invite guest')).toContain('未重邀');
+  expect(w.cooperationGate('/party invite Guest')).toContain('未重邀');
+  expect(w.cooperationGate('/vortexrpg:party invite guest')).toContain('未重邀');
   w.bridge.bot.players.Guest.uuid=uuid.replace(/1$/u,'3');
   w.bridge.bot.players.NewName={uuid:peer};
   expect(w.cooperationGate(invite)).toBeNull();
@@ -411,6 +413,7 @@ it('protects only a confirmed recent rally in the same group and lets the wait e
     receive(partyLine(groupFrame));
     expect(w.cooperationGate(kick)).toContain('未拆队');
     expect(w.cooperationGate(disband)).toContain('未拆队');
+    expect(w.cooperationGate('/party kick Guest')).toContain('未拆队');
     expect(w.cooperationGate(rallyCommand)).toContain('未重发');
     expect(w.cooperationGate('/mycli social party kick Other')).toBeNull();
     expect(w.cooperationGate('/mycli social party ready on')).toBeNull();

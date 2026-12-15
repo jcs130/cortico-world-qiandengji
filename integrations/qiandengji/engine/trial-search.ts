@@ -3,14 +3,16 @@ import { QIANDENGJI_SERVER_QUERIES } from './server-query.ts';
 /** The server counts bodies for encounter scaling, but only participating
  * players for the guild's party-clear proof. Never infer either from chat. */
 function floorParty(value:Record<string,unknown>,floor:number){
-  const {presentCount,presentPlayers,presentMaidAgents}=value;
+  const {presentCount,presentPlayers}=value;
+  const presentCompanions=Object.hasOwn(value,'presentCompanions')?value.presentCompanions:value.presentMaidAgents;
+  if(Object.hasOwn(value,'presentMaidAgents')&&value.presentMaidAgents!==presentCompanions)return;
   if(value.schemaVersion!==1||value.active!==true||value.participant!==true||!floor||
     typeof value.run!=='string'||!value.run.trim()||!Number.isSafeInteger(value.revision)||Number(value.revision)<0||
     value.globalFloor!==undefined&&value.globalFloor!==floor||
-    typeof presentCount!=='number'||typeof presentPlayers!=='number'||typeof presentMaidAgents!=='number'||
-    ![presentCount,presentPlayers,presentMaidAgents].every(n=>Number.isSafeInteger(n)&&n>=0)||
-    presentCount!==presentPlayers+presentMaidAgents)return;
-  return {presentCount,presentPlayers,presentMaidAgents};
+    typeof presentCount!=='number'||typeof presentPlayers!=='number'||typeof presentCompanions!=='number'||
+    ![presentCount,presentPlayers,presentCompanions].every(n=>Number.isSafeInteger(n)&&n>=0)||
+    presentCount!==presentPlayers+presentCompanions)return;
+  return {presentCount,presentPlayers,presentCompanions};
 }
 
 /** Only trusted server messages reach this state; player chat is never parsed.
@@ -78,8 +80,8 @@ export class TrialSearchState {
       guidance:fresh?this.progress.guidance??null:null,
       requiresStatusRead:!!this.progress.terminal||!fresh||this.progress.source!=='MC_TRIAL_STATE',
       floorCleared:fresh?this.progress.floorCleared:null,query:'trial.status',
-      meaning:(party?'本层玩家 '+party.presentPlayers+' 名，女仆 '+party.presentMaidAgents+' 名。'+
-        (party.presentPlayers<2?'未见两名参赛玩家，女仆同行不补足组队通关人数。':'在场人数不证明协作已通过。'):'')+
+      meaning:(party?'本层玩家 '+party.presentPlayers+' 名，伙伴 '+party.presentCompanions+' 名。'+
+        (party.presentPlayers<2?'未见两名参赛玩家，伙伴同行不补足组队通关人数。':'在场人数不证明协作已通过。'):'')+
         '当前挑战观察；participant=false 只表示没有参赛身份，不证明已离开试炼建筑。历史 lastOutcome、局部战斗 clear、没看见敌人均不是本层通关证据。过期后须重新查询 trial.status 获取当前指引。'};
   }
   observe(text:string,username:string,now=Date.now(),worldKey?:string|null){

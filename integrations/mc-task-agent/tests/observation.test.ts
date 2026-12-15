@@ -400,14 +400,14 @@ test('Qiandengji RPG parts pass through currentSceneParts and urgent plugin syst
     parts: [
       { key: 'nativeRpg', text: '职业:法师 Lv.5 魔力:80/100 技能点:2' },
       { key: 'guildState', text: '公会委托: 可接 3 条' },
-      { key: 'companions', text: '女仆同伴: 小红(跟随中)' },
+      { key: 'companions', text: '伙伴: 小红(跟随中)' },
       { key: 'currentTrial', text: '试炼塔: 第 2 层进行中' },
     ],
   };
   const parts = currentSceneParts(scene, 3_000)!;
   assert.match(parts.nativeRpg ?? '', /职业:法师/u);
   assert.match(parts.guildState ?? '', /公会委托/u);
-  assert.match(parts.companions ?? '', /女仆同伴/u);
+  assert.match(parts.companions ?? '', /伙伴/u);
   assert.match(parts.currentTrial ?? '', /试炼塔/u);
 
   const pluginNotice = event('minecraft.chat', {

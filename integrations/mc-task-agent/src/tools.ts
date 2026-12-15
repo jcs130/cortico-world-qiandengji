@@ -139,7 +139,7 @@ export const outlines = new Map(worldTools.flatMap(tool => {
 // Extra tools come from the mounted server pack's declarations. They are
 // advertised by the extension, and selected at runtime only for this body.
 const qiandengjiNames = new Set([
-  'mymc_cast', 'mymc_co_build', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_maids',
+  'mymc_cast', 'mymc_co_build', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_companions',
   'mymc_photo', 'mymc_query', 'mymc_query_receipt', 'mymc_railway', 'mymc_skills', 'mymc_task_action',
   'mymc_visual',
 ]);
@@ -149,7 +149,7 @@ for (const tool of SERVER_TOOLS) {
   if (!nativeDeclarations.some(declaration => declaration.name === name)) nativeDeclarations.push({ ...tool, name });
 }
 const richQiandengjiDescriptions = new Set([
-  'mc_query', 'mc_task_action', 'mc_cast', 'mc_combat_tactic', 'mc_maids', 'mc_skills', 'mc_guide', 'mc_flight_plan', 'mc_railway',
+  'mc_query', 'mc_task_action', 'mc_cast', 'mc_combat_tactic', 'mc_companions', 'mc_skills', 'mc_guide', 'mc_flight_plan', 'mc_railway',
 ]);
 export const qiandengjiTools = nativeDeclarations.filter(tool => qiandengjiNames.has(tool.name)).map(tool => {
   const name = publicPackName(tool.name);

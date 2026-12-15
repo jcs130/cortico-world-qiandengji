@@ -482,7 +482,7 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
   /**
    * Qiandengji-scoped system chat classifier passed into modern-viewer's viewerChatPacket:
    * - suppresses raw QD_* protocol lines
-   * - promotes `[附近·女仆] Name: body` to companion chat
+   * - promotes `[附近·伙伴] Name: body` to companion chat
    * - promotes `<Name> body` ONLY when Name matches a known observed maid/companion (never real players or <Server>)
    */
   const classifySystemChat = rawText => {
@@ -491,7 +491,7 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
     // A companion DM is for the recipient only. Its v1 envelope reaches
     // the engine privately; never mirror the display caption to viewers.
     if (/^(?:QD_[A-Z0-9_]+(?:\s|$)|\[私聊\]\s*)/u.test(trimmed)) return 'suppress';
-    const maidMatch = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,500})$/u.exec(trimmed);
+    const maidMatch = /^\[(?:附近·)?(?:伙伴|女仆)\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,500})$/u.exec(trimmed);
     if (maidMatch) {
       const sender = maidMatch[1].trim();
       const body = maidMatch[2].trim();

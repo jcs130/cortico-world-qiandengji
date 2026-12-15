@@ -44,12 +44,13 @@ const legacy='MC_DUNGEON status participant=false selfState=not_participating gl
 
 // Sanitized 01:13:26 tower reply and its immediate text echo. The platform
 // admitted a single player. The floor subsequently counted a companion too.
-const party={presentCount:2,presentPlayers:1,presentMaidAgents:1};
+const party={presentCount:2,presentPlayers:1,presentCompanions:1};
+const legacyParty={presentCount:2,presentPlayers:1,presentMaidAgents:1};
 const trialRun='542b8c66-0000-4000-8000-000000000001';
 const nativeParty=(change:Record<string,unknown>={})=>'MC_TRIAL_STATE '+JSON.stringify({
   ...active,run:trialRun,revision:3,worldKey:'minecraft:overworld',floor:2,selfFloor:2,remainingMobs:5,
   lifecycle:'active',canStart:false,startAvailability:'in_progress',groupRule:'party_on_platform',
-  reason:'fight_remaining',nextCommand:'/mycli arena status',...party,
+  reason:'fight_remaining',nextCommand:'/mycli arena status',...legacyParty,
   lastOutcome:{run:'previous',revision:4,recipient:'me',outcome:'failed',reason:'party_defeated',floor:2},...change});
 const echo='MC_DUNGEON status participant=true selfState=participating globalActive=true globalState=fighting'
   +' startAvailability=in_progress canStart=false activityType=trial_tower globalFloor=2 maxFloor=15 selfFloor=2'
@@ -59,7 +60,17 @@ function partyAt(s:TrialSearchState,now:number){
   const facts=s.facts(now);
   return 'party' in facts?facts.party:undefined;
 }
-it('retains current players and maid agents separately through an identical versioned echo without renewing the observation',()=>{
+it('reads a single companion count across server versions and rejects contradictory counts',()=>{
+  for (const row of [{presentMaidAgents:undefined,presentCompanions:1},{presentCompanions:1}]) {
+    const s=new TrialSearchState();
+    s.observe(nativeParty(row),'me',1000);
+    expect(partyAt(s,1001)).toStrictEqual(party);
+  }
+  const conflict=new TrialSearchState();
+  conflict.observe(nativeParty({presentCompanions:2}),'me',1000);
+  expect(partyAt(conflict,1001)).toBeUndefined();
+});
+it('retains current players and companions separately through an identical versioned echo without renewing the observation',()=>{
   const s=new TrialSearchState();
   s.observe('MC_TRIAL_ASSEMBLY {"schemaVersion":1,"phase":"result","runStarted":true,"enteredCount":1}','me',900);
   s.observe('MC_DUNGEON_START starter=me partySize=1 floor=1 recipient=me run='+trialRun+' revision=1','me',910);
@@ -89,7 +100,7 @@ it('updates dynamic counts on a same-revision native observation and drops them 
   const s=new TrialSearchState();
   s.observe(nativeParty(),'me',1000);
   s.observe(nativeParty({presentPlayers:2,presentMaidAgents:0}),'me',1100);
-  expect(partyAt(s,1100)).toStrictEqual({presentCount:2,presentPlayers:2,presentMaidAgents:0});
+  expect(partyAt(s,1100)).toStrictEqual({presentCount:2,presentPlayers:2,presentCompanions:0});
   s.observe(nativeParty({revision:2}),'me',1110);
   expect(s.facts(1110)).toMatchObject({revision:3,observedAtMs:1100,party:{presentPlayers:2}});
   s.observe(echo.replace('remainingMobs=5','remainingMobs=1'),'me',1200);
@@ -222,4 +233,21 @@ it('keeps a reused pre-entry read from being treated as fresh participant eviden
   expect(s.predatesStart({...receipt,endedAt:new Date(1300).toISOString()})).toBe(false);
   s.reset();
   expect(s.predatesStart(receipt)).toBe(false);
+});
+
+it('shows one companion count in query data and both text copies without rewriting raw evidence or chat',async()=>{
+  const {presentCensus,censusLine}=await import('../integrations/qiandengji/engine/companion-view.ts');
+  const raw={...legacyParty,description:'presentMaidAgents is a literal player message'};
+  for(const [query,tag] of [['trial.status','MC_TRIAL_STATE'],['dungeon.status','MC_SITE_DUNGEON_STATE']]){
+    const line=tag+' '+JSON.stringify(raw);
+    const envelope={requestId:'test',query,phase:'replied',reply:{ok:true,text:line,data:raw}};
+    const before=JSON.stringify(envelope);
+    const updated=presentCensus('observed\n'+before,envelope)!;
+    expect(updated.data.reply.data).toEqual({...party,description:raw.description});
+    expect(JSON.parse(updated.text.split('\n')[1])).toEqual(updated.data);
+    expect(updated.data.reply.text).toEqual(tag+' '+JSON.stringify({...raw,presentMaidAgents:undefined,presentCompanions:1}));
+    expect(JSON.stringify(envelope)).toBe(before);
+    expect(censusLine('<player> '+line)).toBe('<player> '+line);
+    expect(censusLine('[MC 插件] '+line)).toContain('"presentCompanions":1');
+  }
 });

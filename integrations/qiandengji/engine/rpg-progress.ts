@@ -63,7 +63,7 @@ export function attemptScope(world:string,kind:Kind,key:string,run:string){
 }
 const guildExamTarget=(goal:Goal)=>/^guild\.exam\.[a-z][a-z0-9_-]{0,63}$/u.test(goal.target?.trim()??'');
 const cooperationGoal=(goal:Goal)=>/守约协作(?:证书|考试|实操)/u.test(goal.text);
-const cooperationHint='本场考证，晋级另核。服务端还缺协作凭证，开考后任选一项：真实救起倒地队友，或与另一名参赛玩家同层存活通关。女仆可同行，不计入玩家数。开场前核对队伍，勿反复单刷。普通副本结算不能抵扣，完成后查 guild.exam.status，待 ready 再交卷。';
+const cooperationHint='本场考证，晋级另核。服务端还缺协作凭证，开考后任选一项：真实救起倒地队友，或与另一名参赛玩家同层存活通关。伙伴可同行，不计入玩家数。开场前核对队伍，勿反复单刷。普通副本结算不能抵扣，完成后查 guild.exam.status，待 ready 再交卷。';
 function teamworkHint(row:Progress){
   if(row.companionWitness===undefined)return cooperationHint;
   return '本场考证，晋级另核。'+(row.companionWitness?'已见伙伴参战，须共同留到清场。':'伙伴仅随行不算。')

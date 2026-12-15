@@ -13,7 +13,7 @@ export { readServerGuide, serverGuideIndex } from './server-guide.ts';
 export { TASK_ACTION_DECL, taskActionArgs, taskActionNote, withTaskActionNote } from './task-actions.ts';
 export { NumenLifeLoop, NUMEN_LIFE_TOOL, numenLifeTool } from './life-loop.ts';
 export { QIANDENGJI_SERVER_QUERIES, qiandengjiServerQueriesForPlayer } from './engine/server-query.ts';
-export {MaidState,QIANDENGJI_MAIDS_TOOL,maidArguments,maidSystemReply} from './engine/maids.ts';
+export {MaidState,MaidState as CompanionState,QIANDENGJI_COMPANIONS_TOOL,QIANDENGJI_COMPANIONS_TOOL as QIANDENGJI_MAIDS_TOOL,maidArguments,maidSystemReply} from './engine/maids.ts';
 /** Read-only native RPG projection for hosts keeping their original body/tools. */
 export { NativeRpgState, nativeRpgMessage, readNativeSkills, readNativeRpgStatus, readNativeRpgPacket,
   readNativeSkillDetail, readNativeProfessionSkillInfo, readNativeSkillInvocations, readNativeTalentTree } from './engine/native-rpg.ts';

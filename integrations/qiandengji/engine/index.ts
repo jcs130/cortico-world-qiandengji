@@ -5,7 +5,7 @@ export { NativeRpgState, nativeRpgMessage, readNativeRpgStatus, readNativeRpgPac
   readNativeSkillDetail, readNativeProfessionSkillInfo, type NativeProfessionSkillInfo, readNativeSkillInvocations, readNativeTalentTree, type NativeTalentTree,
   type NativeRpgProfile, type NativeRpgGuidance, type NativeSkills, type NativeSkillNode, type NativeSkillDetail } from './native-rpg.ts';
 export {ChatPolicyState} from './chat-policy.ts';
-export {MaidState,QIANDENGJI_MAIDS_TOOL,maidArguments,maidSystemReply} from './maids.ts';
+export {MaidState,MaidState as CompanionState,QIANDENGJI_COMPANIONS_TOOL,QIANDENGJI_COMPANIONS_TOOL as QIANDENGJI_MAIDS_TOOL,maidArguments,maidSystemReply} from './maids.ts';
 
 export { QIANDENGJI_CAST_TOOL, createQiandengjiCastTool, invokeQiandengjiCast, type QiandengjiCastToolPort } from './cast-tool.ts';
 export { CombatSpells } from './combat-spells.ts';

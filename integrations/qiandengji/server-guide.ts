@@ -27,7 +27,7 @@ export const MYMC_GUIDE_TOPICS = [
   { id: 'building', title: '家与建造', description: '布局、蓝图、施工核验与设计经验' },
   { id: 'railway', title: '铁路设计与连通性', description: '选线美感、轨形连通、动力与试乘' },
   { id: 'social', title: '玩家交往与动作', description: '附近感知、公屏私聊、拜访、挥手与赠物' },
-  { id: 'maids', title: '女仆同伴', description: '对话、装备与遗物' },
+  { id: 'companions', title: '伙伴', description: '对话、装备与遗物' },
   { id: 'vision', title: '现场视觉与空间几何', description: '视角、射线与几何' },
   { id: 'broadcast', title: '直播与加入方式', description: '加入方式与解说节奏' },
   { id: 'state', title: '当前环境读数', description: '任务、目标、探索、规则与摄像机当前采样' },
@@ -44,6 +44,7 @@ export function readServerGuide(topic?: unknown): { text: string; failed?: true 
   if (topic === undefined || topic === 'index') return {
     text: `千灯纪玩法索引。资料包 ${QIANDENGJI_PACK.id}@${QIANDENGJI_PACK.version}，维护者资料；用 mymc_guide 的 topic 读取相关全文，规则与命令以当次服务端回执为准。\n${serverGuideIndex()}`,
   };
+  if (topic === 'maids') topic = 'companions'; // prior saved guide links
   const entry = MYMC_GUIDE_TOPICS.find((candidate) => candidate.id === topic);
   if (!entry) return { failed: true, text: `玩法主题无效。省略 topic 查看索引，或使用以下主题：\n${serverGuideIndex()}` };
   const text = readFileSync(new URL(`./guides/${entry.id}.md`, import.meta.url), 'utf8').trim();

@@ -75,7 +75,7 @@ it('keeps the player contract and dispatched maid invitation through restart but
   expect(a.w.extensionGoalRequirement(Date.now())).toMatchObject({required:2,confirmed:1,slots:[]});
   a.roster();a.platform([peer]);expect(a.check()).toBeNull();
   const b=rig('new');
-  expect(b.check(confirm)).toContain('女仆');
+  expect(b.check(confirm)).toContain('伙伴');
   expect(rig('new','host-B:'+uuid).check(confirm)).toBeNull();
   expect(rig('new','host-A:'+peer).check(confirm)).toBeNull();
   b.roster();b.platform([]);expect(b.check(confirm)).toContain('trial.status');

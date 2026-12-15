@@ -73,7 +73,7 @@ export class PositionVoiceBindings {
     this.forget(channel);
     const speaker = uuid(row.speakerUuid), projection = uuid(row.projectedEntityUuid);
     const {projectedEntityId:entityId, validForMs:ttl, speechRequestId:request, intent} = row;
-    if (row.speakerKind !== 'maid' || !speaker || speaker === recipient || !projection || projection === recipient ||
+    if ((row.speakerKind !== 'companion' && row.speakerKind !== 'maid') || !speaker || speaker === recipient || !projection || projection === recipient ||
         channel === projection || speaker === uuid(this.bot.entity?.uuid) || projection === uuid(this.bot.entity?.uuid) ||
         typeof entityId !== 'number' || !Number.isSafeInteger(entityId) || entityId < 0 ||
         entityId === this.bot.entity?.id ||

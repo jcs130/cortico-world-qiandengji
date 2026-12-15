@@ -6,16 +6,24 @@ import {TrialIntent} from './trial-intent.ts';
 type Self={name:string;uuid:string;scope:string;world:string;worldUuid?:string|null};
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const uuid=(s:unknown)=>typeof s==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(s)?s.toLowerCase():'';
+/** All three namespaces address the same server roster. Normalize for
+ * validation and tracking only, never resubmit a mutation through an alias. */
+export function partyGuardKey(command:string){
+  return command.trim().replace(/^\/(?:vortexrpg:)?party(?= +(?:invite|kick|disband|leave|accept)(?: +|$))/iu,'/mycli social party');
+}
+export function partyRead(command:string){
+  return /^\/(?:(?:vortexrpg:)?party +info|mycli +(?:guild|social) +party +(?:status|info|list)(?: +--json)?)$/iu.test(command);
+}
 export function invitationTarget(command:string){
-  return /^\/mycli\s+(?:social|guild)\s+party\s+invite\s+([a-z0-9_]{3,16})(?:\s+--json)?$/iu.exec(command.trim())?.[1];
+  return /^\/mycli\s+(?:social|guild)\s+party\s+invite\s+([a-z0-9_]{3,16})(?:\s+--json)?$/iu.exec(partyGuardKey(command))?.[1];
 }
 // Validate the command before it can escape through a different alias or a
 // queued chat step. A well-formed account still needs the server's consent flow.
 export function invitationAddressIssue(command:string,self?:string){
-  if(!/^\/mycli\s+(?:social|guild)\s+party\s+invite(?:\s|$)/iu.test(command.trim()))return null;
+  if(!/^\/mycli\s+(?:social|guild)\s+party\s+invite(?:\s|$)/iu.test(partyGuardKey(command)))return null;
   const account=invitationTarget(command);
   if(account&&account.toLowerCase()!==self?.toLowerCase())return null;
-  return '未发邀请。仅用其他在线玩家的账号，不能填自己、商人或伙伴显示名。两个指令入口共用队伍，勿换入口重试。用 /mycli locate list 核对在线玩家；暂无合适队友就保留目标，先做独立事项。';
+  return '未发邀请。仅用其他在线玩家的账号，不能填自己、商人或伙伴显示名。各指令入口共用队伍，勿换入口重试。用 /mycli locate list 核对在线玩家；暂无合适队友就保留目标，先做独立事项。';
 }
 export function locateTarget(command:string) {
   return /^\/mycli\s+locate\s+tp\s+([A-Za-z0-9_]{1,16})(?:\s+--json)?$/iu.exec(command.trim())?.[1];

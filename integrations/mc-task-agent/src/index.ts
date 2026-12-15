@@ -541,7 +541,7 @@ const definition = (hostBody?: HostBody) => ({
           'script', 'options', 'help', 'tool_help',
           'map', 'memory', 'policy', 'review_view',
           ...(serverPack === 'qiandengji'
-            ? ['query', 'query_receipt', 'guide', 'skills', 'task_action', 'cast', 'maids', 'combat_tactic', 'flight_plan', 'railway']
+            ? ['query', 'query_receipt', 'guide', 'skills', 'task_action', 'cast', 'companions', 'combat_tactic', 'flight_plan', 'railway']
             : ['escape']),
         ].map(suffix => `${body.toolPrefix}_${suffix}`),
         onEvent: event => {
@@ -849,13 +849,13 @@ const definition = (hostBody?: HostBody) => ({
                 '千灯纪 RPG 专属玩法与工具入口（以服务端实际回执为准）：',
                 '- 本人任务 mc_query {"query":"journal","arguments":["mine"]}，ready 待交/领、story 主线树、available 可接、history 已结束。只看 counts.accepted 计在办，total 含非任务。主线引用已接单不重接，验收用 mc_task_action journal_submit。',
                 '- 职业与法术：mc_query {"query":"status"} / "skills.status" / "skills.tree" 查职业、等级、魔力、闲置学习点与天赋树；mc_skills 查技能详情；mc_cast 施放法术；mc_combat_tactic 配置战斗自动施法规则。',
-                '- 公会与委托：用 mc_command "/mycli guild status" / "/mycli guild board" 查委托，"/mycli guild accept <id>" / "/mycli guild claim" 接交委托，"/mycli guild shared" 用公共箱，mc_query {"query":"guild.exam.promotion"} 查晋升进度。近战击杀类委托须本人补刀（女仆击杀不计入）。',
+                '- 公会与委托：用 mc_command "/mycli guild status" / "/mycli guild board" 查委托，"/mycli guild accept <id>" / "/mycli guild claim" 接交委托，"/mycli guild shared" 用公共箱，mc_query {"query":"guild.exam.promotion"} 查晋升进度。近战击杀类委托须本人补刀（伙伴击杀不计入）。',
                 '- 共建用 mc_co_build plan 绑定锚点。分工要本人应邀，供料按工地箱实测，整图与同伴验收后经同意署名。',
                 '- 试炼与副本：mc_query {"query":"trial.status"} / "dungeon.list" 查试炼塔与野外遗迹；mc_command "/mycli goto arena" 或 "/mycli goto village" 快捷传送。开试炼须站在集合平台围墙内，若提示练习无收益用 "/mycli arena difficulty apocalypse" 切高收益难度；背包满时用 "/mycli inventory store" 远程入个人箱。',
-                '- 女仆与智能 NPC 互动（支持文字与游戏内语音）：对东方女仆（如肥鱼）用 mc_maids {"action":"chat","maidId":"<uuid>","text":"...","requestId":"<唯一ID>"} 发工作/对话指令，或用 mc_chat / mc_voice 附近喊名字聊日常；对村内智能 NPC（祁岳、老陈、阿莉娅、阿石等）和在线玩家可直接靠近用 mc_chat 或 mc_voice 主动搭话求助。提问后留 8–12 秒等回复，别刚说完就传送离开。',
-                '- 生活与出行：mc_maids 管理东方女仆装备/任务/遗物；/mycli life status 查六大生活技艺；mc_query 查随身大背包与个人仓库（storage.*）或金币交易（trade.*）；mc_flight_plan 规划飞行术；mc_railway 规划铁路；mc_window 读原生菜单。',
-                '- 玩法手册与专注推进：mc_guide {"topic":"<id>"} 按需查全文（常用：tasks、stories、world、guild、trial、skills、combat、maids、storage、trade、flight、travel、building、protection；省略 topic 查全部 28 篇目录）。正在执行的移动/任务尽量等做完再切下一个目标，非紧急避险少用 queue:"now" 打断自己。',
-                '- 若身处村庄保护区无法破坏方块，优先推进任务/公会委托/女仆互动/副本探索或走出保护区，不要原地反复 mc_observe。',
+                '- 伙伴互动：mc_companions 先 list 或 nearby，按 UUID 查 context。给本人登记的伙伴发工作指令用 {"action":"chat","companionId":"<uuid>","text":"...","requestId":"<唯一ID>"}，查原编号核实。日常找伙伴、村民或在线玩家说话可在附近用 mc_chat 或 mc_voice 点名，给对方留时间回答。',
+                '- 生活与出行：mc_companions 管理伙伴装备/任务/遗物；/mycli life status 查六大生活技艺；mc_query 查随身大背包与个人仓库（storage.*）或金币交易（trade.*）；mc_flight_plan 规划飞行术；mc_railway 规划铁路；mc_window 读原生菜单。',
+                '- 玩法手册与专注推进：mc_guide {"topic":"<id>"} 按需查全文（常用：tasks、stories、world、guild、trial、skills、combat、companions、storage、trade、flight、travel、building、protection；省略 topic 查全部 28 篇目录）。正在执行的移动/任务尽量等做完再切下一个目标，非紧急避险少用 queue:"now" 打断自己。',
+                '- 若身处村庄保护区无法破坏方块，优先推进任务/公会委托/伙伴互动/副本探索或走出保护区，不要原地反复 mc_observe。',
               ].join('\n')
             : PLUGIN_SERVER_DISCOVERY_GUIDE,
         };
@@ -884,22 +884,22 @@ const definition = (hostBody?: HostBody) => ({
               return { receipts: instance?.desktopStore ? listReceipts(instance.desktopStore, instance.scope.scope) : [] };
             }
             // Operator read-back only. No raw commands, writes, replay, private text or second connection.
-            if (panel === 'account' && method === 'maidAckReceipt' && active?.serverPack === 'qiandengji') {
+            if (panel === 'account' && (method === 'companionAckReceipt' || method === 'maidAckReceipt') && active?.serverPack === 'qiandengji') {
               const instance = active;
-              const [maidId,operationId] = args;
-              if (args.length!==2 || typeof maidId!=='string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(maidId)
+              const [companionId,operationId] = args;
+              if (args.length!==2 || typeof companionId!=='string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(companionId)
                 || typeof operationId!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(operationId)) throw Error('Invalid original receipt identifiers');
               if (instance.body.status().connection?.ready!==true || Date.now()-lastAckRead<10_000) throw Error('Receipt query unavailable');
               lastAckRead=Date.now();
               const generation=instance.body.executionState();
-              const call=packCall('mc_maids',{action:'receipt',maidId,operationId,operationAction:'ack'},instance.serverPack);
+              const call=packCall('mc_companions',{action:'receipt',companionId,operationId,operationAction:'ack'},instance.serverPack);
               const reply=await instance.body.call(call.name,call.args,{requestId:'ack-read-'+crypto.randomUUID()});
               if (instance!==active || !sameGeneration(generation,instance.body.executionState())) throw Error('Connection changed');
-              const envelope=reply.data as {ok?:boolean;error?:string;data?:{action?:string;maidId?:string;
+              const envelope=reply.data as {ok?:boolean;error?:string;data?:{action?:string;companionId?:string;
                 operationId?:string;status?:string;observation?:{effectsApplied?:boolean};effectsApplied?:boolean}} | undefined;
               const d=envelope?.data;
               if (reply.failed||!envelope?.ok||d?.action!=='ack'||d.operationId!==operationId||
-                d.maidId?.toLowerCase()!==maidId.toLowerCase()) return {verified:false,status:'unavailable',retryAllowed:false};
+                d.companionId?.toLowerCase()!==companionId.toLowerCase()) return {verified:false,status:'unavailable',retryAllowed:false};
               const applied=d.observation?.effectsApplied??d.effectsApplied;
               return {verified:true,operationId,status:typeof d.status==='string'&&/^[a-z_]{1,32}$/i.test(d.status)?d.status:'unknown',
                 effectsApplied:typeof applied==='boolean'?applied:null,retryAllowed:false};
