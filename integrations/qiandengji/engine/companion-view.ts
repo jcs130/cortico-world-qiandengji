@@ -117,7 +117,43 @@ export function companionReadText(payload:Record<string,unknown>):string {
   if(payload.receiptSource==='current_connection_original_reply'&&record(payload.reply)&&record(payload.serverQuery)){
     return JSON.stringify({...payload,reply:decisionView(payload.reply),serverQuery:decisionView(payload.serverQuery)});
   }
-  return JSON.stringify(decisionView(payload));
+  const view=decisionView(payload);
+  const text=JSON.stringify(view);
+  // Reserve space for the host header. Only elide optional details on
+  // oversized successful status reads. Keep each participant and all evidence.
+  const budget=7600;
+  const single=payload.action==='context';
+  if(text.length<=budget||payload.protocol!=='qiandengji-maids/v1'||payload.ok!==true||!record(view.data)||
+      (!single&&(!(payload.action==='list'||payload.action==='nearby')||!Array.isArray(view.data.companions))))return text;
+  const data={...view.data};
+  let rows=[data];
+  if(!single&&Array.isArray(data.companions)){
+    const companions:unknown[]=data.companions.map(row=>record(row)?{...row}:row);
+    data.companions=companions;
+    rows=companions.filter(record);
+  }
+  const omitted:string[]=[];
+  const serialize=()=>JSON.stringify({...view,data:{...data,detailsInData:omitted}});
+  const prefix=single?'':'companions[].';
+  for(const row of rows){
+    if(!record(row.ownerOnboarding)||row.ownerOnboarding.completed!==true)continue;
+    const {ownerState,scene,checklist,...progress}=row.ownerOnboarding;
+    if(ownerState===undefined&&scene===undefined&&checklist===undefined)continue;
+    row.ownerOnboarding=progress;
+    if(!omitted.length)omitted.push(prefix+'ownerOnboarding.details');
+  }
+  if(omitted.length){
+    const compact=serialize();
+    if(compact.length<=budget)return compact;
+  }
+  for(const row of rows){
+    if(!record(row.brain)||!Array.isArray(row.brain.choices))continue;
+    const {choices:_menu,...current}=row.brain;
+    row.brain=current;
+    if(!omitted.includes(prefix+'brain.choices'))omitted.push(prefix+'brain.choices');
+  }
+  const compact=serialize();
+  return compact.length<text.length?compact:text;
 }
 
 /** Only machine-generated field descriptions and validation errors use this. */
@@ -195,8 +231,21 @@ export function censusLine(line:string,forText=true):string {
   } catch {return line;}
 }
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
-/** A full, matching result may be displayed using companion counts. Paged
- * receipt offsets, truncated text and the native correlation store stay raw. */
+/** Called once by the query lane, after matching the entire server packet
+ * and before splitting model text into pages. Never parse a partial JSON page. */
+export function censusReplyView(reply:Readonly<{text:string;textTruncated:boolean;data?:unknown;ok?:boolean;dataTruncated?:boolean}>){
+  if(reply.ok===false||reply.dataTruncated||!record(reply.data))return;
+  const data=displayState(reply.data,true);
+  // A cut display echo is not evidence. The complete typed payload is still
+  // available when these flags differ. Keep the original prefix in the archive.
+  const text=reply.textTruncated
+    ? (/^(?:\[MC (?:系统|插件)\] )?MC_(?:TRIAL|SITE_DUNGEON|PARTY)_STATE /u.test(reply.text)
+       ? '原文截断，以本次结构化状态为准。' : reply.text)
+    : censusLine(reply.text);
+  if(data!==reply.data||text!==reply.text)return {text,data};
+}
+/** Normalize the structured adapter result and legacy complete text. Never
+ * edit a serialized page in place or change the native correlation store. */
 export function presentCensus(text:string,receipt:Record<string,unknown>){
   const reply=receipt.reply;
   if(!['trial.status','dungeon.status','party.status'].includes(String(receipt.query))||

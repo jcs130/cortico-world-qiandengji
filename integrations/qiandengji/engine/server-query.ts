@@ -1,4 +1,5 @@
 import type { ServerQueryDefinition } from 'agent-mc-world/extension';
+import { censusReplyView } from './companion-view.ts';
 import { cleanPartyLine,partyStatusBrief } from './party-status.ts';
 import { housingReply } from './housing.ts';
 import { nativeRpgMessage, readNativeRpgStatus, readNativeSkills, readNativeTalentTree } from './native-rpg.ts';
@@ -397,7 +398,9 @@ export function qiandengjiServerQueriesForPlayer(uuid?: string,world?:{key?:stri
       return match&&object(match.data)&&match.data.subjectUuid===uuid?match:null;
     }};
   }),
-    ...inventoryBatchPreviews(uuid), housingStatus(uuid), partyStatus(uuid,world)];
+    ...inventoryBatchPreviews(uuid), housingStatus(uuid), partyStatus(uuid,world)]
+    .map(query=>['trial.status','dungeon.status','party.status'].includes(query.id)
+      ? {...query,presentReply:censusReplyView} : query);
 }
 
 /** Static discovery has no player identity. Account-scoped batch receipts
