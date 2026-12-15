@@ -28,6 +28,22 @@ export function professionView(value:string):string {
   }).join('\n');
 }
 
+/** Only parse the fixed native profile. A new class, source or date
+ * starts with a full reading. Unknown fields must survive intact. */
+export function changedProfession(line:string, prior:string):string {
+  const parse = (value:string) => {
+    const m=/^\[RPG (mcagent:state\.profession|MC_RPG status) (\d{4}-\d\d-\d\d)T([\d:.]+Z)\] (职业 [^；\n]+)；(等级\d+，经验 \d+)；(学习点 \d+)；(准备 [\w-]+)；(魔力 [\d.]+\/[\d.]+)；(余额[\d.]+)$/u.exec(value);
+    if(!m)return;
+    const at=Date.parse(m[2]+'T'+m[3]);
+    if(!Number.isFinite(at))return;
+    return {base:[m[1],m[2],m[4]].join('/'),clock:m[3],at,values:m.slice(5)};
+  };
+  const a=parse(prior),b=parse(line);
+  if(!a||!b||a.base!==b.base||b.at<a.at||b.at-a.at>=180_000)return line;
+  const changes=b.values.filter((v,i)=>v!==a.values[i]);
+  return '[职业增量 '+b.clock+'] '+(changes.length ? changes.join('；') : '同前');
+}
+
 export function nativeStateView(text:string): {key:string;text:string;at?:number} | null {
   const state = profile.exec(text);
   if (!state || !Number.isFinite(Date.parse(state[2]!))) return null;
@@ -35,6 +51,20 @@ export function nativeStateView(text:string): {key:string;text:string;at?:number
 }
 
 export function systemStateView(text:string): {key:string;text:string} | null {
+  if(text.startsWith('[MC 系统] {"type":"MC_MARKET_STATUS"')) {
+    try {
+      const r=JSON.parse(text.slice('[MC 系统] '.length));
+      if(r.schemaVersion===1 && r.type==='MC_MARKET_STATUS' && plainId(r.task) && plainId(r.phase) &&
+          Object.keys(r).every(k=>['type','schemaVersion','phase','task','progress','target','remaining','command','nextCommand','summary','nextAction'].includes(k)) &&
+          [r.progress,r.target,r.remaining].every(n=>Number.isSafeInteger(n)&&n>=0) && r.remaining>0 && r.target===r.progress+r.remaining &&
+          r.summary===`本阶段已记录 ${r.progress}/${r.target}，还差 ${r.remaining}` &&
+          r.command==='/mycli guild status' && r.nextCommand===r.command && typeof r.nextAction==='string' && r.nextAction.length<=250) {
+        const line=`[委托读数] ${r.task} ${r.phase} ${r.progress}/${r.target}，余${r.remaining}。服务端建议 ${r.nextAction} ${r.command}`;
+        // No session id. Merge only exact duplicates with identical instructions.
+        return {key:'market:'+createHash('sha256').update(line).digest('hex'),text:line};
+      }
+    } catch { return null; }
+  }
   if (text.startsWith('[队伍] 在线 ')) {
     return {key:'party',text:text.split('若约好组队试炼且尚未通知')[0]!};
   }
@@ -87,7 +117,10 @@ export function packSceneView(key:string, text:string) {
     .replace(/ 恢复见证 \d{4}-\d\d-\d\dT[^（\n]+（不是实际复活时间；持久保存=true…$/u,'（旧恢复已记录）')
     .replace(/当时存活，生命/gu,'曾存活HP').replace(/当时工作=/gu,'工作').replace(/当时坐下=false，可移动=true/gu,'当时未坐可移动')
     .replace(/（历史采样，当前身体\/位置待重读）/gu,'（历史）')
-    .replace(/，历史采样位置（非当前位置）=/gu,'，旧址=');
+    .replace(/，历史采样位置（非当前位置）=/gu,'，旧址=')
+    .replace(/ 恢复见证 (\d{4}-\d\d-\d\dT[^（\n]+)（不是实际复活时间；持久保存=true）。/gu,' 见证@$1，复活时间未知。')
+    .replace(/，采样位置=([^ \n]+) \[(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\]/gu,(_,dim:string,x:string,y:string,z:string)=>
+      [x,y,z].every(n=>Number.isFinite(Number(n)))?'，旧址≈'+dim+' ['+[x,y,z].map(n=>Number(n).toFixed(1)).join(',')+']':_);
   return text;
 }
 
@@ -122,6 +155,23 @@ export function packetView(text:string):Display | null {
       return {key:'channel:'+createHash('sha256').update(JSON.stringify([packet.playerUuid,packet.sessionId,c.worldUuid,line])).digest('hex'),at:packet.observedAt,text:line};
     }
     if(m[1]==='MC_RPG'){
+      if(packet.nodes && packet.allocated && Number.isSafeInteger(packet.talentPoints) && packet.talentPoints>=0 &&
+          typeof packet.summary==='string' && packet.summary.endsWith('查看条件：/mycli skills info <ID>') &&
+          Object.keys(packet).every(k=>['nodes','allocated','summary','talentPoints'].includes(k))) {
+        const allocated=Object.entries(packet.allocated);
+        const entries=Object.entries(packet.nodes) as [string,Record<string,unknown>][];
+        if(allocated.length!==1 || !entries.length || entries.length>48 || !plainId(allocated[0]![0]))return null;
+        const learned=allocated[0]![1];
+        if(!Array.isArray(learned)||!learned.every(k=>plainId(k)&&Object.hasOwn(packet.nodes,k))||new Set(learned).size!==learned.length||
+            !entries.every(([k,n])=>plainId(k)&&n&&n.id===k&&shortName(n.displayName)&&Number.isSafeInteger(n.cost)&&Number(n.cost)>0&&
+              Object.keys(n).every(field=>['id','displayName','description','row','column','prerequisites','cost','statBonuses'].includes(field))))return null;
+        const catalog=entries.map(([k,n])=>k+' '+n.displayName+'('+n.cost+'点)').join('、');
+        if(packet.summary!=='天赋点 '+packet.talentPoints+'；'+catalog+'。查看条件：/mycli skills info <ID>')return null;
+        const rest=entries.filter(([k])=>!learned.includes(k)).map(([k,n])=>k+' '+n.displayName+'('+n.cost+')');
+        const line='[天赋 '+allocated[0]![0]+'] '+packet.talentPoints+'点 已配 '+(learned.join(',')||'无')+
+          '。未配 '+(rest.join(',')||'无')+'，条件查 /mycli skills info <ID>';
+        return line.length<=850 ? {text:line, key:'talent:'+createHash('sha256').update(line).digest('hex')} : null;
+      }
       const r=packet, pos=r.location?.position, rescue=r.rescue;
       if(r.readOnly!==true||r.queryOnly!==true||r.pending!==false||r.preview!==false||
          r.backend!=='vortex'||r.authority!=='VortexRPG'||!plainId(r.class)||!plainId(r.location?.world?.key)||
