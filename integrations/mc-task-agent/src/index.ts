@@ -14,7 +14,7 @@ import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
-import { outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
+import { windowActionError, outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createRecovery } from './recovery.ts';
 import { practiceOptions, practiceTool } from './practice.ts';
 import { createMinecraftWorkerDecider, createSystem1CombatDriver, minecraftHostServices, minecraftSystem1, system1Settings, validateSystem1CombatMode } from './services.ts';
@@ -942,6 +942,10 @@ const definition = (hostBody?: HostBody) => ({
             }
             if ('scope' in args && args.scope !== instance.scope.scope) {
               return { text: `${scopePrefix(instance.scope)} The supplied scope belongs to another server. Recheck the current scene.`, failed: true };
+            }
+            if (!hostBody && tool.name === 'mc_window') {
+              const error = windowActionError(args);
+              if (error) return error;
             }
             if (splitGameSpeech(tool.name, args)) {
               return { failed: true, text: '没有发出。只说我自己的打算、尝试或已经证实的结果，真实同伴做的事仍归同伴。没有新内容就继续做事。' };

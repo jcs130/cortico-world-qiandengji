@@ -4,7 +4,7 @@ import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
 import { compactToolSchema } from 'agent-mc-world/client';
 import definition from '../src/index.ts';
 
-import { worldTools, qiandengjiTools } from '../src/tools.ts';
+import { windowActionError, worldTools, qiandengjiTools } from '../src/tools.ts';
 
 const baseRequired = [
   'mc_analyze', 'mc_bag', 'mc_blocked', 'mc_blueprint', 'mc_blueprint_submit', 'mc_chat', 'mc_check', 'mc_command', 'mc_desktop_result', 'mc_do', 'mc_escape',
@@ -151,4 +151,14 @@ test('the compact construction catalog exposes both blueprint inputs and the exa
   assert.equal(camera.focus.maxLength, 200);
   assert.equal(camera.force_image.type, 'boolean');
   assert.equal(camera.godview.type, 'object');
+});
+
+test('snapshot projection explains close and rejects pseudo-actions without touching the window', () => {
+  const tool = worldTools.find(t => t.name === 'mc_window')!;
+  assert.match(tool.description, /Read only.*menu_close/);
+  for (const args of [{}, {bookPage: 2}, {action:'read'}]) assert.equal(windowActionError(args), undefined);
+  const close = windowActionError({action:'close'});
+  assert.ok(close?.failed);
+  assert.match(close.text, /mc_do .*"skill":"menu_close"/);
+  assert.ok(windowActionError({action:'click',slot:1})?.failed);
 });

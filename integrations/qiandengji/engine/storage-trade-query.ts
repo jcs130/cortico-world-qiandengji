@@ -17,7 +17,7 @@ export function stashPage(title: string | null): number | null {
 }
 
 export function stashWindowHint(page: number) {
-  return '个人试炼箱是分页面板。取货先关窗，用 mc_query {"query":"storage.stash","arguments":["'+page+'"]} 核实全局槽号，'
+  return '个人试炼箱是分页面板。取货先关窗（mc_do {"steps":[{"skill":"menu_close"}]}），用 mc_query {"query":"storage.stash","arguments":["'+page+'"]} 核实全局槽号，'
     + '再发 /mycli arena stash take <全局槽> [数量1–64]。只取所需并核对到账，勿按面板序号猜槽。';
 }
 
