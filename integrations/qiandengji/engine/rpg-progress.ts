@@ -103,6 +103,13 @@ function goalKind(goal:Goal):Kind|undefined{
   if(/主线任务|主线第|\bmainline\b|\bstory:|\bact\d+_/.test(value))return 'main';
 }
 
+// The plan and the receipt can spell the same floor differently. Convert
+// only explicit floor ordinals, never quantities or unrelated goal text.
+function trialOrdinals(value:string){
+  const digits='零一二三四五六七八九';
+  return value.replace(/第\s*(十[一二三四五六七八九]?|[一二三四五六七八九])\s*层/gu,(_match,n:string)=>
+    '第'+(n.startsWith('十')?10+digits.indexOf(n.slice(1)):digits.indexOf(n))+'层');
+}
 const staleDungeonTarget=(goal:Goal)=>/^dungeon:/u.test(goal.target?.trim()??'');
 const trialRevision='mc_goal revise 带 slot、expectedRevision、text、target:"trial_tower"、完整 plan、reason';
 const floorPlan='plan 每层单列 {do,judgment}，到达与清场分开，清场须有同场该层 floorCleared=true。'
@@ -561,7 +568,7 @@ export class RpgProgress {
         return 'canStart:true 只证明可开场。请将其他验收条件拆为独立步骤，分别核对。';
       }
     }
-    const claim=kind==='trial'&&checkpoint?[text,checkpoint.judgment].join(' '):text;
+    const claim=kind==='trial'?trialOrdinals(checkpoint?[text,checkpoint.judgment].join(' '):text):text;
     const floorClaim=kind==='trial'&&/清场|过关|清怪|清空|通关|清完|清第|打通|已过第|击败|击杀|亲手|领奖|奖励|\bfloorCleared\s*[:=]+\s*true\b/iu.test(claim);
     const requested=kind==='trial'?Array.from(claim.matchAll(/(?:第|到|至|清)\s*(\d+)\s*层|\bfloor\s*[:=]+\s*(\d+)/giu),m=>Number(m[1]??m[2])):[];
     if(action==='milestone'&&!floorClaim&&!requested.length&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
@@ -584,7 +591,7 @@ export class RpgProgress {
       if(/击败|击杀|打败|亲手|补刀|单杀/u.test(claim))return reject('本层回执不证明个人击杀归属。仅清场可按真实条件修订原步骤');
       if(/领奖|领取奖励|奖励已领取|已领.*奖励/u.test(claim)&&row?.reward!=='claimed')return reject('未确认奖励领取');
       const floor=requested[0],at=proof?.cleared.get(floor);
-      if(floorClaim&&(requested.some(n=>n!==floor)||/\d+\s*[-~～至到]\s*\d+\s*层/u.test(claim)))
+      if(floorClaim&&(requested.some(n=>n!==floor)||/[一二三四五六七八九十]\s*[-~～至到]\s*[一二三四五六七八九十]+\s*层/u.test(claim)||/\d+\s*[-~～至到]\s*\d+\s*层/u.test(claim)))
         return '单层回执无法验收跨层清场。用 '+trialRevision+'。'+floorPlan;
       if(binding&&proof&&binding===proof.scope&&at!==undefined&&now>=at&&now-at<600000&&
         (goal.at===undefined||goal.at<=at)&&requested.every(n=>n===floor)&&

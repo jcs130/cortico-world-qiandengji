@@ -479,7 +479,9 @@ it('does not promote an arrival or a single clear to a multi-floor checkpoint',(
  expect(r.rejection(goal,'milestone',s.facts(1001),checkpoint.do,binding,1001,checkpoint)).toContain('尚无第5层清场凭据');
  s.observe(readyWire({...state,revision:2,reason:'wait_next_floor',nextFloor:6}),'self',1100,world);
  expect(r.rejection(goal,'done',s.facts(1101),undefined,binding,1101)).toBeNull();
- for(const step of ['清怪冲层，从第 1 层打到第 5 层','通关第1-5层'])
+ expect(r.rejection(goal,'milestone',s.facts(1101),'第五层清怪',binding,1101)).toBeNull();
+ expect(r.rejection(goal,'milestone',s.facts(1101),'第十五层清怪',binding,1101)).not.toBeNull();
+ for(const step of ['清怪冲层，从第 1 层打到第 5 层','通关第1-5层','通关第一至五层','通关第一层到第五层'])
    expect(r.rejection(goal,'milestone',s.facts(1101),step,binding,1101)).toContain('每层单列');
 });
 it('retains proven participant floor clears across transit without preserving room targets or assigning kills',()=>{
