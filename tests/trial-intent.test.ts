@@ -230,3 +230,35 @@ it('makes a refused start terminal without dispatch and does not cache a negativ
     expect(send).toHaveBeenCalledTimes(1);
   }finally{stub.mockRestore();}
 });
+
+it('clarifies a legacy online player slot only for an active self journal and a known companion',async()=>{
+  vi.useFakeTimers();
+  const {w,receive}=rig(),send=vi.fn(async()=>({text:'sent'}));
+  const stub=vi.spyOn(Object.getPrototypeOf(QiandengjiEngine.prototype),'tools')
+    .mockReturnValue(['mc_chat','mc_voice'].map(name=>({name,handler:send})));
+  w.maids={summary:()=>[{name:'伙伴甲',maidId:peer}]};
+  const data={type:'journal',schemaVersion:1,readOnly:true,subjectUuid:uuid,scope:'self',filter:'mine',groups:['guild','skills'],pages:1,page:1,
+    pageSize:7,counts:{accepted:1,in_progress:1,paused:0,ready_to_turn_in:0,ready_to_claim:0,blocked:0,closed:0,available:0,sourcesPending:0},
+    items:[{group:'guild',sourceSystem:'contract',itemId:'contract:demo',sourceId:'demo',taskKey:'contract:demo',nextCommand:enter,title:'约定',state:'active',
+      phase:'active',readOnly:true,remaining:1,target:1,progress:0,journalState:'in_progress',missingConditions:[rule]}]};
+  try{
+    const [chat,voice]=w.tools();
+    const text='伙伴甲，公会委托需要两个人一起通关试炼第1层，你现在有空吗？';
+    expect(await chat.handler({text},{})).toMatchObject({text:'sent'});
+    receive('MC_JOURNAL '+JSON.stringify(data));
+    const intent=w.cooperationParty.intent;
+    expect(intent.journalHint({ok:true,data},uuid,Date.now())).toContain('玩家队友');
+    expect(intent.journalHint({ok:true,data},peer,Date.now())).toBeUndefined();
+    expect(intent.journalHint({ok:true,data:{...data,items:[]}},uuid,Date.now())).toBeUndefined();
+    expect(await chat.handler({text},{})).toMatchObject({failed:true,data:{sent:false,terminal:true}});
+    expect(await voice.handler({action:'speak',text:'伙伴甲！公会委托需要两人一起通关试炼第1层，一起去吗？'},{}))
+      .toMatchObject({failed:true,data:{sent:false,terminal:true}});
+    for(const msg of ['Guest，公会委托需要两人一起通关试炼第1层，一起去吗？','伙伴甲，陪我一起去试炼吧。','伙伴甲，公会委托需要两人一起通关试炼第1层，你能帮我叫人吗？'])
+      expect(await chat.handler({text:msg},{})).toMatchObject({text:'sent'});
+    vi.advanceTimersByTime(121_000);
+    expect(await chat.handler({text},{})).toMatchObject({text:'sent'});
+    receive('MC_JOURNAL '+JSON.stringify({...data,items:[{...data.items[0],requiredFloor:1,partyRequirement:'teammate_or_companion_combat',companionEligible:true}]}));
+    expect(intent.ruleHint(Date.now())).toContain('伙伴参战');
+    expect(await chat.handler({text},{})).toMatchObject({text:'sent'});
+  }finally{stub.mockRestore();}
+});

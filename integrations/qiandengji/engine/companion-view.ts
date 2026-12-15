@@ -6,6 +6,17 @@ const names = new Map([
   ['maidObservation','companionObservation'],['maidObservations','companionObservations'],
   ['presentMaidAgents','presentCompanions'],['maidName','companionName'],['maidUuid','companionUuid'],
 ]);
+// The built-in brain labels are generated, unlike a participant's name,
+// dialogue, personal notes or custom descriptions. Do not scan those strings.
+function brainLabels(value:unknown):unknown {
+  if(!record(value))return value;
+  const out={...value};
+  if(typeof out.meaning==='string'&&out.meaning.includes('运行方式与模型分别显示'))
+    out.meaning=out.meaning.replace('原生女仆执行','原生伙伴执行');
+  if(Array.isArray(out.choices))out.choices=out.choices.map(x=>record(x)&&x.label==='原生女仆 AI（保留原模型）'
+      ?{...x,label:'原生伙伴 AI（保留原模型）'}:x);
+  return out;
+}
 export function companionFields(value:unknown):unknown {
   if(Array.isArray(value))return value.map(companionFields);
   if(value===null||typeof value!=='object')return value;
@@ -15,7 +26,7 @@ export function companionFields(value:unknown):unknown {
   for(const [key,raw] of Object.entries(record)){
     const visible=names.get(key)??key;
     if(visible===key&&Object.hasOwn(out,visible))continue;
-    out[visible]=companionFields(raw);
+    out[visible]=companionFields(key==='brain'?brainLabels(raw):raw);
   }
   return out;
 }
@@ -39,14 +50,53 @@ function census(data:Record<string,unknown>) {
   } else next.presentCompanions=legacy;
   return next;
 }
-export function censusLine(line:string):string {
-  if(!line.includes('presentMaidAgents'))return line;
-  const match=/^((?:\[MC (?:系统|插件)\] )?MC_(?:TRIAL|SITE_DUNGEON)_STATE )(\{[^\r\n]*\})$/u.exec(line);
+// Map only the two typed membership rows. Text, account names and v1
+// identity fields in arbitrary user-provided JSON are not a roster.
+function rosterView(data:Record<string,unknown>){
+  let out=data;
+  for (const key of ['roster','memberDetails'] as const) {
+    const rows=data[key];
+    if(!Array.isArray(rows))continue;
+    let changed=false;
+    const view=rows.map((row:unknown)=>{
+      if(!record(row)||!record(row.companion)||!Object.hasOwn(row.companion,'maidId'))return row;
+      const {maidId,...companion}=row.companion;
+      changed=true;
+      if(Object.hasOwn(companion,'companionId')&&companion.companionId!==maidId){
+        delete companion.companionId;
+        return {...row,companion:{...companion,identityConflict:true}};
+      }
+      return {...row,companion:{companionId:maidId,...companion}};
+    });
+    if(changed)out={...out,[key]:view};
+  }
+  return out;
+}
+function displayState(data:Record<string,unknown>) {
+  return rosterView(census(data));
+}
+
+/** Only called for the server-message path, after v1 event processing. */
+export function companionNotice(line:string):string {
+  const match=/^(\[MC (?:系统|插件)\] )\[女仆·(恢复|死亡)\] ([^\r\n]{1,96} (?:已再次确认原UUID存活；观察于|已发生本次死亡。位置：)[^\r\n]*)$/u.exec(line);
   if(!match)return line;
+  // Refer to the supported tool instead of inventing a server command on old builds.
+  const body=match[3]!.replace(/(当前状态用 |查询 )\/qdmaid context ([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?= 查询|；)/iu,
+    '$1mc_companions {"action":"context","companionId":"$2"}');
+  return match[1]+'[伙伴·'+match[2]+'] '+body;
+}
+
+export function censusLine(line:string):string {
+  if(!line.includes('presentMaidAgents')&&!line.includes('"maidId"'))return line;
+  const head=/^(?:\[MC (?:系统|插件)\] )?MC_(?:TRIAL|SITE_DUNGEON|PARTY)_STATE /u.exec(line)?.[0];
+  if(!head)return line;
+  // Rich-text hover data can follow the packet and is not part of its JSON.
+  const tail=line.endsWith('⟩')?line.indexOf(' ⟨点击',head.length):-1;
   try {
-    const row=JSON.parse(match[2]!);
-    const displayed=census(row);
-    return displayed===row?line:match[1]+JSON.stringify(displayed);
+    const row:unknown=JSON.parse(line.slice(head.length,tail<0?undefined:tail));
+    if(!record(row))return line;
+    const shown=displayState(row);
+    return shown===row?line:head+JSON.stringify(shown)+(tail<0?'':line.slice(tail));
   } catch {return line;}
 }
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -54,16 +104,18 @@ const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&
  * receipt offsets, truncated text and the native correlation store stay raw. */
 export function presentCensus(text:string,receipt:Record<string,unknown>){
   const reply=receipt.reply;
-  if(!['trial.status','dungeon.status'].includes(String(receipt.query))||
-    receipt.phase!=='replied'||!record(reply)||!record(reply.data)||!Object.hasOwn(reply.data,'presentMaidAgents'))return;
-  const visible={...reply,data:census(reply.data),...(typeof reply.text==='string'&&!reply.textTruncated?{text:censusLine(reply.text)}:{})};
+  if(!['trial.status','dungeon.status','party.status'].includes(String(receipt.query))||
+    receipt.phase!=='replied'||!record(reply)||!record(reply.data))return;
+  const state=displayState(reply.data);
+  if(state===reply.data)return;
+  const visible={...reply,data:state,...(typeof reply.text==='string'&&!reply.textTruncated?{text:censusLine(reply.text)}:{})};
   const data={...receipt,reply:visible};
   const split=text.indexOf('\n');
   if(split<0)return {text,data};
   try {
     const parsed=JSON.parse(text.slice(split+1));
     if(parsed.requestId===receipt.requestId&&parsed.query===receipt.query&&record(parsed.reply)&&record(parsed.reply.data)){
-      parsed.reply.data=census(parsed.reply.data);
+      parsed.reply.data=displayState(parsed.reply.data);
       if(typeof parsed.reply.text==='string'&&!parsed.reply.textTruncated)parsed.reply.text=censusLine(parsed.reply.text);
       return {text:text.slice(0,split+1)+JSON.stringify(parsed),data};
     }

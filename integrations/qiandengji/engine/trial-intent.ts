@@ -35,7 +35,7 @@ export class TrialIntent {
   private state:Intent={};
   // This permission is stricter and shorter lived than the persisted
   // commitment. Never infer credit or party membership from a planning rule.
-  private rule?:{id:string;at:number;until:number;floor:number;route:'companion'|'teammate'|'novice'};
+  private rule?:{id:string;at:number;until:number;floor:number;route:'companion'|'teammate'|'novice'|'legacy-online'};
   resetRule(){this.rule=undefined;}
   private freshRule(now:number){
     const r=this.rule;
@@ -44,9 +44,19 @@ export class TrialIntent {
   ruleHint(now:number){
     const r=this.freshRule(now);
     if(!r)return;
+    if(r.route==='legacy-online')return '本人委托 contract:'+r.id+' 的旧说明要求两名玩家在线组队。先找玩家队友并核实双方同台。伙伴可同行；本次回执没有开放伙伴参战计入的凭证。';
     return '本人委托 contract:'+r.id+' · 试炼第'+r.floor+'层。'+(r.route==='companion'
       ?'玩家同场或伙伴参战路线。选伙伴就在该目标注明「伙伴参战」。绑定伙伴须同室存活、32格内，接单后本人或伙伴有效伤怪并共同清层。查本人日志的 partyProof、trialRoom 和交付状态。'
       :r.route==='novice'?'需符合条件的新人玩家，伙伴不能替代。':'需玩家队友，伙伴不能替代。');
+  }
+  journalHint(reply:unknown,uuid:string,now:number){
+    const rule=this.freshRule(now);
+    if(!rule||!reply||typeof reply!=='object')return;
+    const page=(reply as Row).data as Row|undefined;
+    if((reply as Row).ok!==true||!page||page.filter!=='mine'||page.scope!=='self'||page.readOnly!==true||
+       page.subjectUuid!==uuid||!Array.isArray(page.items))return;
+    if(page.items.some((r:Row)=>r?.itemId==='contract:'+rule.id&&activeTrialContract(r,now)))
+      return this.ruleHint(now);
   }
   private key?:string;
   private file?:string;
@@ -126,12 +136,33 @@ export class TrialIntent {
       const allow=code==='teammate_or_companion_combat'&&row.companionEligible===true;
       const until=Math.min(at+120_000,Number(row.expiresAt??row.deadlineAt??Infinity));
       this.rule={id:String(row.sourceId),at,until,floor:Number(floor),route:allow?'companion':code==='novice_teammate'?'novice':'teammate'};
-    }else if(row.state==='active'&&Array.isArray(row.missingConditions)&&row.missingConditions.some(x=>typeof x==='string'&&playerRule(x)))
+    }else if(row.state==='active'&&Array.isArray(row.missingConditions)&&row.missingConditions.some(x=>typeof x==='string'&&playerRule(x))){
       this.contract(true,at,false,row.missingConditions.some(x=>typeof x==='string'&&fromFirst(x)));
+      // A v1 journal sometimes calls the second online player a “伙伴”.
+      // It is a planning cue only and can never authorize a solo entry.
+      if(page.filter==='mine'&&code===undefined&&row.companionEligible===undefined&&activeTrialContract(row,at)){
+        for(const line of row.missingConditions){
+          const legacy=typeof line==='string'&&/伙伴组队[（(]需[两二2]人都在线[）)].{0,18}通关试炼塔?第\s*(\d{1,3})\s*层/u.exec(line);
+          if(legacy&&Number(legacy[1])>0){
+            this.rule={id:String(row.sourceId),at,until:Math.min(at+120_000,Number(row.expiresAt??row.deadlineAt??Infinity)),
+              floor:Number(legacy[1]),route:'legacy-online'};
+            break;
+          }
+        }
+      }
+    }
   }
   /** Only for a resolved companion addressee. A companion can participate
    * without being a player. Do not restrict ordinary invitations to play. */
   playerSeatIssue(text:string,now:number){
+    const rule=this.freshRule(now);
+    // An explicitly identified companion may still be invited to accompany
+    // the player. Only an ask to fill the two-person requirement is refused.
+    if(rule&&rule.route!=='companion'&&/委托/u.test(text)&&/试炼/u.test(text)&&
+       /(?:需要|要|需|缺|差)\s*[两二2]个?人(?:组队|一起|都在线|通关)/u.test(text)&&
+       /(?:一起去吗|你.{0,5}有空吗|快过来一起开|能.{0,3}过来吗|你来补)/u.test(text)&&
+       !/(?:叫|问|帮忙|联系|陪|观战|跟随|护卫|不用|不用来|别来|不必|无需)/u.test(text))
+      return '未发送。'+this.ruleHint(now);
     if(!/入队|进队|加入.*队伍|队友|玩家/u.test(text))return;
     if(/帮我(?:叫|问|邀|联系)|不用(?:再)?入队|不必(?:再)?入队|无需(?:再)?入队/u.test(text))return;
     const orders=/(?:^|[，,！!。；;\s])(?:你|请你?|麻烦你?|快点?|赶紧|现在|先|再|可以|能不能|来|赶快){0,3}(?:入队|进队|加入(?:我的?|这个)?队伍)(?:[了吧呀啊呢嘛吗哦啦~～！!，,。？?\s]|$)/u;
