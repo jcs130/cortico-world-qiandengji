@@ -1150,18 +1150,18 @@ test('operator reads only a bound companion ACK, once, without access to writes 
   t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready:true,phase:'online'}}));
-  const maidId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',operationId='test_123';
+  const companionId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',operationId='test_123';
   const call=t.mock.method(MinecraftAgentClient.prototype,'call',async(name:string,args:unknown)=>{
-    assert.equal(name,'mymc_maids');assert.deepEqual(args,{action:'receipt',operationAction:'ack',maidId,operationId});
-    return {text:'untouched',data:{ok:true,data:{action:'ack',maidId,operationId,status:'unknown',
+    assert.equal(name,'mymc_companions');assert.deepEqual(args,{action:'receipt',operationAction:'ack',companionId,operationId});
+    return {text:'untouched',data:{ok:true,data:{action:'ack',companionId,operationId,status:'unknown',
       observation:{effectsApplied:false},text:'private'}}};
   });
   await world.start(host);
   try{
     const read=(args:unknown[])=>world.webUi!()!.invoke!('account','maidAckReceipt',args);
-    await assert.rejects(async()=>read([maidId,operationId,'ack']));
-    assert.deepEqual(await read([maidId,operationId]),{verified:true,operationId,status:'unknown',effectsApplied:false,retryAllowed:false});
-    await assert.rejects(async()=>read([maidId,operationId]));
+    await assert.rejects(async()=>read([companionId,operationId,'ack']));
+    assert.deepEqual(await read([companionId,operationId]),{verified:true,operationId,status:'unknown',effectsApplied:false,retryAllowed:false});
+    await assert.rejects(async()=>read([companionId,operationId]));
     assert.equal(call.mock.callCount(),1);
   }finally{await world.stop();}
 });

@@ -72,7 +72,7 @@ it('carries a genuine nearby caption from the active connection as attributed te
   }finally{f.dispose();vi.useRealTimers();}
 });
 
-it.each(['<同行者> 一起去村口吗？','[附近·女仆] 同行者：一起去村口吗？'])('projects nearby speech to the host as companion text: %s',async caption=>{
+it.each(['<同行者> 一起去村口吗？','[附近·伙伴] 同行者：一起去村口吗？','[附近·女仆] 同行者：一起去村口吗？'])('projects nearby speech to the host as companion text: %s',async caption=>{
   vi.useFakeTimers();
   const f=maidSpeechFixture();
   try{
@@ -80,7 +80,7 @@ it.each(['<同行者> 一起去村口吗？','[附近·女仆] 同行者：一�
     await vi.advanceTimersByTimeAsync(410);
     const [event]=(f.pushEvent.mock.calls[0] as unknown as [Parameters<typeof minecraftCommunicationEvent>[0]]);
     expect(minecraftCommunicationEvent({...event,origin:"external"})).toMatchObject({kind:'incoming',senderKey:`maid:${id}`,
-      text:'[MC 同伴] 同行者: 一起去村口吗？',meta:{senderDisplayName:'同行者',chatBody:'一起去村口吗？',chatChannel:'nearby'}});
+      text:'[MC 伙伴] 同行者: 一起去村口吗？',meta:{senderDisplayName:'同行者',chatBody:'一起去村口吗？',chatChannel:'nearby'}});
     expect(event.meta).not.toHaveProperty('uname');
   }finally{f.dispose();vi.useRealTimers();}
 });
@@ -200,7 +200,7 @@ it('retains the authenticated original write rejection for receipt reads without
   const rejected={...reply('transfer',{message:'slot 6 is unavailable'},'original-write'),ok:false,error:'slot_unavailable'};
   const enqueue=vi.fn(()=>{(engine as any).observeMaidReply(rejected);return {text:'accepted',data:{taskId:12}}});
   Object.assign(engine,{bridge:{bot:{player:{uuid:owner}}},maidPort:{request,close(){}},enqueueTool:enqueue});
-  const tool=engine.tools().find(t=>t.name==='mc_maids')!,ctx={role:'test',log:nullLogger()};
+  const tool=engine.tools().find(t=>t.name==='mc_companions')!,ctx={role:'test',log:nullLogger()};
   await tool.handler({action:'transfer',maidId:id,requestId:'original-write',direction:'put',slot:6,count:1,playerWindowSlot:35},ctx);
   const result=await tool.handler({action:'receipt',maidId:id,operationId:'original-write'},ctx);
   expect(result).toMatchObject({failed:true,data:{receiptSource:'current_connection_original_reply',reply:{error:'slot_unavailable',requestId:'original-write'},goalCompleted:false}});
@@ -228,9 +228,9 @@ it('delivers only authenticated public companion replies as replyable chat, reta
     observation:{maidId:id,conversation:'nearby_visitor',reply:'我很好，可以一起走走。'}},'near-1');
   (engine as any).observeMaidReply(publicReply);
   expect(emit).toHaveBeenCalledTimes(1);
-  expect(emit.mock.calls[0]).toEqual(['minecraft.chat','[MC 同伴] 同行者: 我很好，可以一起走走。',true,
+  expect(emit.mock.calls[0]).toEqual(['minecraft.chat','[MC 伙伴] 同行者: 我很好，可以一起走走。',true,
     {trigger:'flush',meta:expect.objectContaining({from:'同行者',body:'我很好，可以一起走走。',senderUuid:id,senderKind:'companion',channel:'public',
-      identityEvidence:'qiandengji-maids/v1',chatChannel:'nearby',maidOperationId:'near-1',replyEligibility:'eligible'})},`maid:${id}`]);
+      identityEvidence:'qiandengji-maids/v1',chatChannel:'nearby',companionOperationId:'near-1',replyEligibility:'eligible'})},`maid:${id}`]);
   expect((emit.mock.calls[0][3] as any).meta).not.toHaveProperty('uname');
   (engine as any).observeMaidReply(publicReply);expect(emit).toHaveBeenCalledTimes(1);
   (engine as any).observeMaidReply(reply('chat-result',{maidId:id,operationId:'owner-1',status:'replied',observation:{reply:'主人的私聊内容'}},'owner-1'));
@@ -259,7 +259,7 @@ it('binds native maid identity to core observations and proximity, while reconne
   const emit=vi.spyOn(engine as any,'emit').mockImplementation(()=>undefined);
   (engine as any).attachExtension(first);
   (engine as any).observeMaidReply(reply('context',{...context,fullOriginalEntityMaid:true,viewerAppearance:'vanilla_compat_projection'}));
-  expect(observedEntityIdentity(first,e)).toMatchObject({kind:'maid',name:'同行者',source:'qiandengji-maids/v1'});
+  expect(observedEntityIdentity(first,e)).toMatchObject({kind:'companion',name:'同行者',source:'qiandengji-maids/v1'});
   expect(observedEntityLabel(first,e)).toBe('同行者');expect(e.name).toBe('allay');
   expect(observedEntityIdentity(first,{...e,uuid:owner})).toBeNull();
   expect(observedEntityLabel(first,{...e,type:'player',username:'live'})).toBe('live');
@@ -273,7 +273,7 @@ it('binds native maid identity to core observations and proximity, while reconne
 });
 it('clears connection-scoped identity and keeps missing projection evidence unknown',()=>{
   const state=new MaidState();state.observe(reply());
-  expect(state.identity(id.toUpperCase())).toMatchObject({label:'同行者',kind:'maid',ownerUuid:owner,observedAt:at});
+  expect(state.identity(id.toUpperCase())).toMatchObject({label:'同行者',kind:'companion',ownerUuid:owner,observedAt:at});
   expect(state.identityNote(id)).toContain('同行者（归属本人');
   expect(state.brief()).toContain('同行者');expect(state.brief()).not.toMatch(/本人女仆|普通悦灵/);
   expect(state.identity(owner)).toBeNull();
@@ -283,7 +283,7 @@ it('clears connection-scoped identity and keeps missing projection evidence unkn
 it('retains compact native identity and equipment instance names alongside registry IDs',()=>{
   const state=new MaidState();state.observe(reply('context',{...context,fullOriginalEntityMaid:true,viewerAppearance:'vanilla_compat_projection'}));
   state.observe(reply('inventory',{maidId:id,equipment:{main:{id:'minecraft:iron_sword',name:'赤铜柄·闪现匕首',count:1}}}));
-  expect(state.summary()[0]).toMatchObject({entityIdentity:{uuid:id,kind:'maid',source:'qiandengji-maids/v1',originalEntity:true,viewerAppearance:'vanilla_compat_projection'},
+  expect(state.summary()[0]).toMatchObject({entityIdentity:{uuid:id,kind:'companion',source:'qiandengji-maids/v1',originalEntity:true,viewerAppearance:'vanilla_compat_projection'},
     equipment:{main:{id:'minecraft:iron_sword',displayName:'赤铜柄·闪现匕首',count:1}}});
 });
 it('projects the observed conversation route with its own timestamp without inventing absent capabilities',()=>{
@@ -292,7 +292,7 @@ it('projects the observed conversation route with its own timestamp without inve
   const conversation={nearbyRange:8,addressExample:'同行者，你好',ownerWorkCommand:`/qdmaid chat ${id} <requestId> <工作要求>`,privateHistory:'DO_NOT_PROJECT'};
   state.observe(reply('context',{...context,conversation},'new','2026-11-08T02:55:24Z'));
   expect(state.summary()[0].conversation).toEqual({observedAt:'2026-11-08T02:55:24Z',nearbyRange:8,addressExample:conversation.addressExample,ownerWorkCommand:conversation.ownerWorkCommand});
-  expect(state.brief()).toContain('范围=8格');expect(state.brief()).toContain('主人工作仍用 mc_maids chat');
+  expect(state.brief()).toContain('范围=8格');expect(state.brief()).toContain('主人工作仍用 mc_companions chat');
   expect(JSON.stringify(state.summary())).not.toContain('DO_NOT_PROJECT');
   state.observe(reply('list',{maids:[context]},'list-new','2026-11-08T02:56:24Z'));
   expect(state.summary()[0].conversation?.observedAt).toBe('2026-11-08T02:55:24Z');
@@ -302,7 +302,7 @@ it('projects the observed conversation route with its own timestamp without inve
 
 it('pins the public server client and exposes optional tools and on-demand guidance',()=>{
   expect(createHash('sha256').update(readFileSync(new URL('../integrations/qiandengji/engine/maid-port.mjs',import.meta.url))).digest('hex')).toBe(source.sha256);
-  expect(SERVER_TOOLS.find(t=>t.name==='mc_maids')).toBeDefined();
+  expect(SERVER_TOOLS.find(t=>t.name==='mc_companions')).toBeDefined();
   expect(readServerGuide('maids').text).toContain('playerWindowSlot');
 });
 it('exposes workshop as a read and queues crafting under the original operation ID',async()=>{
@@ -310,13 +310,13 @@ it('exposes workshop as a read and queues crafting under the original operation 
   const request=vi.fn(async(args:Record<string,unknown>)=>reply('workshop',{maidId:id,workshops:[{id:'home',recipes:['minecraft:torch']}]},String(args.requestId)));
   const enqueue=vi.fn(()=>({text:'queued',data:{taskId:12}}));
   Object.assign(engine,{bridge:{bot:{player:{uuid:owner}}},maidPort:{request,close(){},workshopSupported:true},enqueueTool:enqueue});
-  const tool=engine.tools().find(t=>t.name==='mc_maids')!,ctx={role:'test',log:nullLogger()};
+  const tool=engine.tools().find(t=>t.name==='mc_companions')!,ctx={role:'test',log:nullLogger()};
   expect(maidReadAction('workshop')).toBe(true);
   const workshop=await tool.handler({action:'workshop',maidId:id},ctx);
   expect(JSON.parse(workshop.text)).toMatchObject({data:{workshops:[{id:'home'}]}});
   const make={action:'make',maidId:id,requestId:'craft-1',workshopId:'home',recipeId:'minecraft:torch',quantity:4};
   expect(maidReadAction('make',make)).toBe(false);
-  expect(await tool.handler(make,ctx)).toMatchObject({data:{maidOperation:{operationId:'craft-1',goalCompleted:false}}});
+  expect(await tool.handler(make,ctx)).toMatchObject({data:{companionOperation:{operationId:'craft-1',goalCompleted:false}}});
   expect(request).toHaveBeenCalledTimes(1);
   expect(enqueue).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(enqueue.mock.calls[0])).toContain(`/qdmaid make ${id} craft-1 home minecraft:torch 4 chest`);
@@ -337,7 +337,7 @@ function workshopEngine(request: (args:Record<string,unknown>)=>Promise<unknown>
   const enqueue=vi.fn(()=>({text:'accepted',data:{status:'accepted',taskId:12}}));
   const port={request:vi.fn(request),close(){},workshopSupported};
   Object.assign(engine,{bridge:{bot:{player:{uuid:owner}}},maidPort:port,enqueueTool:enqueue});
-  const tool=engine.tools().find(t=>t.name==='mc_maids')!;
+  const tool=engine.tools().find(t=>t.name==='mc_companions')!;
   return {engine,enqueue,port,call:(args:Record<string,unknown>)=>tool.handler(args,{role:'test',log:nullLogger()})};
 }
 
@@ -345,7 +345,7 @@ it.each(['unsupported_action','reply_timeout'])('does not queue make when the wo
   const {call,enqueue,port}=workshopEngine(async args=>reason==='unsupported_action'
     ? {...reply('workshop',{},String(args.requestId)),ok:false,error:reason}
     : {ok:false,status:'unavailable',reason},false);
-  expect(await call(craftArgs)).toMatchObject({failed:true,data:{maidOperation:{status:'not_dispatched',reason,goalCompleted:false}}});
+  expect(await call(craftArgs)).toMatchObject({failed:true,data:{companionOperation:{status:'not_dispatched',reason,goalCompleted:false}}});
   expect(port.request).toHaveBeenCalledWith(expect.objectContaining({action:'workshop',maidId:id}));
   expect(enqueue).not.toHaveBeenCalled();
 });
@@ -355,13 +355,13 @@ it('reserves a craft ID across concurrent capability reads and distinguishes que
   const {call,enqueue,port}=workshopEngine(()=>new Promise(resolve=>{answer=resolve;}),false);
   const first=call(craftArgs);
   const duplicate=await call({...craftArgs,inventory:'chest'});
-  expect(duplicate).toMatchObject({data:{maidOperation:{status:'checking_capability',duplicate:true,goalCompleted:false}}});
+  expect(duplicate).toMatchObject({data:{companionOperation:{status:'checking_capability',duplicate:true,goalCompleted:false}}});
   expect(enqueue).not.toHaveBeenCalled();
   const queryId=String(port.request.mock.calls[0][0].requestId);
   answer(reply('workshop',{maidId:id,workshops:[]},queryId));
-  expect(await first).toMatchObject({data:{maidOperation:{status:'queued',goalCompleted:false}}});
+  expect(await first).toMatchObject({data:{companionOperation:{status:'queued',goalCompleted:false}}});
   expect(enqueue).toHaveBeenCalledTimes(1);
-  expect(await call(craftArgs)).toMatchObject({data:{maidOperation:{status:'queued',duplicate:true,goalCompleted:false}}});
+  expect(await call(craftArgs)).toMatchObject({data:{companionOperation:{status:'queued',duplicate:true,goalCompleted:false}}});
   expect(enqueue).toHaveBeenCalledTimes(1);
 });
 
@@ -410,7 +410,7 @@ it('keeps ownership and unloaded/dead/old observations separate, retaining nativ
   state.observe(reply('context',{...context,loaded:false,lifeState:'unloaded_or_unavailable'},'q2','2026-11-06T14:25:35Z'));
   expect(state.brief()).toContain('未加载不等于死亡');
   const event=reply('lifecycle',{...context,lifeState:'dead',loaded:false,death},'death-123','2026-11-06T14:25:36Z');
-  expect(state.observe(event)).toMatchObject({urgent:true,meta:{maidObservation:{kind:'death',maidId:id,ownerId:owner,eventId:'death-123'}}});
+  expect(state.observe(event)).toMatchObject({urgent:true,meta:{companionObservation:{kind:'death',companionId:id,ownerId:owner,eventId:'death-123'}}});
   expect(state.observe({...event,sampledAt:'2026-11-06T14:25:37Z'})).toBeNull();
   state.observe(reply());expect(state.brief()).toContain('已确认死亡');expect(state.brief()).toContain('[-591,69,-304]');
   state.reset();expect(state.brief()).toBe('');expect(state.observe(event)).not.toBeNull();
@@ -428,7 +428,7 @@ it('keeps owned lifecycle in the supervisor summary and exposes detail as an ind
     expect(engine.requestFacts()?.parts?.some(p=>p.key==='companions')).toBe(false);
     (engine as any).observeMaidReply(reply('context',{...context,lifeState:'dead',loaded:false,death}));
     const reading=engine.requestFacts();
-    expect(reading?.decision?.state).toMatchObject({ready:true,companionObservations:[{maidId:id,observedAt:at,lifeState:'dead',death:{position:death.position}}]});
+    expect(reading?.decision?.state).toMatchObject({ready:true,companionObservations:[{companionId:id,observedAt:at,lifeState:'dead',death:{position:death.position}}]});
     expect(reading?.parts?.[0].key).toBe('companions');
     expect(reading?.text).not.toContain('slots');
   }finally{facts.mockRestore();clock.mockRestore();}
@@ -477,21 +477,21 @@ it('routes inventory writes through the original body queue and never starts a s
   const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never});
   const enqueue=vi.fn(()=>({text:'accepted',data:{taskId:42}})),native=vi.fn();
   Object.assign(engine,{bridge:{bot:{}},maidPort:{request:native,close(){}},enqueueTool:enqueue});
-  const tool=engine.tools().find(t=>t.name==='mc_maids')!;
+  const tool=engine.tools().find(t=>t.name==='mc_companions')!;
   const result=await tool.handler({action:'equip',maidId:id,requestId:'equip-1',hand:'main',slot:2},{role:'task-worker',log:{} as never});
   expect(native).not.toHaveBeenCalled();expect(enqueue).toHaveBeenCalledWith('mc_do',expect.objectContaining({queue:'append',steps:[{skill:'chat',text:`/qdmaid equip ${id} equip-1 main 2`}]}),expect.any(Function),undefined,'task-worker',undefined,expect.any(Object));
-  expect(result).toMatchObject({data:{taskId:42,maidOperation:{operationId:'equip-1',goalCompleted:false}}});
+  expect(result).toMatchObject({data:{taskId:42,companionOperation:{operationId:'equip-1',goalCompleted:false}}});
 });
 
 it('declares the actual read branches for independent SDK and worker scheduling',()=>{
-  const tool={...SERVER_TOOLS.find(t=>t.name==='mc_maids')!,handler:vi.fn()};
+  const tool={...SERVER_TOOLS.find(t=>t.name==='mc_companions')!,handler:vi.fn()};
   for(const action of ['context','inventory','tasks','inbox','resources'])
-    expect(inspectToolCall(tool,tool.name,{action,maidId:id})).toMatchObject({valid:true,readOnly:true,requiresBody:false,dispatched:false});
-  expect(inspectToolCall(tool,tool.name,{action:'receipt',maidId:id,operationId:'gear-1'})).toMatchObject({readOnly:true,requiresBody:false});
-  expect(inspectToolCall(tool,tool.name,{action:'equip',maidId:id,requestId:'gear-1',hand:'main',slot:0})).toMatchObject({readOnly:false,requiresBody:true});
+    expect(inspectToolCall(tool,tool.name,{action,companionId:id})).toMatchObject({valid:true,readOnly:true,requiresBody:false,dispatched:false});
+  expect(inspectToolCall(tool,tool.name,{action:'receipt',companionId:id,operationId:'gear-1'})).toMatchObject({readOnly:true,requiresBody:false});
+  expect(inspectToolCall(tool,tool.name,{action:'equip',companionId:id,requestId:'gear-1',hand:'main',slot:0})).toMatchObject({readOnly:false,requiresBody:true});
   expect(inspectToolCall(tool,tool.name,{action:'nearby'})).toMatchObject({valid:true,readOnly:true,requiresBody:false});
-  expect(inspectToolCall(tool,tool.name,{action:'brain',maidId:id})).toMatchObject({valid:true,readOnly:true,requiresBody:false});
-  expect(inspectToolCall(tool,tool.name,{action:'brain',maidId:id,choice:'native',requestId:'mode-1'})).toMatchObject({valid:true,readOnly:false,requiresBody:true});
+  expect(inspectToolCall(tool,tool.name,{action:'brain',companionId:id})).toMatchObject({valid:true,readOnly:true,requiresBody:false});
+  expect(inspectToolCall(tool,tool.name,{action:'brain',companionId:id,choice:'native',requestId:'mode-1'})).toMatchObject({valid:true,readOnly:false,requiresBody:true});
   expect(tool.handler).not.toHaveBeenCalled();
 });
 it('uses the independent query port for nearby and brain reads, while keeping brain selection in the body queue',async()=>{
@@ -500,7 +500,7 @@ it('uses the independent query port for nearby and brain reads, while keeping br
   (engine as any).maidPort={request};
   (engine as any).bridge={bot:{player:{uuid:owner}}};
   const queue=vi.spyOn(engine as any,'enqueueTool').mockReturnValue({text:'accepted',data:{goal_completed:false}});
-  const tool=engine.tools().find(t=>t.name==='mc_maids')!,ctx={role:'test',log:nullLogger()};
+  const tool=engine.tools().find(t=>t.name==='mc_companions')!,ctx={role:'test',log:nullLogger()};
   await tool.handler({action:'nearby'},ctx);await tool.handler({action:'brain',maidId:id},ctx);
   expect(request).toHaveBeenCalledTimes(2);expect(queue).not.toHaveBeenCalled();
   await tool.handler({action:'brain',maidId:id,choice:'native',requestId:'mode-1'},ctx);
@@ -522,9 +522,9 @@ it('delivers fresh life observations and restoration once without replaying old 
   expect(initial?.text).toContain('存活');
   expect(state.observe(reply('context',context,'same-life','2026-11-06T14:25:35Z'))).toBeNull();
   const lost=reply('lifecycle',{...context,lifeState:'dead',loaded:false,death:{...death,diedAt:'2026-11-06T14:25:36Z'}},'death-123','2026-11-06T14:25:36Z');
-  expect(state.observe(lost)?.meta).toMatchObject({maidObservation:{kind:'death',maidId:id}});
+  expect(state.observe(lost)?.meta).toMatchObject({companionObservation:{kind:'death',companionId:id}});
   const restored=state.observe(reply('context',context,'alive-2','2026-11-06T14:25:40Z'));
-  expect(restored?.meta).toMatchObject({maidObservation:{kind:'life-state',previousLifeState:'dead',lifeState:'alive'}});
+  expect(restored?.meta).toMatchObject({companionObservation:{kind:'life-state',previousLifeState:'dead',lifeState:'alive'}});
   expect(restored?.text).toContain('遗物');
   expect(state.summary()).toMatchObject([{lifeState:'alive',death:null}]);
   expect(state.observe(lost)).toBeNull();
@@ -556,7 +556,7 @@ it('treats a late old tombstone after confirmed survival as history, then accept
   expect(state.brief()).toContain('不能当成再次死亡');
   const newDeath={...death,eventId:'death-456',diedAt:'2026-11-06T14:28:00Z'};
   expect(state.observe(reply('lifecycle',{...context,loaded:false,lifeState:'dead',death:newDeath},'death-456','2026-11-06T14:28:01Z'))?.meta)
-    .toMatchObject({maidObservation:{kind:'death',eventId:'death-456'}});
+    .toMatchObject({companionObservation:{kind:'death',eventId:'death-456'}});
 });
 
 it('projects server-persisted recovery and historical death after a fresh client start without claiming currently loaded',()=>{
@@ -580,7 +580,7 @@ it('accepts a newer original death event before its tombstone exists and retains
   const native={...death,eventId:'native-death-2',diedAt:'2026-11-06T14:26:00Z',evidence:'original_tlm_death_event'};
   const event=reply('lifecycle',{...context,loaded:false,lifeState:'dead',death:native},native.eventId,native.diedAt);
   const notice=state.observe(event);
-  expect(notice?.meta).toMatchObject({maidObservation:{kind:'death',eventId:native.eventId}});
+  expect(notice?.meta).toMatchObject({companionObservation:{kind:'death',eventId:native.eventId}});
   expect(notice?.text).not.toContain('墓碑记录确认');
   expect(state.summary()).toMatchObject([{lifeState:'dead',death:{eventId:native.eventId}}]);
   expect(state.observe(reply('lifecycle',{...event.data,death:{...native,evidence:'original_tlm_tombstone',tombstoneId:'later'}},native.eventId,'2026-11-06T14:26:01Z'))).toBeNull();
@@ -603,7 +603,7 @@ it('delivers a newly observed recovery ID after list already established life, w
     evidence:'original_tlm_alive_entity',actualRevivalTimeKnown:false,persisted:true,resolvedDeathEventId:death.eventId};
   const observed=reply('context',{...context,recovery,historicalDeath:death},'context-later','2026-11-06T14:27:00Z');
   const notice=state.observe(observed);
-  expect(notice?.meta).toMatchObject({maidObservation:{kind:'life-state',eventId:recovery.eventId,
+  expect(notice?.meta).toMatchObject({companionObservation:{kind:'life-state',eventId:recovery.eventId,
     lifecycleEventKind:'recovery-observation',lifeState:'alive',recovery,
     sourceReceipt:{protocol:observed.protocol,recipientUuid:owner,requestId:'context-later',action:'context',sampledAt:observed.sampledAt}}});
   expect(notice?.text).toContain('不是实际复活时间');
@@ -617,7 +617,7 @@ it('retains recovery-event attribution on a fresh unloaded reading without annou
   const state=new MaidState(),recovery={eventId:'recovery-unloaded',maidId:id,ownerId:owner,observedAt:at,
     evidence:'original_tlm_alive_entity',actualRevivalTimeKnown:false,persisted:true};
   const notice=state.observe(reply('context',{...context,loaded:false,lifeState:'unloaded_or_unavailable',recovery}));
-  expect(notice?.meta).toMatchObject({maidObservation:{eventId:recovery.eventId,lifeState:'unknown'}});
+  expect(notice?.meta).toMatchObject({companionObservation:{eventId:recovery.eventId,lifeState:'unknown'}});
   expect(notice?.text).toContain('未加载不等于死亡');
   expect(notice?.urgent).toBe(false);
   expect(state.observe(reply('context',{...context,loaded:false,lifeState:'unloaded_or_unavailable',recovery},'again'))).toBeNull();
@@ -626,7 +626,7 @@ it('retains recovery-event attribution on a fresh unloaded reading without annou
 it('keeps death receipt IDs distinct from stable lifecycle IDs and ignores a foreign recovery',()=>{
   const state=new MaidState();
   const notice=state.observe(reply('lifecycle',{...context,lifeState:'dead',death},'transport-query'));
-  expect(notice?.meta).toMatchObject({maidObservation:{eventId:death.eventId,
+  expect(notice?.meta).toMatchObject({companionObservation:{eventId:death.eventId,
     sourceReceipt:{requestId:'transport-query',action:'lifecycle',recipientUuid:owner}}});
   state.observe(reply('context',context,'alive','2026-11-06T14:26:00Z'));
   expect(state.observe(reply('context',{...context,recovery:{eventId:'foreign',maidId:id,ownerId:id,
@@ -640,7 +640,7 @@ it('dispatches a concurrent chat request ID once and distinguishes submission fr
   const chat={action:'chat',maidId:id,text:'一起散步吗',requestId:'hello-1'};
   const [first,again]=await Promise.all([call(chat),call(chat)]);
   expect(first.text).toContain('尚未确认送达');
-  expect(again).toMatchObject({data:{maidOperation:{duplicate:true,operationId:'hello-1'}}});
+  expect(again).toMatchObject({data:{companionOperation:{duplicate:true,operationId:'hello-1'}}});
   expect(again.text).toContain('未重发');
   await call(chat);
   expect(await call({...chat,text:'第二句话'})).toMatchObject({failed:true});
@@ -653,8 +653,32 @@ it.each(['controller_unavailable','other_failure'])('reports failed chat deliver
   const {call}=workshopEngine(async args=>reply('receipt',data,String(args.requestId)));
   const read=await call({action:'receipt',maidId:id,operationId:'hello-2',operationAction:'chat'});
   expect(read.failed).not.toBe(true);
-  expect(read.data).toMatchObject({ok:true,data});
-  expect(JSON.parse(read.text).data).toEqual(data);
+  const {maidId:companionId,...fields}=data;
+  expect(read.data).toMatchObject({ok:true,data:{...fields,companionId}});
+  expect(JSON.parse(read.text).data).toEqual({...fields,companionId});
   expect(read.text.slice(0,100)).toContain(reason==='controller_unavailable'?'控制器离线':'对话失败');
   expect(read.text.includes('召回')).toBe(reason==='controller_unavailable');
+});
+
+it('publishes one companion tool and reads a legacy packet without leaking implementation keys or editing speech',async()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never});
+  const spoken='我的名字和原话里有女仆、maidId 和 mc_maids';
+  const request=vi.fn(async(args:Record<string,unknown>)=>reply('context',{...context,
+    fullOriginalEntityMaid:true,equipment:{id:'mod:maid_armor'},observation:{reply:spoken,maidId:id}},String(args.requestId)));
+  Object.assign(engine,{bridge:{bot:{player:{uuid:owner}}},maidPort:{request,close(){}}});
+  const tools=engine.tools(), tool=tools.find(t=>t.name==='mc_companions')!;
+  expect(tools.filter(t=>/mc_(maids|companions)$/.test(t.name)).map(t=>t.name)).toEqual(['mc_companions']);
+  expect(JSON.stringify(tool)).not.toMatch(/maid|女仆/i);
+  const ctx={role:'test',log:nullLogger()};
+  const outcome=await tool.handler({action:'context',companionId:id},ctx);
+  expect(request.mock.calls[0]?.[0]).toMatchObject({action:'context',maidId:id});
+  expect(request.mock.calls[0]?.[0]).not.toHaveProperty('companionId');
+  expect(outcome.data).toMatchObject({data:{companionId:id,observation:{reply:spoken,companionId:id},equipment:{id:'mod:maid_armor'}}});
+  expect(outcome.text).not.toMatch(/"(?:maidId|fullOriginalEntityMaid)":/);
+  expect(JSON.parse(outcome.text)).toEqual(outcome.data);
+  expect(await tool.handler({action:'context',companionId:id,maidId:owner},ctx)).toMatchObject({failed:true});
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(readServerGuide('companions').text).toContain('companionId');
+  expect(readServerGuide('companions').text).not.toMatch(/mc_maids|maidId|女仆/);
+  expect(readServerGuide('maids')).toEqual(readServerGuide('companions'));
 });

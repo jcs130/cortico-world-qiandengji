@@ -53,7 +53,7 @@ test('the mounted catalog resolves exactly to implemented SDK ports without open
     assert.equal(qdj.profile, 'qiandengji');
     assert.equal(generic.toolPrefix, 'mc');
     assert.equal(generic.profile, 'minecraft');
-    assert.ok(!generic.tools().some(row => row.name === 'mc_cast' || row.name === 'mc_maids'));
+    assert.ok(!generic.tools().some(row => row.name === 'mc_cast' || row.name === 'mc_companions'));
     assert.equal(qdj.status().phase, 'disconnected');
     assert.equal(generic.status().phase, 'disconnected');
   } finally {

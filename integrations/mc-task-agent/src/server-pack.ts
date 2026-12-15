@@ -162,6 +162,12 @@ function publicGuideText(text: string): string {
 
 export function packCall(name: string, args: Record<string, unknown>, serverPack: ServerPack) {
   if (serverPack === 'none') return { name, args };
+  // Reopen older operation receipts without publishing duplicate tools.
+  if (name === 'mc_maids') name = 'mc_companions';
+  if (name === 'mc_companions' && Object.hasOwn(args, 'maidId') && !Object.hasOwn(args, 'companionId')) {
+    const { maidId, ...rest } = args;
+    args = { ...rest, companionId: maidId };
+  }
   return {
     name: name.replace(/^mc_/u, 'mymc_'),
     args: name === 'mc_tool_help' && typeof args.name === 'string'
@@ -173,7 +179,7 @@ export function packCall(name: string, args: Record<string, unknown>, serverPack
 export function presentPackOutcome(outcome: ToolOutcome, name: string, serverPack: ServerPack): ToolOutcome {
   if (serverPack === 'none') return outcome;
   const mapped = mapToolRecovery(outcome, publicPackName, publicGuideText);
-  if (name === 'mc_guide' || name === 'mc_help' || name === 'mc_tool_help' || name === 'mc_maids') {
+  if (name === 'mc_guide' || name === 'mc_help' || name === 'mc_tool_help' || name === 'mc_companions') {
     return { ...mapped, text: publicGuideText(outcome.text) };
   }
   if (name === 'mc_query' || name === 'mc_query_receipt') {

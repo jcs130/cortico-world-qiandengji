@@ -227,3 +227,12 @@ it('the pack uses the active world, one authenticated transport and the native c
     expect(resolve()).toBeUndefined();
   } finally { client.emit('end'); dispose(); vi.useRealTimers(); }
 });
+
+it('binds the canonical companion voice to its current projection only',()=>{
+  const {actor,table,send,speaker}=given();
+  send({speakerKind:'companion'});
+  expect(speaker()).toBe(actor.uuid);
+  send({speakerKind:'player'});
+  expect(speaker()).toBeUndefined();
+  table.close();
+});

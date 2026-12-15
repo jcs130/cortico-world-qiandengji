@@ -1645,7 +1645,7 @@
     },
     {
       "name": "mc_goal",
-      "description": "Optionally track projects in this world in five slots (#1..#5). Operations (one per call): {} lists slots; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; revise:{slot,expectedRevision,text,plan,reason}; milestone:{slot,step,judgment,evidenceId?}; reopen:{slot,step,reason}; block:{slot,reason,step?}; pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; drop:slot. Actions can run without a slot. Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, redstone work, survival time, or any other project. A verify condition must directly establish its milestone result. The evaluator only tests the supplied predicate; it does not check its semantic relevance.…（完整说明与参数：mc_tool_help {\"name\":\"mc_goal\"}）",
+      "description": "One op. {} lists slots. add:{text,plan:[{do,verify|judgment}]}, revise:{slot,expectedRevision,text,plan,reason}, milestone:{slot,step,judgment,evidenceId?}. Verify must directly establish its milestone result. On a setback try alternatives, block:{slot,reason,step?} or pause:slot, do other work. Recheck then resume:slot. done:slot needs evidence. Only cancel via drop:{slot,expectedRevision,reason}. See mc_tool_help for reopen, anchorSign and project fields.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5305,7 +5305,8 @@
               "trade.auction.info",
               "storage.clean.preview",
               "storage.store.preview",
-              "housing.status"
+              "housing.status",
+              "party.status"
             ]
           },
           "arguments": {
@@ -5391,7 +5392,8 @@
                   "trade.recycle.status",
                   "storage.clean.preview",
                   "storage.store.preview",
-                  "housing.status"
+                  "housing.status",
+                  "party.status"
                 ]
               },
               "arguments": {
@@ -5983,7 +5985,7 @@
               "building",
               "railway",
               "social",
-              "maids",
+              "companions",
               "vision",
               "broadcast",
               "state"
@@ -6372,8 +6374,8 @@
       ]
     },
     {
-      "name": "mc_maids",
-      "description": "Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed maidId and choose an available task, including farming at a permitted plot. Read results are native observations. Writes require a saved requestId and enter the existing body queue; queue acceptance is not application.…（完整说明与参数：mc_tool_help {\"name\":\"mc_maids\"}）",
+      "name": "mc_companions",
+      "description": "Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed companionId and choose an available task, including farming at a permitted plot. Read results are native observations. Writes require a saved requestId and enter the existing body queue; queue acceptance is not application.…（完整说明与参数：mc_tool_help {\"name\":\"mc_companions\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -6418,10 +6420,6 @@
           "choice": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
-          },
-          "maidId": {
-            "type": "string",
-            "format": "uuid"
           },
           "requestId": {
             "type": "string",
@@ -6540,6 +6538,10 @@
               "legs",
               "feet"
             ]
+          },
+          "companionId": {
+            "type": "string",
+            "format": "uuid"
           },
           "playerWindowSlot": {
             "type": "integer",

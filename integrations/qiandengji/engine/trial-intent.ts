@@ -137,7 +137,7 @@ export class TrialIntent {
     const orders=/(?:^|[，,！!。；;\s])(?:你|请你?|麻烦你?|快点?|赶紧|现在|先|再|可以|能不能|来|赶快){0,3}(?:入队|进队|加入(?:我的?|这个)?队伍)(?:[了吧呀啊呢嘛吗哦啦~～！!，,。？?\s]|$)/u;
     const wantsSeat=orders.test(text)||/(?:还差|缺|需要|还要)\s*(?:一|1|两|2)\s*(?:名|位|个)?(?:在线)?(?:队友|玩家).{0,16}(?:邀请你|请你|邀你|你来|来补)/u.test(text);
     if(!wantsSeat)return;
-    return '未发送。该同伴不是玩家账号，不能要求入队补位。'+(this.ruleHint(now)??
+    return '未发送。该伙伴不是玩家账号，不能要求入队补位。'+(this.ruleHint(now)??
       '按本人委托核对玩家条件。可正常聊天或约同行；无人可组就保留目标，先做不占委托位的事。');
   }
   maidChat(text:unknown,now:number,companionRoute=false){
@@ -147,7 +147,7 @@ export class TrialIntent {
     if(companionRoute&&!playerRule(text)&&this.state.accepted===undefined)
       return '伙伴路线查 guild.exam.status 核实参战与清层凭证，对话本身不算到场。';
     this.state.maid=now;this.save();
-    return '女仆对话不计入参赛玩家数。需要两名玩家时，另约在线队友并核对同队同平台；等待期间先做独立任务。';
+    return '伙伴对话不计入参赛玩家数。需要两名玩家时，另约在线队友并核对同队同平台；等待期间先做独立任务。';
   }
   need(goals:readonly Goal[],now:number){
     const {accepted,observed,maid}=this.state;
@@ -164,6 +164,6 @@ export class TrialIntent {
     return {companion,attempt:'party-trial:'+(contract?accepted:team[0]?.at??maid??0),since,slots:team.map(g=>g.slot),
       firstFloor:contract&&this.state.firstFloor||team.some(g=>fromFirst(g.text)),
       expiresAt:contract?observed+maxAge:invitation?maid+windowMs:now+maxAge,
-      label:rule?.route==='companion'?'公会试炼·玩家同场或伙伴实际参战':rule?.route==='novice'?'公会试炼·需新人玩家':contract?'公会试炼委托·需两名在线玩家':team.length?'组队试炼·在线玩家':'试炼邀约·同伴尚未确认'};
+      label:rule?.route==='companion'?'公会试炼·玩家同场或伙伴实际参战':rule?.route==='novice'?'公会试炼·需新人玩家':contract?'公会试炼委托·需两名在线玩家':team.length?'组队试炼·在线玩家':'试炼邀约·伙伴尚未确认'};
   }
 }

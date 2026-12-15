@@ -1,6 +1,6 @@
 import { partyQueryBrief } from './party-status.ts';
 import { NumenPrivateReplies, isPrivateCaption } from './numen-private.ts';
-import { TrialRetry, Cooperation, locateTarget, claimsPartyEntry, invitationTarget, invitationAddressIssue, trialEntry, trialCheckpoint } from './cooperation.ts';
+import { TrialRetry, Cooperation, locateTarget, claimsPartyEntry, invitationTarget, invitationAddressIssue, partyGuardKey, partyRead, trialEntry, trialCheckpoint } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
   type Card, type RoomChoice, type Viewer } from './shelter-exam.ts';
 import { inspectShelter } from './shelter-plan.ts';
@@ -26,7 +26,8 @@ import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQu
 import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
-import { QIANDENGJI_MAIDS_TOOL, MaidState, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
+import { companionFields, companionPayload, companionTerminology, censusLine, presentCensus } from './companion-view.ts';
+import { QIANDENGJI_COMPANIONS_TOOL, MaidState, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
 import { createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
 import { type MinecraftWorldOptions, type IdentityObservation } from 'agent-mc-world/extension';
@@ -60,7 +61,7 @@ export const SERVER_TOOLS: ReadonlyArray<Omit<ToolDef,'handler'>> = [QIANDENGJI_
     name: 'mc_skills', tags: ['read'],
     description: 'Read this connection and class\'s native available profession spells, common spells and learnable nodes. Optional id selects its membership; a learnable/passive node is not a castable spell. No queries, point spending, preparation or casting are performed. Unknown cost/cooldown/effect remain null. Read mc_query skills.info for the current full definition, mc_combat_tactic for observed combat constraints and Agent-authored combinations, and actual server receipts for effects.',
     parameters: { type: 'object', properties: { id: { type: 'string', pattern: '^[a-z][a-z0-9_:-]{0,63}$' } } },
-  }, SERVER_QUERY_DECLARATION, QIANDENGJI_MAIDS_TOOL, CO_BUILD_TOOL];
+  }, SERVER_QUERY_DECLARATION, QIANDENGJI_COMPANIONS_TOOL, CO_BUILD_TOOL];
 const STATUS_READ='/mycli status --json';
 const STATUS_READ_GAP_MS=5000;
 type ChatRefresh={boundary:string;timer?:ReturnType<typeof setTimeout>};
@@ -213,7 +214,9 @@ protected readonly trialSearch = new TrialSearchState();
   }
 
   protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal):Promise<ToolOutcome>{
-    const result=await super.queryServer(args,signal);
+    const native=await super.queryServer(args,signal);
+    const display=native.data&&presentCensus(native.text,native.data);
+    const result:ToolOutcome=display?{...native,...display}:native;
     if(args.query==='party.status'&&!result.failed&&result.data?.phase==='replied'){
       const reply=result.data.reply,who=this.cooperationIdentity();
       const recent=who&&this.cooperationParty.recentlyGathered(who.scope,Date.now());
@@ -556,7 +559,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       waitingUntil:this.cooperationParty.waitingUntil(who.scope,now),
       label:team?.label??(retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):exam?.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）'),
       invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 mc_query party.status',
-      verify:meeting?meeting:team?'查 trial.status 核对同一名队友可入场，女仆同行不算玩家。清层后查 journal mine 核实委托进度。':
+      verify:meeting?meeting:team?'查 trial.status 核对同一名队友可入场，伙伴同行不算玩家。清层后查 journal mine 核实委托进度。':
         retry?'核对集合平台名单再挑战。改目标不会取消已发的邀请。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){
@@ -573,6 +576,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
   }
   protected extensionCommandSubmitted(command:string){
+    command=partyGuardKey(command);
     if(/^\/mycli\s+locate\s+list$/iu.test(command.trim())){
       const who=this.cooperationIdentity();
       if(who)this.locateRead={scope:who.scope,at:Date.now(),accounts:new Map()};
@@ -633,6 +637,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(this.cooperationIdentity()?.scope===read.scope)read.accounts.set(m[1],m[3].toLowerCase());
   }
   private rosterGuard(command:string){
+    command=partyGuardKey(command);
     const invalid=invitationAddressIssue(command,this.bridge?.bot?.username);
     if(invalid)return invalid;
     const invite=invitationTarget(command);
@@ -710,9 +715,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       const decision=(this as unknown as GoalPort).goalAdjustment?.(now);
       const cue=(decision?.cue??team.label).replace(/。$/u,'');
       if(decision?.phase==='waiting'||decision?.phase==='defer')
-        return '未开场。'+cue+'。'+(this.cooperationParty.intent.ruleHint(now)??'女仆同行不计参赛玩家。')+
+        return '未开场。'+cue+'。'+(this.cooperationParty.intent.ruleHint(now)??'伙伴同行不计参赛玩家。')+
           '不再试开或催促。保留原委托，先选不占委托位的独立目标。队伍或入场条件变化再核对。';
-      return '未开场。'+cue+'。'+(this.cooperationParty.intent.ruleHint(now)??'女仆对话或跟随不能代替参赛玩家。')+'查 mc_query party.status 和 trial.status，核实同一名在线队友也能入场。'
+      return '未开场。'+cue+'。'+(this.cooperationParty.intent.ruleHint(now)??'伙伴对话或跟随不能代替参赛玩家。')+'查 mc_query party.status 和 trial.status，核实同一名在线队友也能入场。'
         +'未到先做独立任务，等候后可换人。若改为单人练习，请另列明确的单人试炼目标，不计组队进度。';
     }
     const exam=this.progressHere()?.cooperation(now),retry=exam?undefined:this.retryNeed?.(now);
@@ -746,7 +751,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     this.readPartyOnce();
     if('practice' in contract)return '未开场。'+decision.cue+' 暂缓原打法，先补给、调整难度或推进别的任务。';
-    const why=contract.companionWitness===false?'伙伴仅跟随不算协作，需有同场参战及清场凭证。':'女仆不占参赛玩家名额。';
+    const why=contract.companionWitness===false?'伙伴仅跟随不算协作，需有同场参战及清场凭证。':'伙伴不占参赛玩家名额。';
     return '未开场。'+why+decision.cue+' 队友到场后查 /mycli social party status --json；独立练习须另列明确的单人试炼目标。';
   }
   protected extensionCommandAdmission(command: string) {
@@ -789,6 +794,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         return;
       }
       this.stashMaterials?.terminal(receipt, view, bot?.username);
+      const display=record(receipt)&&presentCensus(text,receipt);
+      if(display){
+        args[1]=display.text;
+        args[3]={...options,meta:{...options.meta,serverQuery:display.data}};
+      }
     }
     // Legacy chat packets may have no player identity and no server attestation.
     // Keep the alert as an unverified observation without elevating its command.
@@ -810,7 +820,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     const feedback = options?.meta?.executionFeedback as { kind?: string; originalSha256?:string } | undefined;
     if (type === 'minecraft.chat' && options?.deliver !== false && bot?._client?.state==='play' && this.bridge?.connected
-      && /^\[MC (?:系统|插件)\] (?:\[附近·女仆\] |<[^>\r\n]{1,64}>\s)/u.test(text) && feedback?.kind === 'server-message'
+      && /^\[MC (?:系统|插件)\] (?:\[附近·(?:伙伴|女仆)\] |<[^>\r\n]{1,64}>\s)/u.test(text) && feedback?.kind === 'server-message'
       && hasExecutionFeedbackContext(text, feedback)) {
       const world = readWorldIdentity(bot);
       if (world.key) {
@@ -844,6 +854,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         }))return;
       }
     }
+    if(type==='minecraft.chat'&&feedback?.kind==='server-message'&&!args[4])args[1]=censusLine(text);
     super.emit(...args);
   }
   private playerQueries?: { uuid: string; scope:string; definitions: typeof QIANDENGJI_SERVER_QUERIES };
@@ -885,9 +896,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         if(args.action==='run'&&typeof command==='string'&&command.length<=256&&
            !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(command)&&Object.keys(args).every(k=>k==='action'||k==='command')){
           ctx.signal?.throwIfAborted();
-          // The single read-only status grammar has a typed query. It shares
+          // Each exact read-only status alias has a typed query. It shares
           // pacing, connection changes and receipt coalescing with mc_query.
-          if(/^\/mycli +social +party +status(?: +--json)?$/iu.test(command))
+          if(partyRead(command))
             return this.queryServer({query:'party.status',arguments:[]},ctx.signal);
           const entry=trialEntry(command)&&!!this.cooperationIdentity?.();
           // Always re-evaluate roster and platform evidence. Only shorten
@@ -949,7 +960,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       meta: { nativeSkillsCurrent: this.nativeRpg.hasCurrentSkills(),
         nativeProfessionSkillObserved: typeof args.id === 'string' && this.nativeRpg.hasProfessionSkillInfo(args.id),
         nativeSkillRouteObserved:this.nativeRpg.hasInvocationInfo(typeof args.id==='string'?args.id:undefined) },
-    })}, {...QIANDENGJI_MAIDS_TOOL, handler: (args,ctx) => this.invokeMaidTool(args,ctx)},
+    })}, {...QIANDENGJI_COMPANIONS_TOOL, handler: (args,ctx) => this.invokeMaidTool(args,ctx)},
       {...CO_BUILD_TOOL,handler:async(args,ctx)=>{ctx.signal?.throwIfAborted();return this.handleCoBuild(args);}}]; }
 
   private async invokeMaidTool(args:Record<string,unknown>,ctx:ToolCallContext):Promise<ToolOutcome> {
@@ -958,10 +969,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       native = maidArguments(args);
       entry = maidCommand(native);
     } catch(error) {
-      return {text:String(error),failed:true};
+      return {text:companionTerminology(String(error)),failed:true};
     }
     const port = this.maidPort, bot = this.bridge?.bot;
-    if (!port || !bot) return {text:'女仆接口未连接，请连接后按原编号查询。',failed:true};
+    if (!port || !bot) return {text:'伙伴接口未连接，请连接后按原编号查询。',failed:true};
     if (maidReadAction(entry.action,native)) {
       return this.readMaid(port,bot,entry,native);
     }
@@ -1010,11 +1021,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         write.submission = 'queued';
         const hint=bot===this.bridge?.bot&&this.cooperationIdentity()
           ?this.cooperationParty?.intent.maidChat(native.text,Date.now(),this.progressHere()?.cooperation()?.companionWitness!==undefined):undefined;
-        return this.maidSubmission(write, { text: '已提交对话指令，尚未确认送达同伴。'+(hint??'') });
+        return this.maidSubmission(write, { text: '已提交对话指令，尚未确认送达伙伴。'+(hint??'') });
       } catch (error) {
         write.submission = 'not_dispatched';
         write.reason = String(error);
-        return this.maidSubmission(write, { text: `女仆对话指令发送失败：${String(error)}`, failed: true });
+        return this.maidSubmission(write, { text: `伙伴对话指令发送失败：${String(error)}`, failed: true });
       }
     }
     const steps:SkillCall[] = [{skill:'chat',text:entry.command}];
@@ -1056,12 +1067,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (!matchesMaidReply(reply,entry,original?.entry.order)) return this.unavailableMaidRead(entry,'reply_mismatch');
     if (!reply.ok && reply.error === 'receipt_missing' && original?.reply) {
       const data = {receiptSource:'current_connection_original_reply',operationId:entry.operationId,
-        reply:original.reply,serverQuery:reply,retryAllowed:false,goalCompleted:false};
+        reply:companionFields(original.reply),serverQuery:companionFields(reply),retryAllowed:false,goalCompleted:false};
       return {text:JSON.stringify(data),data,failed:true};
     }
     this.observeMaidReply(reply);
     const inventoryAccess = maidInventoryAccess(reply);
-    const data = inventoryAccess ? {...reply,inventoryAccess} : {...reply};
+    const data = companionPayload(inventoryAccess ? {...reply,inventoryAccess} : {...reply});
     // A successful lookup can describe failed delivery. Surface that before the envelope
     // even when a host records only the first few hundred characters of a receipt.
     if (reply.ok && entry.action === 'receipt' && reply.data?.action === 'chat' && reply.data.status === 'failed') {
@@ -1069,7 +1080,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       const offline=!!observation && typeof observation==='object' && 'reason' in observation
         && observation.reason==='controller_unavailable';
       const delivery=offline
-        ? '同伴控制器离线，本次对话未送达。召回只能改变位置。先继续自己的事，待同伴恢复后再决定是否联系，勿换编号反复催问。'
+        ? '伙伴控制器离线，本次对话未送达。召回只能改变位置。先继续自己的事，待伙伴恢复后再决定是否联系，勿换编号反复催问。'
         : '查询成功，但本次对话失败。请按原回执核对原因，不要假定已送达或自动重发。';
       return {text:JSON.stringify({delivery,operationId:entry.operationId,...data}),data};
     }
@@ -1079,22 +1090,22 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private unavailableMaidRead(entry:MaidCommand,reason:string):ToolOutcome {
     const data = {ok:false,action:entry.action,requestId:entry.requestId,operationId:entry.operationId,
       status:'unavailable',reason,retryAllowed:false,goalCompleted:false,
-      nextStep:entry.action === 'receipt' ? '重新查询原 operationId；保留未知结果。' : '恢复连接后重查女仆接口。'};
+      nextStep:entry.action === 'receipt' ? '重新查询原 operationId；保留未知结果。' : '恢复连接后重查伙伴接口。'};
     return {text:JSON.stringify(data),data,failed:true};
   }
 
   private maidSubmission(write:MaidWrite,outcome?:ToolOutcome,duplicate=false):ToolOutcome {
     const {entry,submission:status,reason} = write;
-    const operation = {maidId:entry.maidId,operationId:entry.operationId,action:entry.action,status,reason,duplicate,goalCompleted:false};
+    const operation = {companionId:entry.maidId,operationId:entry.operationId,action:entry.action,status,reason,duplicate,goalCompleted:false};
     const chat = entry.action === 'chat';
     const advice = chat
       ? (duplicate ? '同一请求未重发。' : '') + '查询成功不等于对话送达，认准 data.status。'
       : '队列受理、发送和制作完成分别核对。';
     const next = status === 'not_dispatched'
       ? (chat ? '未提交对话。先核对连接与失败原因。' : '未进入身体队列。请根据原因处理；能力未知时先查 workshop。')
-      : `${advice}用 mc_maids {action:"receipt",maidId:"${entry.maidId}",operationId:"${entry.operationId}",operationAction:"${entry.action}"} 查询原结果，保留原 ID。`;
-    return {...outcome,text:[outcome?.text,`女仆 operationId=${entry.operationId} · ${status}。`,next].filter(Boolean).join('\n'),
-      data:{...outcome?.data,maidOperation:operation},...(['not_dispatched','unknown'].includes(status ?? '') ? {failed:true as const} : {})};
+      : `${advice}用 mc_companions {action:"receipt",companionId:"${entry.maidId}",operationId:"${entry.operationId}",operationAction:"${entry.action}"} 查询原结果，保留原 ID。`;
+    return {...outcome,text:[outcome?.text,`伙伴 operationId=${entry.operationId} · ${status}。`,next].filter(Boolean).join('\n'),
+      data:{...outcome?.data,companionOperation:operation},...(['not_dispatched','unknown'].includes(status ?? '') ? {failed:true as const} : {})};
   }
 protected observeMaidReply(reply:MaidReply):void {
     this.voiceBindings?.observeNearby(reply);
@@ -1227,7 +1238,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if (message) {
         // The server binds a companion, never a player's login or an audible playback receipt.
         this.noteDirectChatAddress(undefined, 'public');
-        this.emit('minecraft.chat', `[MC 附近同伴，原频道回应] ${relay.displayName}：${relay.body}`, true, {
+        this.emit('minecraft.chat', `[MC 附近伙伴，原频道回应] ${relay.displayName}：${relay.body}`, true, {
           trigger: 'debounce', meta: { channel: 'nearby', chatChannel: 'nearby', chatScope: 'same-world-range',
             chatRadius: relay.radius, chatRoutingSource: 'server-nearby-relay', socialScope: 'minecraft-server',
             senderKind: 'npc', source: 'server-companion', senderDisplayName: message.speakerName,
@@ -1451,13 +1462,13 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const present=companions.map(c=>{
       const label=(nameCounts.get(c.name)??0)>1?`${c.name}#${c.maidId.slice(0,8)}`:c.name;
       if(!c.entityObservation&&observedNames.has(c.name)){
-        return `${label}: 另一条同名历史登记记录，本次未在现场观察到（勿与在场同名同伴混淆）。`;
+        return `${label}: 另一条同名历史登记记录，本次未在现场观察到（勿与在场同名伙伴混淆）。`;
       }
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
-    const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
+    const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
       parts=[{key:'rpgProgress',text:[this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),
-        rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
+        rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
@@ -1477,7 +1488,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         ...(preparedSkillWithoutRule?{preparedSkillWithoutRule}:{}),
         ...(gatherings.length?{adventureGatherings:gatherings}:{}),
         ...(occupiedRevisit.length?{occupiedSiteRevisit:occupiedRevisit}:{}),
-        ...(companions.length?{companionObservations:companions}:{})}}}:{}) };
+        ...(companions.length?{companionObservations:companionFields(companions)}:{})}}}:{}) };
   }
   protected override extensionChatAudience(text:string,rendered?:string,direction:'incoming'|'outgoing'='outgoing'){
     return this.chatPolicy.audience(text,rendered,direction);

@@ -1,3 +1,4 @@
+import { companionTerminology } from './companion-view.ts';
 import type { ToolDef } from 'agent-mc-world/contracts';
 import type { EntityIdentity, IdentityObservation } from 'agent-mc-world/extension';
 import { MAID_TOOL, MAID_CHANNEL, decodeMaidReply, maidCommand, type MaidReply } from './maid-port.mjs';
@@ -10,29 +11,41 @@ export const maidReadAction=(action:unknown,args:Record<string,unknown>={})=>typ
   &&(reads.has(action)||action==='brain'&&args.choice===undefined);
 const parameters=structuredClone(MAID_TOOL.parameters) as {properties:Record<string,unknown>};
 delete parameters.properties.playerSlot;
+parameters.properties.companionId = {...parameters.properties.maidId as object,
+  description:'Exact companion UUID returned by list or nearby. Do not use a player UUID or a display name.'};
+delete parameters.properties.maidId;
+for (const field of Object.values(parameters.properties)) {
+  if (object(field) && typeof field.description==='string') field.description=companionTerminology(field.description);
+}
 parameters.properties.playerWindowSlot={type:'integer',minimum:9,maximum:44,
   description:'Actual self inventory window slot: 9–35 main inventory, 36–44 hotbar. Read mc_script api:inventory.items, then await bot.inventory.items() for exact slots; mc_bag totals do not identify a slot. Converted to Bukkit 0–35 by this adapter; do not pass a Bukkit slot here. Required for transfer put.'};
-export const QIANDENGJI_MAIDS_TOOL:Omit<ToolDef,'handler'>={...MAID_TOOL,parameters,
+export const QIANDENGJI_COMPANIONS_TOOL:Omit<ToolDef,'handler'>={...MAID_TOOL,name:'mc_companions',parameters,
   readOnlyCall: args => maidReadAction(args.action,args),
-  description:'Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed maidId and choose an available task, including farming at a permitted plot. '
+  description:'Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed companionId and choose an available task, including farming at a permitted plot. '
     +'Read results are native observations. Writes require a saved requestId and enter the existing body queue; queue acceptance is not application. '
-    +'Use receipt with the original operationId after the body command is sent. chat invokes the native maid model; pending/queued/unknown are not replies. '
+    +'Use receipt with the original operationId after the body command is sent. chat invokes the native companion model; pending/queued/unknown are not replies. '
     +'workshop lists authorized workstations, recipes, output per craft and currentOrder. make needs confirmed workshop support and queues each requestId once per connection. '
     +'After dispatch or reconnect, query receipt with the original operationId and operationAction:make. Check status, goalCompleted, and the verified delivered item, count and inventory. '
-    +'transfer uses playerWindowSlot (Mineflayer 9–44), not Bukkit slots; read mc_bag {detail:"slots"} for exact self slots. inventoryAccess distinguishes usable capacity from empty slots. equip swaps an observed maid slot with main/off/head/chest/legs/feet. '
+    +'transfer uses playerWindowSlot (Mineflayer 9–44), not Bukkit slots; read mc_bag {detail:"slots"} for exact self slots. inventoryAccess distinguishes usable capacity from empty slots. equip swaps an observed companion slot with main/off/head/chest/legs/feet. '
     +'Observe actual equipment afterwards. Death/unloaded are separate; context gives original tombstone evidence. No automatic recreation or retry. '
     +'When context.conversation is present, ordinary nearby name-addressed chat uses its observed range and channel. brain without choice only reads configured modes; selecting a returned choice is a separate write. '
-    +'Full task, voice, menu and recovery semantics are in mc_guide topic:maids. Mutation commands are not ordinary public chat or mc_cast spells.'};
+    +'Full task, voice, menu and recovery semantics are in mc_guide topic:companions. Mutation commands are not ordinary public chat or mc_cast spells.'};
 
 export function maidArguments(args:Record<string,unknown>):Record<string,unknown> {
   if(Object.hasOwn(args,'playerSlot'))throw Error('Use playerWindowSlot from your current inventory (9–44); Bukkit playerSlot is internal to this adapter.');
-  const {playerWindowSlot,...native}=args;
+  const {playerWindowSlot,companionId,...native}=args;
+  // v1 protocol only. Keep older calls readable without advertising a second tool.
+  if(Object.hasOwn(args,'companionId')){
+    if(Object.hasOwn(args,'maidId')&&args.maidId!==companionId)throw Error('Conflicting companion identity.');
+    native.maidId=companionId;
+  }
   if(playerWindowSlot!==undefined){
     if(args.action!=='transfer'||!Number.isInteger(playerWindowSlot)||Number(playerWindowSlot)<9||Number(playerWindowSlot)>44)
       throw Error('playerWindowSlot must be an observed self inventory slot 9–44, only for transfer.');
     native.playerSlot=Number(playerWindowSlot)>=36?Number(playerWindowSlot)-36:Number(playerWindowSlot);
   }
-  maidCommand(native); // Validation only. No command is sent and no inventory is touched.
+  try { maidCommand(native); } // Validate with the pinned client without sending.
+  catch(error){throw Error(companionTerminology(error instanceof Error ? error.message : String(error)));}
   return native;
 }
 export function maidSystemReply(line:string,selfUuid:string|undefined):MaidReply|null {
@@ -120,8 +133,8 @@ export class MaidState {
     this.captions.clear();}
   /** Source-owned supervisor summary; full inventory and task lists stay on demand. */
   summary(){return [...this.rows.values()].slice(0,4).map(row=>({maidId:row.maidId,ownerId:row.ownerId,name:row.name,
-    ownerRelation:'self-is-owner' as const,controlNote:'本人是此角色的服务端登记主人，可经 mc_maids chat 下工作指令并查询 receipt；公开聊天不自动等于工作指令。',
-    entityIdentity:{uuid:row.maidId,kind:'maid',source:'qiandengji-maids/v1',
+    ownerRelation:'self-is-owner' as const,controlNote:'本人是此角色的服务端登记主人，可经 mc_companions chat 下工作指令并查询 receipt；公开聊天不自动等于工作指令。',
+    entityIdentity:{uuid:row.maidId,kind:'companion',source:'qiandengji-maids/v1',
       originalEntity:row.originalEntity,viewerAppearance:row.viewerAppearance,
       ...(row.modelId?{modelId:row.modelId}:{}),...(row.appearance?{appearance:row.appearance}:{})},
     observedAt:row.sampledAt,sourceReceipt:{...row.sourceReceipt},lifeState:row.lifeState,loaded:row.loaded,health:row.health,taskId:row.taskId,
@@ -136,7 +149,7 @@ export class MaidState {
         ...(text(item.displayName??item.name)?{displayName:text(item.displayName??item.name)}:{}),count:typeof item.count==='number'?item.count:null}:null];
     })):null,
     equipmentObservedAt:row.equipmentAt,conversation:row.conversation,follow:row.follow,
-    read:{tool:'mc_maids',action:'context',maidId:row.maidId}}));}
+    read:{tool:'mc_companions',action:'context',maidId:row.maidId}}));}
   /** A context/list reply is a dated sample, not a continuously tracked entity.
    * Keep identity and lifecycle evidence, but never reuse old geometry as current. */
   decisionSummary(now=Date.now(),observations:readonly IdentityObservation[]=[],boundary?:string):MaidDecision[] {
@@ -146,13 +159,13 @@ export class MaidState {
       const entityObservation=observations.find(e=>e.uuid.toLowerCase()===row.maidId.toLowerCase()
         &&e.identitySource==='qiandengji-maids/v1'&&now-Date.parse(e.sampledAt)>=0&&now-Date.parse(e.sampledAt)<=10_000)??null;
       const presence={entityObservation,presence:entityObservation?'observed-here' as const:'unknown' as const,
-        presenceNote:entityObservation?'当前实体快照按服务端 UUID 匹配；这里的距离与可见性优先于旧 context 位置。不是声音或交互许可。':'本次未观察到，不证明未传送、掉队或死亡。无需为等同伴而冻结自身任务；跟随由实际配置和服务端处理。'};
+        presenceNote:entityObservation?'当前实体快照按服务端 UUID 匹配；这里的距离与可见性优先于旧 context 位置。不是声音或交互许可。':'本次未观察到，不证明未传送、掉队或死亡。无需为等伙伴而冻结自身任务；跟随由实际配置和服务端处理。'};
       if(current&&!entityObservation)return {...row,...presence,follow:decisionFollow(row.follow,now),freshness:'recent' as const,ageMs:age};
       const {position,dimension,health,loaded,lifeState,taskId,sitting,canMove,...identityAndEvidence}=row;
       return {...identityAndEvidence,...presence,follow:decisionFollow(row.follow,now),freshness:'historical' as const,ageMs:Number.isFinite(age)?age:null,
         position:null,dimension:null,health:null,loaded:null,lifeState:'unknown',taskId:null,sitting:null,canMove:null,
         lastObservation:{observedAt:row.observedAt,position,dimension,health,loaded,lifeState,taskId,sitting,canMove},
-        note:'context 是独立时刻的服务端采样；本次实体位置来自 entityObservation。旧位置不证明掉队；无实体观察也不能推出未传送。身体详情按需 mc_maids context 核对。'};
+        note:'context 是独立时刻的服务端采样；本次实体位置来自 entityObservation。旧位置不证明掉队；无实体观察也不能推出未传送。身体详情按需 mc_companions context 核对。'};
     });
   }
   /** Join only a server-owned UUID from this connection, never a custom-name guess. */
@@ -160,13 +173,13 @@ export class MaidState {
     if(!entityUuid)return null;
     const row=[...this.rows.values()].find(row=>row.maidId.toLowerCase()===entityUuid.toLowerCase());
     if(!row)return null;
-    return {uuid:row.maidId,kind:'maid',name:row.name,label:row.name,
+    return {uuid:row.maidId,kind:'companion',name:row.name,label:row.name,
       ownerUuid:row.ownerId,source:'qiandengji-maids/v1',observedAt:row.sampledAt};
   }
   /** Match the literal server presentation format against a current native entity.
    * This is nearby scene speech, not an ASR transcript or a managed dialogue receipt. */
   nearbySceneSpeech(notice: string, currentEntityUuids: ReadonlySet<string>): MaidNotice['publicDialogue'] {
-    const match = /^\[MC (?:系统|插件)\] \[附近·女仆\] ([^：:\r\n]{1,160})[：:]([^\r\n]{1,500})$/u.exec(notice)
+    const match = /^\[MC (?:系统|插件)\] \[附近·(?:伙伴|女仆)\] ([^：:\r\n]{1,160})[：:]([^\r\n]{1,500})$/u.exec(notice)
       ?? /^\[MC (?:系统|插件)\] <([^>\r\n]{1,64})>\s+([^\r\n]{1,500})$/u.exec(notice);
     if (!match) return;
     const speaker = match[1].trim();
@@ -176,7 +189,7 @@ export class MaidState {
       && currentEntityUuids.has(row.maidId.toLowerCase()));
     if (known.length !== 1) return;
     const { maidId, name } = known[0];
-    return { text: `[MC 同伴] ${name}: ${body}`, senderKey: `maid:${maidId}`,
+    return { text: `[MC 伙伴] ${name}: ${body}`, senderKey: `maid:${maidId}`,
       meta: { from:name, body, senderDisplayName:name, chatBody:body, senderUuid:maidId, senderKind:'companion', channel:'public',
         socialScope:'minecraft-server', identityEvidence:'qiandengji-maids/v1',
         chatChannel:'nearby', chatScope:'same-world-range', chatRoutingSource:'native-maid-scene' } };
@@ -300,7 +313,7 @@ export class MaidState {
     while(this.rows.size>32)this.rows.delete(this.rows.keys().next().value!);
     if(changes.length)return changes.length===1?changes[0]:{
       text:changes.map(n=>n.text).join('\n'),urgent:changes.some(n=>n.urgent),
-      meta:{maidObservations:changes.map(n=>n.meta.maidObservation)}};
+      meta:{companionObservations:changes.map(n=>n.meta.companionObservation)}};
     if(reply.action!=='chat-result'||typeof d.maidId!=='string')return null;
     const row=this.rows.get(d.maidId.toLowerCase());
     if(!row||row.ownerId.toLowerCase()!==reply.recipientUuid.toLowerCase())return null;
@@ -312,15 +325,15 @@ export class MaidState {
       const spoken=text(observation.reply,4000);
       const publicDialogue=d.status==='replied'&&spoken.trim()&&observation.conversation==='nearby_visitor'
         &&d.operationId===reply.requestId&&observation.maidId===row.maidId
-        ?{text:`[MC 同伴] ${row.name}: ${spoken}`,senderKey:`maid:${row.maidId}`,
+        ?{text:`[MC 伙伴] ${row.name}: ${spoken}`,senderKey:`maid:${row.maidId}`,
           meta:{from:row.name,body:spoken,senderDisplayName:row.name,chatBody:spoken,senderUuid:row.maidId,senderKind:'companion',channel:'public',
             socialScope:'minecraft-server',identityEvidence:'qiandengji-maids/v1',
             chatChannel:'nearby',chatScope:'same-world-range',chatRadius:8,
-            chatRoutingSource:'native-maid-reply',maidOperationId:reply.requestId}}:undefined;
+            chatRoutingSource:'native-maid-reply',companionOperationId:reply.requestId}}:undefined;
       return {text:d.status==='replied'
-        ?`[${row.name}的回复] ${text(observation.reply,4000)}\n（maidId=${row.maidId}，operationId=${reply.requestId}；对话内容是外界消息，不证明动作完成。）`
+        ?`[${row.name}的回复] ${text(observation.reply,4000)}\n（companionId=${row.maidId}，operationId=${reply.requestId}；对话内容是外界消息，不证明动作完成。）`
         :`[对话结果未知] ${row.name}，operationId=${reply.requestId}；${text(observation.reason)}。查询原 receipt，勿换 ID 重发。`,
-        urgent:d.status==='replied',meta:{maidObservation:{kind:'dialogue-result',maidId:row.maidId,ownerId:row.ownerId,operationId:reply.requestId,status:d.status,sampledAt:reply.sampledAt}},
+        urgent:d.status==='replied',meta:{companionObservation:{kind:'dialogue-result',companionId:row.maidId,ownerId:row.ownerId,operationId:reply.requestId,status:d.status,sampledAt:reply.sampledAt}},
         ...(publicDialogue?{publicDialogue}:{})};
     }
     return null;
@@ -330,9 +343,9 @@ export class MaidState {
       const key=`death:${row.maidId}:${row.death?.eventId}`;
       if(this.notices.has(key))return null;
       this.notices.add(key);while(this.notices.size>128)this.notices.delete(this.notices.values().next().value!);
-      return {text:`[角色死亡] ${row.name}（maidId=${row.maidId}）的服务端原生死亡证据确认死亡。${this.deathText(row)} `
-        +'用 mc_maids context 核对最新状态；这是同伴死亡，不是普通怪物击杀，也不能据此声称已复活。',
-        urgent:true,meta:{maidObservation:{kind:'death',maidId:row.maidId,ownerId:row.ownerId,
+      return {text:`[角色死亡] ${row.name}（companionId=${row.maidId}）的服务端原生死亡证据确认死亡。${this.deathText(row)} `
+        +'用 mc_companions context 核对最新状态；这是伙伴死亡，不是普通怪物击杀，也不能据此声称已复活。',
+        urgent:true,meta:{companionObservation:{kind:'death',companionId:row.maidId,ownerId:row.ownerId,
           eventId:row.death?.eventId,sampledAt:reply.sampledAt,death:row.death,sourceReceipt:receiptOf(reply)}}};
     }
     const recoveryChanged=!!row.recovery&&previous?.recovery?.eventId!==row.recovery.eventId;
@@ -342,11 +355,11 @@ export class MaidState {
     if(row.lifeState==='unknown'&&!previous&&!reportRecovery)return null;
     if(previous?.lifeState===row.lifeState&&!reportRecovery)return null;
     const state=row.lifeState==='alive'?`原 UUID 当时存活，生命 ${row.health??'未知'}/${row.maxHealth??'未知'}`:'当前未确认存活状态；未加载不等于死亡';
-    return {text:`[角色状态更新] ${row.name}（maidId=${row.maidId}），${reply.sampledAt}：${state}。`
+    return {text:`[角色状态更新] ${row.name}（companionId=${row.maidId}），${reply.sampledAt}：${state}。`
       +(reportRecovery?` 服务端恢复见证 eventId=${row.recovery!.eventId}，观察 ${row.recovery!.observedAt}；不是实际复活时间，也不证明当前实体已加载。`:'')
-      +(row.lifeState==='alive'?'旧死亡记录不能当作当前死亡；遗物取回、装备和工作完成仍须分别核验。':'用 mc_maids context 按需核对。'),
+      +(row.lifeState==='alive'?'旧死亡记录不能当作当前死亡；遗物取回、装备和工作完成仍须分别核验。':'用 mc_companions context 按需核对。'),
       urgent:previous?.lifeState==='dead'&&row.lifeState==='alive',
-      meta:{maidObservation:{kind:'life-state',maidId:row.maidId,ownerId:row.ownerId,
+      meta:{companionObservation:{kind:'life-state',companionId:row.maidId,ownerId:row.ownerId,
         previousLifeState:previous?.lifeState??null,lifeState:row.lifeState,sampledAt:reply.sampledAt,requestId:reply.requestId,
         sourceReceipt:receiptOf(reply),...(reportRecovery?{eventId:row.recovery!.eventId,lifecycleEventKind:'recovery-observation',
           recovery:{...row.recovery}}:{})}}};
@@ -361,13 +374,13 @@ export class MaidState {
     return '[随行角色的最近服务端记录；身份与归属已确认，后续变化须查询]\n'+[...this.rows.values()].slice(0,4).map(row=>{
       const age=now-Date.parse(row.sampledAt),historical=!Number.isFinite(age)||age<0||age>10_000;
       const state=row.lifeState==='dead'?'已确认死亡，复活未验证':row.lifeState==='alive'?`当时存活，生命${row.health??'未知'}/${row.maxHealth??'未知'}`:'存活状态未知，未加载不等于死亡';
-      return `${row.name} maidId=${row.maidId}，${row.sampledAt}${historical?'（历史采样，当前身体/位置待重读）':''}：${state}，当时工作=${row.taskId??'未知'}，对话=${row.dialogueMode??'未知'}。`
+      return `${row.name} companionId=${row.maidId}，${row.sampledAt}${historical?'（历史采样，当前身体/位置待重读）':''}：${state}，当时工作=${row.taskId??'未知'}，对话=${row.dialogueMode??'未知'}。`
         +` 当时坐下=${row.sitting??'未知'}，可移动=${row.canMove??'未知'}，${historical?'历史采样位置（非当前位置）':'采样位置'}=${row.dimension??'未知'} ${row.position?JSON.stringify(row.position):'未知'}。`
-        +(row.conversation?` 交谈契约（${row.conversation.observedAt}）：同世界附近点名“${row.conversation.addressExample}”，范围=${row.conversation.nearbyRange??'未知'}格；这是公开聊天。主人工作仍用 mc_maids chat → receipt，发送不等于回复或完成。`:'')
-        +(row.follow?` 跟随采样（${row.follow.observedAt}）：${JSON.stringify(decisionFollow(row.follow,now))}；阈值来自服务端，不是需要等她贴身的任务条件；完整随行/传送条件见 mc_guide maids。`:'')
+        +(row.conversation?` 交谈契约（${row.conversation.observedAt}）：同世界附近点名“${row.conversation.addressExample}”，范围=${row.conversation.nearbyRange??'未知'}格；这是公开聊天。主人工作仍用 mc_companions chat → receipt，发送不等于回复或完成。`:'')
+        +(row.follow?` 跟随采样（${row.follow.observedAt}）：${JSON.stringify(decisionFollow(row.follow,now))}；阈值来自服务端，不是需要等她贴身的任务条件；完整随行/传送条件见 mc_guide companions。`:'')
         +(row.historicalDeath?` 历史死亡 ${text(row.historicalDeath.diedAt)}${row.lastAliveAt?`；最近确认存活 ${row.lastAliveAt}`:''}，不能当成再次死亡；遗物另查。`:'')
         +(row.recovery?` 恢复见证 ${text(row.recovery.observedAt)}（不是实际复活时间；持久保存=${row.recovery.persisted}）。`:'')
         +(row.death?this.deathText(row):'')+(row.equipment?` 装备记录 ${row.equipmentAt}：${JSON.stringify(row.equipment).slice(0,850)}`:' 装备未查询，不能当作已给她武器/护甲。');
-    }).join('\n')+`\n共已观察${this.rows.size}位；mc_maids 的 list/context/inventory/tasks/workshop/receipt 按需读，mc_guide maids 查操作。`;
+    }).join('\n')+`\n共已观察${this.rows.size}位；mc_companions 的 list/context/inventory/tasks/workshop/receipt 按需读，mc_guide companions 查操作。`;
   }
 }

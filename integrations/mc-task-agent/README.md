@@ -31,7 +31,7 @@ corepack pnpm --dir $extensions add $world
 
 独立验包时，在消费项目使用与 Cortico 相同的 `node --import tsx` 加载入口。Node 24 内置的类型剥离不支持直接执行 `node_modules` 里的 TypeScript 文件。
 
-宿主从自己的可信代码传入实现 `agent-mc-body/v1` 的 Numen 或车万女仆适配器。宿主已有的 `context` 和 `host` 使用 Cortico World API 6。服务器 ID 与身体 ID 必须与适配器返回的身份相同。使用自定义服地址和账号划分本地档案，实际连接由适配器建立。无需再次登录，配置文件也不会加载模块。
+宿主从自己的可信代码传入实现 `agent-mc-body/v1` 的 Numen 或伙伴适配器。宿主已有的 `context` 和 `host` 使用 Cortico World API 6。服务器 ID 与身体 ID 必须与适配器返回的身份相同。使用自定义服地址和账号划分本地档案，实际连接由适配器建立。无需再次登录，配置文件也不会加载模块。
 
 ```ts
 import { createMinecraftTaskWorld } from 'cortico-world-mc-task-agent';

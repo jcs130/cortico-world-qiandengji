@@ -106,7 +106,7 @@ it('keeps an outstanding cooperation certificate separate from a dungeon result 
  expect(r.examContinuity(r.facts(none,1201),[])).toContain('本场考证，晋级另核');
  expect(r.examContinuity(r.facts(none,1201),[])).toContain('任选一项');
  const tower={kind:'task',text:'二人小队通关试炼塔一层，补全守约协作考试的 party_clear 与 rescue 证明',at:1100};
- expect(r.rejection(tower,'milestone',none,'冷却结束后同场开试炼，组队通关一层',undefined,1201)).toContain('女仆可同行');
+ expect(r.rejection(tower,'milestone',none,'冷却结束后同场开试炼，组队通关一层',undefined,1201)).toContain('伙伴可同行');
  expect(r.rejection(tower,'done',none,undefined,undefined,1201)).toContain('同层存活');
  expect(r.rejection({kind:'task',text:'查询守约协作考试条件'},'done',none,undefined,undefined,1201)).toBeNull();
  expect(r.rejection(tower,'milestone',none,'补给到达平台',undefined,1201)).toBeNull();

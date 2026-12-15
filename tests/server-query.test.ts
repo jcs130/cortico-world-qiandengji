@@ -320,13 +320,15 @@ it('dispatches only the exact party read on the independent query lane and keeps
   Object.assign(engine,{queryServer:read,rosterGuard:guard});
   const tool=engine.tools().find(t=>t.name==='mc_command')!;
   const run=(command:string,signal=new AbortController().signal)=>tool.handler({action:'run',command},{signal} as never);
-  for(const cmd of ['/mycli social party status --json','/mycli social party status']){
+  const reads=['/mycli social party status --json','/mycli social party status','/mycli guild party info --json',
+    '/mycli guild party list','/party info','/vortexrpg:party info'];
+  for(const cmd of reads){
     expect(await run(cmd)).toEqual({text:'roster'});
   }
-  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(reads.length);
   expect(read).toHaveBeenCalledWith({query:'party.status',arguments:[]},expect.any(AbortSignal));
-  for(const cmd of ['/mycli social party gather arena','/mycli social party kick Guest','/mycli social party status --json extra'])
+  for(const cmd of ['/mycli social party gather arena','/mycli social party kick Guest','/mycli social party status --json extra','/party info other','/party invite Guest','/party kick Guest'])
     expect(await run(cmd)).toMatchObject({failed:true,data:{terminal:true,sent:false}});
   await expect(run('/mycli social party status',AbortSignal.abort())).rejects.toThrow();
-  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(reads.length);
 });
