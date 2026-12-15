@@ -51,6 +51,7 @@ export class Cooperation {
     this.intent.bind(dir,owner,Date.now());
   }
   reset(){
+    this.intent.resetRule();
     this.roster=undefined;this.assembly=undefined;this.rally=undefined;
     this.preparation=undefined;this.departure=undefined;this.platform=undefined;
   }
