@@ -161,3 +161,18 @@ test('alternating scans retire only on confirmed repeats, never on fresh reads, 
   assert.equal(g.record(previous,'a',{},sample,1008),false);
   assert.equal(g.record(g.epoch,'a',{},sample,50000),false);
 });
+
+test('a combat burst rotates only the next brief disclosure, without claiming unchanged results',()=>{
+  const g=new ObservationDisclosure();
+  const sample={summaryPoll:'active_combat',query_anchor:[1,2,3],status:'complete',mode:'summary',changed:true};
+  const take=(patch={},args={mode:'summary'})=>g.record(g.epoch,'s',args,{...sample,...patch},5000);
+  assert.equal(take(),false);
+  assert.equal(g.available(6100),false);
+  assert.equal(g.available(6500),true);
+  g.reset();
+  for(const patch of [{next_safe_read:{}},{readout:{continuationAvailable:true}},{summaryPoll:null},{status:'blocked'}]){
+    take(patch);assert.equal(g.available(5100),true);
+  }
+  take({},{mode:'sites'});assert.equal(g.available(5100),true);
+  take();g.reset();assert.equal(g.available(5001),true);
+});

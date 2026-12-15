@@ -1012,10 +1012,11 @@ const definition = (hostBody?: HostBody) => ({
                 && (ctx.role === 'user' || ctx.role === 'operator')) {
               instance.holdIdleWake?.();
             }
-            // Release a
-            // dynamic SDK boundary after its failed receipt so official Cortico
-            // can read the evidence and correct the next tool call.
-            if (turnId && reply.control?.endTurnRequested) await closeDecisionTurn(instance);
+            // The SDK can attach an independent call to an already open turn.
+            // A delayed receipt must never close a newer decision.
+            const receiptTurn = reply.control?.turnId ?? turnId;
+            if (reply.control?.endTurnRequested && receiptTurn && receiptTurn === instance.turnId
+                && (!turnId || turnId === receiptTurn)) await closeDecisionTurn(instance);
             const facts = communication ? null : body.status().facts;
             if (tool.name === 'mc_memory' && !reply.failed) instance.notifyBodyPlan?.(facts);
             const receivedScope = communication ? undefined : observedScope(instance.scope, facts);
