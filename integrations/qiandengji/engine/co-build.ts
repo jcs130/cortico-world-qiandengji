@@ -106,14 +106,14 @@ export class CoBuild {
       at:[check.x,check.y,check.z],status:check.status,checkedAt:now};
   }
   observePayload(channel:unknown,data:unknown,now=Date.now()){
-    if(channel===PROTECTION_CHANNEL)this.protection(parseProtectReply(data,channel),now);
+    if(channel===PROTECTION_CHANNEL)this.protection(parseProtectReply(data,channel,now),now);
   }
   /** Called only by the core's trusted server feedback path. Old guild events
    * lack coordinates. Preserve that uncertainty: never credit by category. */
   observe(text:string,now=Date.now()){
     if(this.broken||text.length>8192)return;
-    if(text.startsWith('MC_PROTECT ')){
-      this.protection(parseProtectReply(text),now);
+    if(/^MC_PROTECT(?:ION)? /u.test(text)){
+      this.protection(parseProtectReply(text,undefined,now),now);
       return;
     }
     const m=/^MC_(LAND_ACCESS|GUILD_CHEST_EVENT) (\{[^\n\r]*\})$/.exec(text);

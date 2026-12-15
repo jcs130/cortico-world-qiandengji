@@ -159,3 +159,17 @@ it('rejects a stale review and a survey from a different blueprint or anchor',()
  reply('验收通过 '+token);
  expect(run('credit',{},410000).data?.signed).toEqual([]);
 });
+
+it('tracks a current read-only protection reply for the exact anchor only',()=>{
+ const {book,run}=setup();
+ const cell={action:'place',status:'allow_likely',world,x:1,y:62,z:5,
+   schemaVersion:1,readOnly:true,allowed:true,observedAt:1200};
+ const report=(patch:object)=>book.observe('MC_PROTECTION '+JSON.stringify({...cell,...patch}),1200);
+ for(const patch of [{x:2},{action:'break'},{readOnly:false},{observedAt:-9000},{world:'minecraft:other'}]){
+   report(patch);
+   expect(run('status').data?.anchorOnly).toBe('unknown');
+ }
+ report({});
+ expect(run('status').data?.anchorOnly).toBe('allow_likely');
+ expect(run('status',{},40000).data?.anchorOnly).toBe('unknown');
+});

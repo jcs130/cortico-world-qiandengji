@@ -99,14 +99,17 @@ const normDimension = (s: string): string => s.replace(/^minecraft:/, '');
 const keyOf = (action: ProtectAction, dimension: string, cell: ProtectCell): string =>
   `${action}|${normDimension(dimension)}|${cell.x},${cell.y},${cell.z}`;
 
-/** 不把任意系统 JSON 当成保护回执；必须有 MC_PROTECT 前缀或指定插件通道。 */
-export function parseProtectReply(raw: unknown, channel?: string): ProtectReply | null {
+/** MC_PROTECTION v1 shares its prefix with live denials. Only parse single-cell preflights here. */
+export function parseProtectReply(raw: unknown, channel?: string, now = Date.now()): ProtectReply | null {
   let text: string;
   if (typeof raw === 'string') text = raw;
   else if (raw instanceof Uint8Array) text = Buffer.from(raw).toString('utf8');
   else if (raw && typeof raw === 'object' && 'toString' in raw) text = String(raw);
   else return null;
-  if(text.length>32769||channel!==PROTECTION_CHANNEL&&!text.startsWith(PREFIX+' '))return null;
+  if (text.length > 32769) return null;
+  const modern = text.startsWith('MC_PROTECTION ');
+  if (channel !== PROTECTION_CHANNEL && !modern && !text.startsWith(PREFIX + ' ')) return null;
+  if (modern && !text.startsWith('MC_PROTECTION {')) return null;
   const start = channel === PROTECTION_CHANNEL ? text.indexOf('{') : PREFIX.length;
   if (start < 0) return null;
   const jsonStart = text.indexOf('{', start);
@@ -116,7 +119,16 @@ export function parseProtectReply(raw: unknown, channel?: string): ProtectReply 
   catch { return null; }
   // Live cancellation events must go through the authenticated, world-
   // scoped path, never this legacy single-cell preflight parser.
-  if(!obj||typeof obj!=='object'||obj.eventId!==undefined&&obj.kind==='building'&&obj.readOnly===false)return null;
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj) || obj.eventId !== undefined
+    || obj.readOnly === false || obj.kind === 'building' || obj.cancelled !== undefined) return null;
+  const current = modern || (channel === PROTECTION_CHANNEL && obj.readOnly === true);
+  if (current) {
+    if (obj.schemaVersion !== 1 || obj.readOnly !== true || typeof obj.world !== 'string' || !obj.world.trim()
+      || obj.kind !== undefined || obj.targets !== undefined || obj.coordinates !== undefined) return null;
+    const at = obj.observedAt;
+    if (at !== undefined && (typeof at !== 'number' || !Number.isSafeInteger(at)
+      || at < now - TIMEOUT_MS - 1000 || at > now + 2000)) return null;
+  }
   const action = obj.action;
   const status = obj.status;
   const dimension = obj.dimension ?? obj.world;
@@ -132,7 +144,7 @@ export function parseProtectReply(raw: unknown, channel?: string): ProtectReply 
     || ![x, y, z].every(Number.isSafeInteger)) return null;
   // Legacy MC_PROTECT uses status only. Contradictions invalidate any earlier positive reading.
   const conflict = Object.hasOwn(obj, 'allowed') && obj.allowed !== (status === 'allow_likely');
-  return { action, dimension: normDimension(dimension), x, y, z, status: conflict ? 'unknown' : status,
+  return { action, dimension: normDimension(dimension), x, y, z, status: current ? landAccessStatus(obj) : conflict ? 'unknown' : status,
     reason: typeof obj.reason === 'string' ? obj.reason : '' };
 }
 
@@ -157,12 +169,19 @@ export class AgentFriendProtection {
   private nextCommandAt = 0;
 
   constructor(private readonly bot: ProtectBot, private readonly onReply?: (reply: ProtectReply) => void) {
+    // A preflight may arrive on both channels. Unsolicited or mismatched replies
+    // must not populate the navigation cache or satisfy a later request.
+    const receive = (reply: ProtectReply | null) => {
+      if (reply && this.waiting?.key === keyOf(reply.action, reply.dimension, reply)) this.accept(reply);
+    };
     bot.on('message', (message: unknown, position: string, sender?:string) => {
       if (position !== 'system'||sender&&!/^0{8}-0{4}-0{4}-0{4}-0{12}$/u.test(sender)) return;
-      this.accept(parseProtectReply(message));
+      const line = message as { translate?: string; json?: { translate?: string } } | null;
+      if (/^(?:chat\.type\.|commands\.message\.display\.)/u.test(line?.translate ?? line?.json?.translate ?? '')) return;
+      receive(parseProtectReply(message));
     });
     bot._client?.on('custom_payload', (packet: { channel?: string; data?: unknown }) => {
-      if (packet?.channel === PROTECTION_CHANNEL) this.accept(parseProtectReply(packet.data, PROTECTION_CHANNEL));
+      if (packet?.channel === PROTECTION_CHANNEL) receive(parseProtectReply(packet.data, PROTECTION_CHANNEL));
     });
   }
 
