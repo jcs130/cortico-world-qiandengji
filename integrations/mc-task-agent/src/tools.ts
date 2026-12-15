@@ -55,6 +55,8 @@ const discoveryDescriptions: Record<string, string> = {
   mc_knowledge: 'source:all searches skills, guides, memories and methods. Details by ID.',
   mc_memory: 'remember kind, summary, content, source at top level. summary<=180, content<=6000. source:{"kind":"agent_note"} or user_report with speaker+reference or hypothesis. topic only for help. Avoid repeat writes.',
   mc_social: 'View/edit contacts, aliases and notes.',
+  mc_queue: 'Missing receipts only, read once per turn. {} summary, taskId for the original in this world, detail:"full" for latest. Wait for task events. Do not poll or resubmit.',
+  mc_svc: 'Native SVC. {} handshake. After UDP auth upload(audio_handle,requestId?) PCM16 WAV 0.1–30s. songs lists vocals, perform(trackId,requestId) async, status/cancel by requestId. Speech takes priority. No body lease. sent only confirms UDP writes. Use mc_voice for speech.',
   mc_map: 'List/mark ≤24 landmarks (set:[{name,pos,kind(家/床/箱/工作站/危险区/资源点/门户/农田/地标),note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list.',
   mc_analyze: 'Async view, blueprint, battle, diagnose, script (deep JS), status, cancel.',
   mc_options: 'Read intent:inspire for varied activities, explore for frontiers, travel for access.',
