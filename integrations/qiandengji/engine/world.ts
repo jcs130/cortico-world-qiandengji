@@ -202,6 +202,10 @@ protected readonly trialSearch = new TrialSearchState();
 
   protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal):Promise<ToolOutcome>{
     const result=await super.queryServer(args,signal);
+    if(args.query==='trial.status' && this.trialSearch?.predatesStart(result.data)){
+      return {text:'开场前的缓存回执已失效，服务器已通知开场。勿重发开场或登记进度，待本场状态更新后再查 trial.status。',
+        data:{requestId:result.data?.requestId,query:'trial.status',reused:true,stale:true,goal_completed:false}};
+    }
     if(!result.failed&&result.data?.phase==='replied'&&args.query==='housing.status'){
       const home=this.housing.brief(this.housingViewer());
       if(home)return {...result,text:home+'\n'+result.text};

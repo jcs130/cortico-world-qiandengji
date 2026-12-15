@@ -153,7 +153,27 @@ export class RpgProgress {
   private contracts=new GuildContracts();
   // Cleared floors are historical evidence. Never project a past room as
   // currently occupied, or infer earlier clears from the current floor.
-  private trialProof?:{scope:string;revision:number;reached:number;at:number;cleared:Map<number,number>};
+  private trialProof?:{scope:string;revision:number;reached:number;at:number;cleared:Map<number,number>;settled?:boolean;win?:Progress};
+  // An arena teleport clears room state. A matching personal settlement is
+  // still usable by its *already bound* goal, never for a new attempt.
+  private settleTrial(text:string,username:string,now:number){
+    const proof=this.trialProof;
+    if(!proof||proof.settled||now<proof.at||now-proof.at>=600000)return;
+    let v:unknown;
+    try{v=JSON.parse(text.slice('MC_TRIAL_RESULT '.length));}catch{return;}
+    if(!obj(v)||v.schemaVersion!==1||v.activityType!=='trial_tower'||v.recipient!==username||
+      v.worldKey!==undefined&&v.worldKey!==this.world||typeof v.run!=='string'||
+      attemptScope(this.world,'trial','trial_tower',v.run)!==proof.scope||
+      !Number.isSafeInteger(v.revision)||Number(v.revision)<=proof.revision||
+      !Number.isSafeInteger(v.floor)||Number(v.floor)<proof.reached||Number(v.floor)>256)return;
+    if(!(v.status==='completed'&&['won','lost','aborted'].includes(String(v.outcome))
+      ||v.status==='cancelled'&&v.outcome==='failed'))return;
+    proof.settled=true;
+    if(v.status==='completed'&&v.outcome==='won'&&v.reason==='cleared'){
+      proof.win={kind:'trial',id:'trial_tower',runId:v.run,floor:Number(v.floor),phase:'won',
+        expiresAt:null,observedAt:now,blockedBy:null,next:null,reward:'unknown',verified:true};
+    }
+  }
   noteTrialFloor(sample:Trial){
     if(!this.world||!this.subject||!('run' in sample)||!sample.fresh||!sample.active||!sample.participant||
       !sample.run||sample.revision===null||sample.floor<1||sample.floor>256||
@@ -161,7 +181,7 @@ export class RpgProgress {
       !['MC_TRIAL_STATE','MC_DUNGEON status'].includes(sample.source))return;
     const scope=attemptScope(this.world,'trial','trial_tower',sample.run);
     const old=this.trialProof;
-    if(old&&(old.at>sample.observedAtMs||old.scope===scope&&old.revision>sample.revision))return;
+    if(old&&(old.at>sample.observedAtMs||old.scope===scope&&(old.settled||old.revision>sample.revision)))return;
     const cleared=old?.scope===scope?old.cleared:new Map<number,number>();
     if(sample.floorCleared&&sample.remainingMobs===0)cleared.set(sample.floor,sample.observedAtMs);
     else if(sample.remainingMobs!==null&&sample.remainingMobs>0)cleared.delete(sample.floor);
@@ -222,6 +242,7 @@ export class RpgProgress {
     if(!this.world||!uuid||!username||text.length>65536)return;
     if(this.subject&&this.subject!==uuid){const world=this.world;this.reset();this.bind(world);}
     this.subject=uuid;
+    if(text.startsWith('MC_TRIAL_RESULT '))this.settleTrial(text,username,now);
     if(text.startsWith('MC_DUNGEON_START ')&&text.split(/\s+/u).includes('recipient='+username))this.trialProof=undefined;
     if(!text.startsWith('MC_')||text.startsWith('MC_GUILD_DELIVERY ')){
       const delivered=this.contracts.notice(text,now,uuid,this.world);
@@ -568,6 +589,13 @@ export class RpgProgress {
         return 'canStart:true 只证明可开场。请将其他验收条件拆为独立步骤，分别核对。';
       }
     }
+    if(kind==='trial'&&action==='milestone'&&checkpoint&&
+       /开新一轮冲层|开新一轮试炼|已确认入场|已进入试炼塔|已参赛|participant\s*[:=]+\s*true|\bactive\b.{0,16}floor\s*>\s*0/iu.test(
+        [checkpoint.do,checkpoint.judgment,checkpoint.claim].join(' '))){
+      const active=this.scope(goal,trial,now);
+      if(!active||binding&&binding!==active)
+        return '尚未核实本人参加本场试炼。开场前查询不足以确认入场，等服务器开场后查 mc_query trial.status。已发出的开场命令勿重发。';
+    }
     const claim=kind==='trial'?trialOrdinals(checkpoint?[text,checkpoint.judgment].join(' '):text):text;
     const floorClaim=kind==='trial'&&/清场|过关|清怪|清空|通关|清完|清第|打通|已过第|击败|击杀|亲手|领奖|奖励|\bfloorCleared\s*[:=]+\s*true\b/iu.test(claim);
     const requested=kind==='trial'?Array.from(claim.matchAll(/(?:第|到|至|清)\s*(\d+)\s*层|\bfloor\s*[:=]+\s*(\d+)/giu),m=>Number(m[1]??m[2])):[];
@@ -580,12 +608,18 @@ export class RpgProgress {
         return null;
       }
     }
-    const row=this.match(goal,trial,now);
+    let row=this.match(goal,trial,now);
+    const proof=this.trialProof, win=proof?.win;
+    if(kind==='trial'&&proof&&win&&binding===proof.scope&&goal.at!==undefined&&goal.at<=win.observedAt&&
+       now>=win.observedAt&&now-win.observedAt<600000&&(!row||row.runId===win.runId&&['active','floor_clear'].includes(row.phase))){
+      // Keep facts(), scope() and current action eligibility strictly live.
+      if(/组队|协作|同场|同行|队友|奖励|证书|交付|个人击杀/u.test(claim))return '整场通关不能证明协作、领取或其他额外条件。';
+      row=win;
+    }
     const query=kind==='trial'?'trial.status':kind==='exam'?'guild.exam.status':
       kind==='dungeon'&&row?'dungeon.status '+row.id:'journal';
     const reject=(why:string)=>why+'。先查 mc_query '+query+'，按原任务和场次核对，不能把完成一步、历史成绩或已提交当验收。';
     if(kind==='trial'){
-      const proof=this.trialProof;
       const repair=trialRepair(this.world,goal,binding,row);
       if(repair)return repair;
       if(/击败|击杀|打败|亲手|补刀|单杀/u.test(claim))return reject('本层回执不证明个人击杀归属。仅清场可按真实条件修订原步骤');

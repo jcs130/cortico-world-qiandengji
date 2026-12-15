@@ -190,3 +190,16 @@ it('rejects stale or unrelated transitions, expires trial mode and honours perso
  s.observe('MC_TRIAL_RESULT '+JSON.stringify({...terminal,run:trialRun,revision:4}),'me',183010);
  expect(s.inRoom(183011)).toBe(false);
 });
+
+it('keeps a reused pre-entry read from being treated as fresh participant evidence',()=>{
+  const s=new TrialSearchState();
+  const receipt={phase:'replied',reused:true,endedAt:new Date(1000).toISOString()};
+  s.observe('MC_DUNGEON_START recipient=other run=run-a revision=1 floor=1','self',1100);
+  expect(s.predatesStart(receipt)).toBe(false);
+  s.observe('MC_DUNGEON_START recipient=self run=run-b revision=1 floor=1','self',1200);
+  expect(s.predatesStart(receipt)).toBe(true);
+  expect(s.predatesStart({...receipt,reused:false})).toBe(false);
+  expect(s.predatesStart({...receipt,endedAt:new Date(1300).toISOString()})).toBe(false);
+  s.reset();
+  expect(s.predatesStart(receipt)).toBe(false);
+});
