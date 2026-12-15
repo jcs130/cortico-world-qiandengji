@@ -1017,3 +1017,24 @@ it('does not retry ambiguous mode deliveries, and never writes on an inhibited c
   expect(chat).toHaveBeenCalledOnce();
   expect(enqueue).not.toHaveBeenCalled();
 });
+
+it('corrects companion identity before a missing-player-name diagnostic, without replacing an active task',async()=>{
+  const {engine,port,enqueue}=workshopEngine(async()=>{throw Error('unexpected read')});
+  const chat=vi.fn(),bot={player:{uuid:owner},game:{dimension:'overworld'},players:{},chat,registry:{entitiesByName:{wolf:{}}}};
+  Object.assign(engine,{bridge:{connected:true,bot},maids:{addresses:()=>[{name:'Ally',maidId:id},{name:'wolf',maidId:'22222222-2222-4222-8222-222222222222'}]},
+    extensionPositionVoiceIdentity:()=>undefined});
+  const tool=engine.tools().find(t=>t.name==='mc_do')!;
+  const call=(step:unknown)=>tool.handler({queue:'afterCheckpoint',steps:[{skill:'look',yaw:0},step]},{role:'test',log:nullLogger()});
+  for(const step of [{skill:'follow',companionId:id},{skill:'follow',target:'Ally',timeoutMs:9000},
+    {skill:'goto_player',target:id},{skill:'goto_player',maidId:id}]){
+    const out=await call(step);
+    expect(out).toMatchObject({failed:true,data:{status:'not_dispatched',code:'COMPANION_NOT_PLAYER',step:2,sent:false,terminal:true}});
+    expect(String((out as {text:string}).text)).toMatch(/第 2 步未受理.*mc_companions follow.*companionId.*requestId.*同世界.*goto/);
+    expect(JSON.stringify(out)).not.toMatch(/maidId|女仆|要 name/u);
+  }
+  expect(chat).not.toHaveBeenCalled();expect(port.request).not.toHaveBeenCalled();expect(enqueue).not.toHaveBeenCalled();
+  for(const step of [{skill:'follow',target:'wolf'},{skill:'follow',target:'Unknown'},{skill:'goto_player',target:{name:'Ally'}}])
+    expect(await call(step)).not.toMatchObject({data:{code:'COMPANION_NOT_PLAYER'}});
+  Object.assign(bot.players,{Ally:{uuid:owner}});
+  expect(await call({skill:'follow',target:'Ally'})).not.toMatchObject({data:{code:'COMPANION_NOT_PLAYER'}});
+});

@@ -54,6 +54,12 @@ import { TacticalMinecraftWorld, COMBAT_TACTIC_TOOL, BATTLEFIELD_CHANNEL } from 
 export const SERVER_QUERY_DECLARATION = serverQueryTool(QIANDENGJI_SERVER_QUERIES);
 const isAmbientMaidCaption = (body: unknown) => typeof body === 'string'
   && /^这只[^，。！？?!\r\n]{1,120}倒下了，干得漂亮！$/u.test(body);
+function companionMovementHint(index:number,skill:'follow'|'goto_player') {
+  return '第 '+(index+1)+' 步未受理。目标是伙伴，'+skill+' 不能按伙伴显示名找玩家。'
+    +'让伙伴跟我走用 mc_companions follow，传 companionId 和新 requestId；已提交先查原编号。'
+    +'我要去伙伴身边则查 nearby 或 context，核实同世界的当前位置后再 goto。原任务保留。';
+}
+
 function isCompanionMode(action:string):boolean {
   return action==='follow'||action==='stay'||action==='sit';
 }
@@ -962,6 +968,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }))return;
     return isCompanion||projection?'companion':'unknown-uuid';
   }
+  private isCompanionTarget(name:unknown):boolean{
+    if(typeof name!=='string'||!name.trim())return false;
+    const types=this.bridge?.bot?.registry?.entitiesByName;
+    return !Object.hasOwn(types??{},name.trim().toLowerCase())&&this.companionAddressKind(name)==='companion';
+  }
   private companionAddressIssue(to:unknown){
     const kind=this.companionAddressKind(to);
     if(!kind)return;
@@ -997,6 +1008,21 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   override tools(): ToolDef[] {
     return super.tools().map((tool):ToolDef=>{
+      if(tool.name==='mc_do')return {...tool,handler:async(args,ctx)=>{
+        // A malformed companion step never reaches extensionAdmission. The
+        // generic "supply a player name" correction would create a second miss.
+        if(this.bridge?.connected&&Array.isArray(args.steps)){
+          for(const [index,step] of args.steps.entries()){
+            if((step?.skill!=='follow'&&step?.skill!=='goto_player') || (typeof step.name==='string' && step.name.trim()))continue;
+            const explicitId=step.companionId??step.maidId;
+            if(!(typeof explicitId==='string'&&explicitId.trim())&&!this.isCompanionTarget(step.target))continue;
+            ctx.signal?.throwIfAborted();
+            return {failed:true,text:companionMovementHint(index,step.skill),
+              data:{status:'not_dispatched',code:'COMPANION_NOT_PLAYER',step:index+1,sent:false,terminal:true,retryable:false}};
+          }
+        }
+        return tool.handler(args,ctx);
+      }};
       if(tool.name==='mc_query_receipt')return {...tool,handler:async(args,ctx)=>{
         const out=await tool.handler(args,ctx);
         return typeof out==='string'?out:displayQuery(out);
@@ -2102,11 +2128,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if(step.skill==='follow'||step.skill==='goto_player'){
         // Do not turn a display name into a player meeting or interrupt the
         // active task. A real player or a registered entity type may share it.
-        const types=this.bridge?.bot?.registry?.entitiesByName;
-        if(!Object.hasOwn(types??{},step.name.toLowerCase())&&this.companionAddressKind?.(step.name)==='companion')
-          return '第 '+(index+1)+' 步未受理。目标是伙伴，'+step.skill+' 不能按伙伴显示名找玩家。'
-            +'让伙伴跟我走用 mc_companions follow，传 companionId 和新 requestId；已提交先查原编号。'
-            +'我要去伙伴身边则查 nearby 或 context，核实同世界的当前位置后再 goto。原任务保留。';
+        if(this.isCompanionTarget?.(step.name)) return companionMovementHint(index,step.skill);
       }
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
       const denied = command && (this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
