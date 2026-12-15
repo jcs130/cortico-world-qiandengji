@@ -4,7 +4,18 @@ import {dirname,join} from 'node:path';
 import {guildContractReleased} from './guild-contracts.ts';
 
 type Row=Record<string,unknown>;
-type Goal={text:string;at?:number;resumedAt?:number;status?:string;slot:number};
+type Goal={text:string;target?:string|null;at?:number;resumedAt?:number;status?:string;slot:number};
+function activeTrialContract(row:Row,at:number){
+  if(row.state!=='active'||row.phase!=='active'||row.journalState!=='in_progress'||
+      row.readOnly!==true||row.available===false||typeof row.sourceId!=='string'||!/^[-\w.:]{1,96}$/u.test(row.sourceId)||
+      !Number.isSafeInteger(row.remaining)||Number(row.remaining)<=0||!Number.isSafeInteger(row.progress)||
+      Number(row.progress)<0||!Number.isSafeInteger(row.target)||row.remaining!==Number(row.target)-Number(row.progress))return false;
+  const until=row.expiresAt??row.deadlineAt;
+  if(until!=null&&(!Number.isSafeInteger(until)||Number(until)<=at))return false;
+  if(row.acceptedAt!=null&&(!Number.isSafeInteger(row.acceptedAt)||Number(row.acceptedAt)>at+5000))return false;
+  return row.runId===undefined?row.taskKey===row.itemId:
+    typeof row.runId==='string'&&/^[-\w.:]{1,96}$/u.test(row.runId)&&row.taskKey===row.itemId+':'+row.runId;
+}
 type Invitation={account:string;at:number;sent:boolean};
 type Intent={accepted?:number;observed?:number;firstFloor?:boolean;maid?:number;invitation?:Invitation};
 const windowMs=180_000;
@@ -22,10 +33,26 @@ const practice=(g:Goal)=>active(g)&&!/(?:委托|守约协作|组队|party_clear)
 export class TrialIntent {
   static readonly replyWindow=windowMs;
   private state:Intent={};
+  // This permission is stricter and shorter lived than the persisted
+  // commitment. Never infer credit or party membership from a planning rule.
+  private rule?:{id:string;at:number;until:number;floor:number;route:'companion'|'teammate'|'novice'};
+  resetRule(){this.rule=undefined;}
+  private freshRule(now:number){
+    const r=this.rule;
+    if(r&&r.at<=now&&now<r.until)return r;
+  }
+  ruleHint(now:number){
+    const r=this.freshRule(now);
+    if(!r)return;
+    return '本人委托 contract:'+r.id+' · 试炼第'+r.floor+'层。'+(r.route==='companion'
+      ?'玩家同场或伙伴参战路线。选伙伴就在该目标注明「伙伴参战」。绑定伙伴须同室存活、32格内，接单后本人或伙伴有效伤怪并共同清层。查本人日志的 partyProof、trialRoom 和交付状态。'
+      :r.route==='novice'?'需符合条件的新人玩家，伙伴不能替代。':'需玩家队友，伙伴不能替代。');
+  }
   private key?:string;
   private file?:string;
   bind(dir:string,owner:string,now:number){
     if(this.key===owner)return;
+    this.resetRule();
     this.key=owner;
     this.state={};
     this.file=dir?join(dir,'trial-intent-'+createHash('sha256').update(owner).digest('hex')+'.json'):undefined;
@@ -62,7 +89,7 @@ export class TrialIntent {
     if(!needed&&this.state.accepted===undefined)return;
     this.state.accepted=needed?(newAttempt?at:this.state.accepted??at):undefined;
     this.state.firstFloor=needed&&(firstFloor||!newAttempt&&this.state.firstFloor);
-    if(!needed||newAttempt)this.state.maid=undefined;
+    if(!needed||newAttempt){this.state.maid=undefined;this.resetRule();}
     this.state.observed=needed?at:undefined;
     this.save();
   }
@@ -73,7 +100,8 @@ export class TrialIntent {
   // Called only for validated, fresh self journal pages. A team contract can
   // lack a runId. Its missing conditions still constrain *planning*.
   journal(page:Row,at:number,world:string,uuid:string){
-    if(!['mine','all','guild'].includes(String(page.filter)))return;
+    if(!['mine','all','guild'].includes(String(page.filter))||page.subjectUuid!==uuid||page.scope!=='self'||
+       page.readOnly!==true||at<(this.state.observed??0))return;
     const items=page.items as Row[];
     const contracts=items.filter(r=>r.group==='guild'&&r.sourceSystem==='contract'&&r.itemId==='contract:'+r.sourceId
       &&(!r.worldKey||r.worldKey===world)&&(!r.subjectUuid||r.subjectUuid===uuid)
@@ -81,13 +109,30 @@ export class TrialIntent {
     const row=contracts[0],counts=page.counts as Row|undefined;
     if(!items.some(r=>r.sourceSystem==='contract')&&page.filter==='mine'&&page.pages===1&&counts?.sourcesPending===0&&items.length===counts.accepted)
       this.contract(false,at);
-    if(contracts.length!==1)return;
-    if(row.journalState==='ready_to_claim'||row.journalState==='ready_to_turn_in'||row.remaining===0)this.contract(false,at);
-    else if(row.state==='active'&&Array.isArray(row.missingConditions)&&row.missingConditions.some(x=>typeof x==='string'&&playerRule(x)))
+    if(contracts.length!==1){
+      if(contracts.length>1)this.resetRule();
+      return;
+    }
+    if(row.journalState==='ready_to_claim'||row.journalState==='ready_to_turn_in'||row.remaining===0){
+      this.contract(false,at);return;
+    }
+    // Only an active self entry on the mine page may loosen the old
+    // two-player constraint. A conflicting or legacy entry revokes it.
+    if(page.filter==='mine'||row.sourceId!==this.rule?.id)this.resetRule();
+    const floor=row.requiredFloor,code=row.partyRequirement;
+    if(page.filter==='mine'&&activeTrialContract(row,at)&&Number.isSafeInteger(floor)&&Number(floor)>0&&
+       (code==='teammate_or_companion_combat'||code==='teammate'||code==='novice_teammate')){
+      this.contract(true,at,false,Number(floor)<7);
+      const allow=code==='teammate_or_companion_combat'&&row.companionEligible===true;
+      const until=Math.min(at+120_000,Number(row.expiresAt??row.deadlineAt??Infinity));
+      this.rule={id:String(row.sourceId),at,until,floor:Number(floor),route:allow?'companion':code==='novice_teammate'?'novice':'teammate'};
+    }else if(row.state==='active'&&Array.isArray(row.missingConditions)&&row.missingConditions.some(x=>typeof x==='string'&&playerRule(x)))
       this.contract(true,at,false,row.missingConditions.some(x=>typeof x==='string'&&fromFirst(x)));
   }
   maidChat(text:unknown,now:number,companionRoute=false){
     if(typeof text!=='string'||!/试炼|集合平台/u.test(text)||!/等你|一起(?:开场|来|打|去|过|组队)|邀请|组队通关/u.test(text))return;
+    const rule=this.ruleHint(now);
+    if(rule)return rule;
     if(companionRoute&&!playerRule(text)&&this.state.accepted===undefined)
       return '伙伴路线查 guild.exam.status 核实参战与清层凭证，对话本身不算到场。';
     this.state.maid=now;this.save();
@@ -100,9 +145,14 @@ export class TrialIntent {
     const team=goals.filter(g=>active(g)&&playerRule(g.text)&&!/守约协作/u.test(g.text));
     const since=Math.max(contract?accepted:0,invitation?maid:0,...team.map(focus));
     if(!contract&&!invitation&&!team.length||goals.some(g=>practice(g)&&focus(g)>since))return;
-    return {attempt:'party-trial:'+(contract?accepted:team[0]?.at??maid??0),since,slots:team.map(g=>g.slot),
+    const rule=contract?this.freshRule(now):undefined;
+    const companion=rule?.route==='companion'&&goals.some(g=>active(g)&&g.target==='contract:'+rule.id&&
+      /(?:伙伴|女仆).{0,10}(?:参战|协战|共同清层)/u.test(g.text)&&
+      !/(?:不|禁|取消|无需|放弃).{0,5}(?:伙伴|女仆)|(?:伙伴|女仆).{0,3}(?:不|未|无法)|玩家组队/u.test(g.text))&&
+      !team.some(g=>g.target!=='contract:'+rule.id);
+    return {companion,attempt:'party-trial:'+(contract?accepted:team[0]?.at??maid??0),since,slots:team.map(g=>g.slot),
       firstFloor:contract&&this.state.firstFloor||team.some(g=>fromFirst(g.text)),
       expiresAt:contract?observed+maxAge:invitation?maid+windowMs:now+maxAge,
-      label:contract?'公会试炼委托·需两名在线玩家':team.length?'组队试炼·在线玩家':'试炼邀约·同伴尚未确认'};
+      label:rule?.route==='companion'?'公会试炼·玩家同场或伙伴实际参战':rule?.route==='novice'?'公会试炼·需新人玩家':contract?'公会试炼委托·需两名在线玩家':team.length?'组队试炼·在线玩家':'试炼邀约·同伴尚未确认'};
   }
 }

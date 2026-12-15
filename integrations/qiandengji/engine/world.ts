@@ -537,6 +537,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(!bot||!who)return;
     const goals=this.goalTable().list;
     const team=this.cooperationParty?.intent.need(goals,now);
+    if(team?.companion&&!this.cooperationParty.waiting(who.scope,now)&&
+        this.cooperationParty.players(who.scope,now,Object.values(bot.players??{}).map(p=>p.uuid))<2)return;
     const contract=team??exam??retry;
     if(!contract||!team&&(exam?.stale||exam?.companionWitness===true))return;
     const trial=this.trialSearch.facts(now);
@@ -703,10 +705,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(team){
       if(team.firstFloor&&trialCheckpoint(command))
         return '未开场。驿站直达第7层会跳过目标层。组队核实后用 /mycli arena start 从第1层开始。';
-      if(together)return null;
+      if(together||team.companion&&!pending&&!joined)return null;
       this.readPartyOnce();
       const decision=(this as unknown as GoalPort).goalAdjustment?.(now);
-      return '未开场。'+(decision?.cue??team.label)+'。女仆对话或跟随不能代替参赛玩家。查 /mycli social party status --json 和 trial.status，核实同一名在线队友也能入场。'
+      return '未开场。'+(decision?.cue??team.label)+'。'+(this.cooperationParty.intent.ruleHint(now)??'女仆对话或跟随不能代替参赛玩家。')+'查 /mycli social party status --json 和 trial.status，核实同一名在线队友也能入场。'
         +'未到先做独立任务，等候后可换人。若改为单人练习，请另列明确的单人试炼目标，不计组队进度。';
     }
     const exam=this.progressHere()?.cooperation(now),retry=exam?undefined:this.retryNeed?.(now);
@@ -1273,7 +1275,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     if (/^(?:已接公会委托|已放弃|公会委托已|委托交付成功|阶段已交付|当前没有在办|MC_MARKET_(?:VERIFY|STATUS|CHECK) )/u.test(text))this.housing?.engineering?.invalidate();
-    this.contractRelease?.notice(text);
+    this.contractRelease?.notice(text,text.startsWith('已有在途委托「')?this.housingViewer():undefined);
     this.combatSpells.noteTargetFeedback(text);
     const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
     const player=this.bridge?.bot,now=Date.now();
@@ -1408,7 +1410,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),
+      parts=[{key:'rpgProgress',text:[this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},

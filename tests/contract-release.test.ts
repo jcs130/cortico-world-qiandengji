@@ -14,7 +14,10 @@ it('reserves the one guild slot only for a fresh personal active record and leav
   expect(g.admission('/mycli guild accept tm_example',viewer,3500)).toContain('未重复接单');
   expect(g.admission('/mycli dungeon start elsewhere normal',viewer,3500)).toBeNull();
   expect(g.admission(next,{...viewer,revision:2},3500)).toBeNull();
-  expect(g.admission(next,viewer,94000)).toBeNull();
+  // The accepted journal page is still current at 96s. Use the same
+  // two-minute freshness horizon for planning and command admission.
+  expect(g.admission(next,viewer,99000)).toContain('未重复接单');
+  expect(g.admission(next,viewer,123000)).toBeNull();
   g.journal(page,95000,viewer);
   g.notice('已放弃「示例」，本次进度清零；可重新接单。');
   expect(g.admission(next,viewer,96000)).toBeNull();
@@ -42,4 +45,18 @@ it('rejects stale, completed, mismatched and cross-world work',()=>{
   const g=new ContractRelease();
   g.admission(cmd,viewer,0); g.journal(page,94000,viewer);
   expect(g.admission(cmd,{...viewer,connection:2},95000)).toContain('未撤单');
+});
+
+it('uses a server conflict only for the current session and never as evidence for dropping work',()=>{
+  const g=new ContractRelease(),next='/mycli guild accept other';
+  const conflict='已有在途委托「示例 (tm_example)」，暂不能同时接取「other」；请先核实进度。';
+  g.notice('<Speaker> '+conflict,viewer,2000);
+  expect(g.admission(next,viewer,3000)).toBeNull();
+  g.admission(cmd,viewer,3000);
+  g.notice(conflict,viewer,98000);
+  expect(g.admission(next,viewer,99000)).toContain('在办 tm_example');
+  expect(g.admission(next,{...viewer,connection:2},99000)).toBeNull();
+  expect(g.admission(cmd,viewer,99000)).toContain('重新确认');
+  g.journal({...page,items:[]},100000,viewer);
+  expect(g.admission(next,viewer,100100)).toBeNull();
 });

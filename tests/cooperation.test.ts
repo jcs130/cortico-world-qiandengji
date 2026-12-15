@@ -445,3 +445,74 @@ it('throttles repeated locate lists briefly without carrying names over a world 
     expect(w.cooperationGate(cmd)).toBeNull();
   } finally { vi.useRealTimers(); }
 });
+
+const guildTrial={itemId:'contract:example',sourceId:'example',sourceSystem:'contract',group:'guild',
+  taskKey:'contract:example',state:'active',readOnly:true,journalState:'in_progress',phase:'active',
+  target:1,progress:0,remaining:1,nextCommand:'/mycli arena status',partyRequirement:'teammate_or_companion_combat',
+  companionEligible:true,requiredFloor:2,missingConditions:['与伙伴一起通关试炼第 2 层']};
+const personal=(row:Record<string,unknown>=guildTrial)=>({filter:'mine',readOnly:true,scope:'self',subjectUuid:uuid,items:[row]});
+function chooseCompanion(){
+  const ctx=rig(),c:Cooperation=ctx.w.cooperationParty;
+  c.bind(self.scope,'',self.uuid);
+  ctx.goals[0]={...ctx.goals[0],text:'试炼委托，和伙伴参战清层',target:'contract:example'};
+  c.intent.journal(personal(),Date.now(),self.world,uuid);
+  return {...ctx,c};
+}
+it('offers a verified companion route only for the selected personal contract, never an extra player or a win',()=>{
+  const {w,c,goals}=chooseCompanion();
+  expect(c.intent.ruleHint(Date.now())).toContain('第2层');
+  expect(c.intent.maidChat('我在试炼集合平台等你',Date.now())).toContain('参战');
+  expect(w.extensionGoalRequirement(Date.now())).toBeUndefined();
+  expect(w.cooperationGate(enter)).toBeNull();
+  expect(w.cooperationGate('/mycli arena checkpoint')).toContain('跳过');
+  expect(c.players(self.scope,Date.now(),[peer])).toBe(1);
+  goals[0].target='contract:different';
+  expect(w.cooperationGate(enter)).toContain('未开场');
+  goals[0].target='contract:example';
+  goals[0].text='和其他玩家组队通关试炼';
+  expect(w.cooperationGate(enter)).toContain('未开场');
+  goals[0].text='伙伴参战试炼';
+  w.extensionCommandSubmitted(invite);
+  expect(w.cooperationGate(enter)).toContain('未开场');
+});
+it('requires current positive evidence and never downgrades an explicit player or novice requirement',()=>{
+  for(const changed of [{partyRequirement:'teammate',companionEligible:false},
+      {partyRequirement:'novice_teammate',companionEligible:false},{companionEligible:'true'},
+      {partyRequirement:'teammate'}, {expiresAt:10}, {acceptedAt:Date.now()+120000}, {target:9}, {runId:'new'}, {requiredFloor:0}, {requiredFloor:'1'}, {partyRequirement:undefined,companionEligible:undefined,requiredFloor:undefined}]){
+    const {w,c}=chooseCompanion();
+    c.intent.journal(personal({...guildTrial,...changed}),Date.now(),self.world,uuid);
+    expect(w.cooperationGate(enter)).toContain('未开场');
+    if(changed.partyRequirement==='novice_teammate')expect(c.intent.ruleHint(Date.now())).toContain('新人');
+  }
+});
+it('does not persist permission across sessions, stale reads, other worlds or a released assignment',()=>{
+  vi.useFakeTimers();
+  try{
+    const {w,c}=chooseCompanion();
+    vi.advanceTimersByTime(120001);
+    expect(w.cooperationGate(enter)).toContain('未开场');
+    for(const page of [{...personal(),subjectUuid:peer},personal({...guildTrial,worldKey:'other'}),
+      personal({...guildTrial,subjectUuid:peer}),{...personal(),filter:'all'},personal({...guildTrial,taskKey:'contract:foreign'})]){
+      c.intent.journal(page,Date.now(),self.world,uuid);
+      expect(w.cooperationGate(enter)).toContain('未开场');
+    }
+    c.intent.journal(personal(),Date.now(),self.world,uuid);
+    expect(w.cooperationGate(enter)).toBeNull();
+    c.bind('new generation','',self.uuid);
+    expect(w.cooperationGate(enter)).toContain('未开场');
+    c.intent.journal(personal(),Date.now(),self.world,uuid);
+    c.intent.journal(personal({...guildTrial,remaining:0,journalState:'ready_to_claim'}),Date.now(),self.world,uuid);
+    expect(c.intent.ruleHint(Date.now())).toBeUndefined();
+  }finally{vi.useRealTimers();}
+});
+
+it('accepts only a coherent attempt key, and defers to a real teammate once they have joined',()=>{
+  const {w,c,receive}=chooseCompanion();
+  const entry={...guildTrial,runId:uuid,acceptedAt:Date.now()-2000,taskKey:guildTrial.itemId+':'+uuid};
+  c.intent.journal(personal(entry),Date.now(),self.world,uuid);
+  expect(w.cooperationGate(enter)).toBeNull();
+  receive(decorated);
+  expect(w.cooperationGate(enter)).toContain('未开场');
+  receive('MC_TRIAL_STATE '+JSON.stringify(preview));
+  expect(w.cooperationGate(enter)).toBeNull();
+});

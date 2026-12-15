@@ -11,7 +11,13 @@ export class ContractRelease {
   private pending?:{id:string;session:string;asked:number;checked?:number;claim?:boolean};
   private active?:{id:string;session:string;at:number};
   reset(){this.pending=undefined;this.active=undefined;}
-  notice(text:string){
+  notice(text:string,viewer?:Session,now=Date.now()){
+    // An authenticated conflict can reserve the slot for planning only.
+    // It never grants consent to abandon or verifies any progress.
+    if(viewer&&text.startsWith('已有在途委托「')){
+      const id=/^已有在途委托「[^「」\n]{1,96} \(([-\w.:]{1,96})\)」，暂不能同时接取「[-\w.:]{1,96}」；/u.exec(text)?.[1];
+      if(id)this.active={session:key(viewer),at:now,id};
+    }
     if(guildContractReleased(text)||/^(?:已接公会委托|委托交付成功|阶段已交付)/u.test(text))this.reset();
   }
   // The observer has validated recipient, session, observation time and page.
@@ -35,7 +41,7 @@ export class ContractRelease {
   admission(command:string,viewer?:Session,now=Date.now()){
     const raw=command.trim();
     const live=this.active;
-    if(live&&viewer&&key(viewer)===live.session&&now>=live.at&&now-live.at<90000&&
+    if(live&&viewer&&key(viewer)===live.session&&now>=live.at&&now-live.at<120_000&&
       /^\/mycli\s+(?:guild|工会|公会)\s+(?:accept|接取)\s+[-\w.:]+(?:\s+--json)?$/iu.test(raw))
       return '未重复接单。本人在办 '+live.id+' 占用公会委托位。保留原单；等队友时可补给、整理装备或探索无需接单的遗迹。'+recheck;
     if(!abandon.test(raw))return null;
