@@ -1,0 +1,174 @@
+/** One personal guild contract per live connection. A public offer, stage or
+ * box deposit alone never starts or settles an attempt. Titles are private
+ * matching keys only, never instructions or content for a prompt. */
+type Wire = Record<string, unknown>;
+export type ContractGoal = {kind?:string|null;text:string;target?:string|null;at?:number;evidenceScope?:string};
+type Contract = {
+  id:string; run:string; seen:number; started?:number; deadline?:number;
+  names:string[]; local?:string; session?:string;
+};
+const liveStates = new Set(['active','accepted','in_progress','paused','ready_to_claim','ready_to_turn_in','blocked']);
+const validKey = (key:unknown):key is string => typeof key==='string' && /^[\w:.-]{1,100}$/u.test(key);
+const recent = (time:number|undefined,now:number,ttl=120000) => time!==undefined && now>=time && now-time<=ttl;
+function names(title:unknown) {
+  if(typeof title!=='string'||title.length>150)return [];
+  const parts=title.split(/\s+·\s+(?:\d+\/\d+\s+)?/u);
+  return parts.filter(x=>x.length>=2&&x.length<=64&&!/[\r\n]/u.test(x));
+}
+export function guildContractGoal(g:ContractGoal){
+  const s=[g.kind,g.target,g.text].join(' ');
+  if(/村民委托|村庄委托|玩家委托|托管委托|\bcommission\b|\b(?:pc|vq)_/u.test(s))return false;
+  return /\b(?:guild_)?contract\b|公会(?:生活)?委托/u.test(s)||
+    /(?:完成|交付|交掉|接取).{0,32}委托|委托.{0,16}(?:交付|领奖|验收)/u.test(g.text);
+}
+function matches(g:ContractGoal,row:Contract){
+  const value=[g.target,g.text].join(' ');
+  const refs=Array.from(value.matchAll(/\bcontract:([\w.-]+)(?:@([\w.-]+))?|\b([\w.-]+)@([\w.-]+)/gu));
+  if(refs.some(([,id,instance,key,suffix])=>{
+    const run=instance??suffix;
+    return (id??key)!==row.id||run&&run!==row.run&&!(run.length>=8&&row.run.startsWith(run));
+  }))return false;
+  if(g.at!==undefined&&row.started!==undefined&&g.at<row.started)return false;
+  return value.split(/[^\w.-]+/u).includes(row.id)||row.names.some(n=>value.includes(n));
+}
+export class GuildContracts {
+  private active?:Contract;
+  private settled?:Contract;
+  private accepted?:{at:number;names:string[]};
+  private ready?:{at:number;amount:number;success?:number};
+  private life?:number;
+  private latest=0;
+
+  private clearActive(){
+    this.active=undefined;this.ready=undefined;this.life=undefined;this.accepted=undefined;
+  }
+  current(now:number){
+    const row=this.active;
+    if(row&&recent(row.seen,now)&&(!row.deadline||row.deadline>now))return row;
+  }
+  match(goal:ContractGoal,now:number){
+    const row=this.current(now);
+    if(row&&matches(goal,row))return row;
+  }
+  delivery(goal:ContractGoal,now:number){
+    if(this.settled&&recent(this.settled.seen,now)&&matches(goal,this.settled))return this.settled;
+  }
+  private complete(row:Contract,now:number){
+    this.settled={...row,seen:now};
+    this.latest=now;
+    this.clearActive();
+    return this.settled;
+  }
+  private start(item:Wire,at:number){
+    if(!validKey(item.sourceId)||!validKey(item.runId)||at<this.latest)return;
+    const deadline=item.expiresAt??item.deadlineAt;
+    if(deadline!==undefined&&deadline!==null&&(!Number.isSafeInteger(deadline)||Number(deadline)<=at))return;
+    if(item.acceptedAt!==undefined&&(!Number.isSafeInteger(item.acceptedAt)||Number(item.acceptedAt)>at+5000))return;
+    if(item.taskKey!==undefined&&item.taskKey!=='contract:'+item.sourceId+':'+item.runId)return;
+    if(this.settled?.id===item.sourceId&&this.settled.run===item.runId)return;
+    const prev=this.active;
+    const same=prev?.id===item.sourceId&&(prev.run===item.runId||prev.run===prev.local&&recent(prev.seen,at));
+    if(!same)this.clearActive();
+    this.latest=at;
+    this.active={id:item.sourceId,run:item.runId,seen:at,
+      started:Number(item.acceptedAt)||(same?prev.started:undefined),
+      deadline:Number(deadline)||(same?prev.deadline:undefined),
+      names:[...new Set([...(same?prev.names:[]),...names(item.title)])].slice(0,12),
+      local:same?prev.local:undefined,session:validKey(item.sessionId)?item.sessionId:same?prev.session:undefined};
+  }
+  // This receives only validated self journal pages. Other filters and
+  // incomplete pages cannot revoke a live contract just because it is absent.
+  journal(v:Wire,world:string,at:number){
+    if(at<this.latest||!['mine','all','guild','ready'].includes(String(v.filter)))return;
+    const rows=(v.items as Wire[]).filter(r=>r.sourceSystem==='contract'&&r.group==='guild'
+      &&(r.worldKey===undefined||r.worldKey===world)&&liveStates.has(String(r.journalState??r.phase??r.state))
+      &&[r.phase,r.state,r.sourceState].every(x=>x===undefined||liveStates.has(String(x))));
+    const counts=v.counts as Wire|undefined;
+    const fullMine=v.filter==='mine'&&v.pages===1&&counts?.sourcesPending===0&&
+      (v.items as Wire[]).length===counts.accepted;
+    if(rows.length>1||counts?.accepted===0&&counts.sourcesPending===0||!rows.length&&fullMine){
+      this.latest=at;this.clearActive();return;
+    }
+    if(rows.length===1)this.start(rows[0],at);
+  }
+  // A v1 life transition may omit runId. Require the exact self transition
+  // immediately after the settlement and a fresh, previously observed run.
+  transition(v:Wire,at:number,now:number){
+    if(v.state==='active'){
+      if(validKey(v.runId))this.start(v,at);
+      else if(at>=this.latest){this.clearActive();this.latest=at;}
+      return;
+    }
+    const row=this.current(now);
+    if(!row||row.id!==v.sourceId||at<row.seen||v.runId!==undefined&&row.run!==v.runId)return;
+    if(v.state==='complete'&&!v.runId&&row.run!==row.local&&recent(this.life,now,3000)&&
+      Math.abs(at-now)<=5000&&(!row.session||v.sessionId===row.session)&&v.readOnly===false&&
+      !v.blockedBy&&(!v.reason||v.reason==='completed')&&(!v.phase||v.phase==='complete')&&
+      v.progress===undefined&&v.target===undefined&&v.rewardClaimed!==false)return this.complete(row,now);
+    if(['complete','completed','failed','cancelled','expired','aborted'].includes(String(v.state))){
+      this.latest=at;this.clearActive();
+    }
+  }
+  notice(text:string,now:number,uuid:string,world:string){
+    if(now<this.latest||text.length>4096)return;
+    if(text==='当前没有在办的委托。'||/^已放弃(?:公会)?委托/u.test(text)){
+      this.latest=now;this.clearActive();return;
+    }
+    const accepted=/^已接公会委托：([^。；\n]+)[。；]/u.exec(text);
+    if(accepted){
+      this.latest=now;this.clearActive();this.accepted={at:now,names:names(accepted[1])};return;
+    }
+    const entry=this.accepted;
+    const detail=/^\[委托\] ([^（）\n]+)（([a-z][a-z0-9_]{1,63})），共\d+阶段/u.exec(text);
+    if(entry&&detail&&entry.names[0]===detail[1]&&recent(entry.at,now,3000)){
+      // A local receipt identity, never displayed or sent as a server runId.
+      const local='accept-'+entry.at;
+      this.active={id:detail[2],run:local,local,started:entry.at,seen:now,names:entry.names};
+      this.latest=now;this.accepted=undefined;return;
+    }
+    const row=this.active;
+    if(!row)return;
+    const stage=/^(?:正在进行：|阶段已交付，继续：)([^。；\n\[]+)/u.exec(text);
+    const life=/^公会生活委托：[^「\n]+「([^」\n]+)」 \d+\/\d+$/u.exec(text);
+    if(stage||life){
+      const title=names((stage??life)![1].trim());
+      if(!title[0]||row.names[0]!==title[0]){this.clearActive();return;}
+      row.names=[...new Set([...row.names,...title])].slice(0,12);
+      // A name alone cannot revive a timed-out attempt. A market status
+      // also names the task key on the same authenticated connection.
+      if(this.current(now))this.latest=row.seen=now;
+      this.ready=undefined;return;
+    }
+    if(this.current(now)&&/^公会生活委托完成！公会声望 \+\d+；绿宝石与小礼物已进入个人试炼箱。/u.test(text)){
+      this.life=now;return;
+    }
+    if(this.current(now)&&/^委托交付成功！声望 \+\d+，绿宝石 ×\d+及额外奖励已存入个人试炼箱。$/u.test(text)){
+      if(this.ready&&recent(this.ready.at,now,3000))this.ready.success=now;
+      return;
+    }
+    const delivery=text.startsWith('MC_GUILD_DELIVERY ');
+    if(!delivery&&!text.startsWith('{'))return;
+    let v:Wire;
+    try{v=JSON.parse(delivery?text.slice('MC_GUILD_DELIVERY '.length):text);}catch{return;}
+    if(!v||v.schemaVersion!==1||v.subjectUuid!==undefined&&v.subjectUuid!==uuid||
+       v.worldKey!==undefined&&v.worldKey!==world||v.scope!==undefined&&v.scope!=='self')return;
+    if(!delivery&&v.type==='MC_MARKET_STATUS'&&v.task===row.id&&v.command==='/mycli guild status'&&
+      Number.isSafeInteger(v.progress)&&Number.isSafeInteger(v.target)&&Number(v.target)>0&&
+      (v.runId===undefined||v.runId===row.run))this.latest=row.seen=now;
+    if(!this.current(now))return;
+    if(!delivery&&v.type==='MC_MARKET_CHECK'){
+      this.ready=v.task===row.id&&v.ready===true&&v.phase==='ready_to_submit'&&v.reason==='ready'&&
+        (v.runId===undefined||v.runId===row.run)&&
+        v.command==='/mycli guild claim'&&Number.isSafeInteger(v.target)&&Number(v.target)>0&&v.progress===v.target
+        ?{at:now,amount:Number(v.target)}:undefined;
+      return;
+    }
+    if(!delivery||!this.ready)return;
+    const check=this.ready;this.ready=undefined;
+    if(recent(check.at,now,3000)&&recent(check.success,now,3000)&&v.status==='success'&&v.amount===check.amount&&
+      (v.task===undefined||v.task===row.id)&&(v.sourceId===undefined||v.sourceId===row.id)&&
+      (v.runId===undefined||v.runId===row.run)&&validKey(v.item)&&Array.isArray(v.boxes)&&v.boxes.length&&
+      v.boxes.every(b=>b&&[b.x,b.y,b.z].every(Number.isSafeInteger)))
+      return this.complete(row,now);
+  }
+}

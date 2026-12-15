@@ -1,6 +1,6 @@
 /** The native party roster concerns players only. Companions, invites and the
  * head count in a social message cannot satisfy the trial's admission rule. */
-type Self={name:string;uuid:string;scope:string;world:string};
+type Self={name:string;uuid:string;scope:string;world:string;worldUuid?:string|null};
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const uuid=(s:unknown)=>typeof s==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(s)?s.toLowerCase():'';
 export function invitationTarget(command:string){
@@ -9,39 +9,110 @@ export function invitationTarget(command:string){
 export function trialEntry(command:string){
   return /^\/mycli\s+arena\s+(?:start|rest)(?:\s|$)/iu.test(command.trim());
 }
+const replyWindow=180_000;
+const difficulty=(v:unknown)=>v==='normal'||v==='adventure'||v==='apocalypse'?v:undefined;
+type Preparation={scope:string;at:number;missing?:string[];difficulty?:string;practice:boolean};
+type Invitation={scope:string;at:number;account:string;sent:boolean};
+
 export class Cooperation {
   private roster?:{scope:string;at:number;others:string[]};
   private assembly?:{scope:string;at:number;others:string[]};
-  reset(){this.roster=undefined;this.assembly=undefined;}
+  private preparation?:Preparation;
+  private departure?:Preparation;
+  private invitation?:Invitation;
+  reset(){
+    this.roster=undefined;this.assembly=undefined;
+    this.preparation=undefined;this.departure=undefined;
+  }
+  // A submitted command is not proof of delivery. Keep the local wait even
+  // if its goal is dropped, renamed, or replaced while the server replies.
+  submitted(scope:string,account:string,now:number){
+    this.invitation={scope,account,at:now,sent:false};
+  }
+  waiting(scope:string,now:number){
+    const row=this.invitation;
+    if(row&&row.scope===scope&&now>=row.at&&now<row.at+replyWindow)return row;
+  }
+  waitingUntil(scope:string,now:number){
+    const row=this.waiting(scope,now);
+    return row?row.at+replyWindow:undefined;
+  }
+  preview(scope:string,now:number){
+    const p=this.preparation;
+    if(p&&p.scope===scope&&now>=p.at&&now-p.at<15_000)return p;
+  }
+  takeDeparture(scope:string,now:number){
+    const p=this.departure;
+    this.departure=undefined;
+    if(p&&p.scope===scope&&now>=p.at&&now-p.at<5000)return p;
+  }
   // This must only receive notices from the verified server lane.
   observe(text:string,self:Self,now:number){
     if(!uuid(self.uuid)||!self.name||!self.scope||text.length>65536)return;
-    if(text.startsWith('MC_DUNGEON_START ')){
-      const fields=Object.fromEntries(text.slice(17).trim().split(/\s+/u).map(pair=>pair.split('=')));
-      if(fields.recipient===self.name&&fields.partySize==='1'&&uuid(fields.run))return fields.run;
+    if(text.startsWith('[队伍 ')){
+      const sent=/^\[队伍 completed\] 已向 ([a-z0-9_]{3,16}) 发送邀请(?:，|。|$)/iu.exec(text);
+      const pending=this.waiting(self.scope,now);
+      if(sent&&sent[1]===self.name)return;
+      if(sent){
+        if(!pending||pending.account.toLowerCase()!==sent[1].toLowerCase())
+          this.invitation={scope:self.scope,account:sent[1],at:now,sent:true};
+        else pending.sent=true;
+      }else if(pending&&!pending.sent&&now-pending.at<5000&&/^\[队伍 (?:player_offline|invalid_argument)\]/u.test(text)){
+        this.invitation=undefined;
+      }
       return;
     }
+    if(text.startsWith('MC_DUNGEON_START ')){
+      const fields=Object.fromEntries(text.slice(17).trim().split(/\s+/u).map(pair=>pair.split('=')));
+      if(fields.recipient!==self.name||!uuid(fields.run))return;
+      this.assembly=undefined;this.preparation=undefined;
+      if(fields.partySize==='1')return fields.run;
+      if(Number(fields.partySize)>=2)this.invitation=undefined;
+      return;
+    }
+    // A rendered texture URL can append a click annotation containing JSON
+    // fragments. Ignore only this suffix, never search arbitrary text for JSON.
+    if(text.startsWith('MC_PARTY_STATE '))
+      text=text.replace(/ ⟨点击(?:「[^」\r\n]{0,30}」)?→打开链接 https?:\/\/[^⟨⟩\r\n]+⟩$/u,'');
     const wire=/^MC_(PARTY_STATE|TRIAL_ASSEMBLY|TRIAL_STATE) (\{[^\r\n]*\})$/u.exec(text);
     if(!wire)return;
     let r:unknown;
     try {r=JSON.parse(wire[2]);}catch{return;}
-    if(!obj(r)||r.schemaVersion!==1||r.subjectUuid!==undefined&&uuid(r.subjectUuid)!==uuid(self.uuid))return;
+    if(!obj(r)||r.schemaVersion!==1||[r.subjectUuid,r.selfUuid].some(id=>id!==undefined&&uuid(id)!==uuid(self.uuid)))return;
     if(wire[1]!=='PARTY_STATE'){
       const preview=wire[1]==='TRIAL_STATE';
       if(preview&&(r.activityType!=='trial_tower'||r.recipient!==self.name||r.worldKey!==self.world))return;
-      this.assembly=undefined;
+      if(self.worldUuid&&r.worldUuid!==undefined&&r.worldUuid!==self.worldUuid)return;
+      const previous=this.preview(self.scope,now);
+      this.assembly=undefined;this.preparation=undefined;
       if(preview&&(r.active!==false||r.participant!==false))return;
       const a=preview?r.assembly:r;
-      if(!obj(a)||a.schemaVersion!==1||a.runStarted!==false||a.groupRule!=='party_on_platform'||
-        a.phase!==(preview?'preview':'confirmation_required')||!Array.isArray(a.members))return;
+      if(!obj(a)||a.schemaVersion!==1||a.groupRule!=='party_on_platform'||!Array.isArray(a.members))return;
+      const me=a.members.find(m=>obj(m)&&uuid(m.uuid)===uuid(self.uuid));
+      if(!obj(me))return;
+      const missing=Array.isArray(me.missingEquipment)&&me.missingEquipment.every(v=>typeof v==='string')
+        ?me.missingEquipment:undefined;
+      const prep={scope:self.scope,at:now,missing,difficulty:difficulty(a.difficulty??r.selectedDifficulty),
+        practice:a.onboardingPractice===true};
+      if(!preview&&a.phase==='result'&&a.runStarted===true&&me.status==='entered'){
+        this.departure=prep;
+        return;
+      }
+      if(a.runStarted!==false||a.phase!==(preview?'preview':'confirmation_required'))return;
       const allowed=new Set<string>();
       for(const member of a.members){
         if(obj(member)&&member.canEnterOnConfirmation===true&&uuid(member.uuid))allowed.add(uuid(member.uuid));
       }
       if(a.admissibleOnConfirmationCount!==allowed.size||!allowed.delete(uuid(self.uuid)))return;
       this.assembly={scope:self.scope,at:now,others:[...allowed]};
+      // A confirmation can omit difficulty. Keep the last selection only
+      // inside its original freshness window, never renew it from a prompt.
+      this.preparation=!preview&&a.difficulty===undefined&&previous?.difficulty
+        ?{...prep,at:previous.at,difficulty:previous.difficulty}:prep;
       return;
     }
+    const world=obj(r.location)&&obj(r.location.world)?r.location.world:undefined;
+    if(world&&(world.key!==self.world||self.worldUuid&&world.uuid!==self.worldUuid))return;
     if(r.success!==true||r.action!=='status'||typeof r.inParty!=='boolean'||!Array.isArray(r.roster))return;
     const seen=new Set<string>();
     for(const member of r.roster){
@@ -63,40 +134,78 @@ export class Cooperation {
     const a=this.assembly;
     return !!a&&a.scope===scope&&now>=a.at&&now-a.at<15_000&&a.others.some(id=>online.map(uuid).includes(id));
   }
+  assembled(scope:string,now:number,online:readonly string[],after=0){
+    const a=this.assembly,r=this.roster;
+    if(!r||!a||a.at<after||r.at<after||this.players(scope,now,online)<2)return false;
+    return this.together(scope,now,online.filter(id=>r.others.includes(uuid(id))));
+  }
 }
 
-/** A failed one-player run is a reason to try a different tactic for a
- * short window. It is never proof of an exam requirement or its completion. */
+type Defeat={scope:string;run:string;floor:number;at:number;goals:number[];
+  difficulty?:string;missing?:string[];count:number;expiresAt:number};
+/** Goal adjustment applies on the first loss. Repeated losses are scoped
+ * to the actual difficulty and player, independent of goal slot churn. */
 export class TrialRetry {
-  private started?:{scope:string;run:string;at:number;revision:number};
-  private failed?:{scope:string;run:string;floor:number;at:number;goals:number[]};
+  private started?:{scope:string;run:string;at:number;revision:number;difficulty?:string;missing?:string[];
+    pending?:{revision:number;floor:number;endedAt:unknown}};
+  private failed?:Defeat;
+  private defeats=new Map<string,Defeat>();
+  private seen=new Set<string>();
   // Retire the old tactic when a verified assessment takes precedence, even after submission.
-  supersede(){this.started=undefined;this.failed=undefined;}
-  observe(text:string,self:Self,now:number,targets:()=>number[]){
+  supersede(){this.started=undefined;this.failed=undefined;this.defeats.clear();}
+  joined(scope:string,run:string){
+    if(this.started?.scope===scope&&this.started.run===run)this.started=undefined;
+  }
+  observe(text:string,self:Self,now:number,targets:()=>number[],departure?:Preparation){
     if(!self.name||!uuid(self.uuid)||!self.scope||text.length>65536)return;
     if(text.startsWith('MC_DUNGEON_START ')){
       const f=Object.fromEntries(text.slice(17).trim().split(/\s+/u).map(p=>p.split('=')));
       if(f.recipient!==self.name||!uuid(f.run)||!/^\d+$/u.test(f.revision)||!Number.isSafeInteger(+f.revision))return;
-      if(this.failed?.run===f.run||this.started?.run===f.run)return;
+      if(!/^[1-9]\d*$/u.test(f.partySize)||this.seen.has(f.run))return;
+      if(f.partySize==='1'){
+        if(this.seen.size>=64)this.seen.delete(this.seen.values().next().value!);
+        this.seen.add(f.run);
+      }
       this.failed=undefined;
-      this.started=f.partySize==='1'?{scope:self.scope,run:f.run,at:now,revision:+f.revision}:undefined;
+      this.started=f.partySize==='1'&&!departure?.practice
+        ?{scope:self.scope,run:f.run,at:now,revision:+f.revision,difficulty:difficulty(f.difficulty),missing:departure?.missing}
+        :undefined;
       return;
     }
     const start=this.started;
-    if(!start||start.scope!==self.scope||now<start.at||now-start.at>3600000||!text.startsWith('MC_TRIAL_RESULT '))return;
+    const returned=text.startsWith('MC_TRIAL_RETURN ');
+    if(!start||start.scope!==self.scope||now<start.at||now-start.at>3600000||!(returned||text.startsWith('MC_TRIAL_RESULT ')))return;
     let r:unknown;
-    try{r=JSON.parse(text.slice('MC_TRIAL_RESULT '.length));}catch{return;}
+    try{r=JSON.parse(text.slice(text.indexOf(' ')+1));}catch{return;}
     if(!obj(r)||r.recipient!==self.name||r.schemaVersion!==1||r.activityType!=='trial_tower'||r.run!==start.run||
       !Number.isSafeInteger(r.revision)||Number(r.revision)<=start.revision||
-      r.returnPending!==false||!Number.isSafeInteger(r.floor)||Number(r.floor)<1)return;
+      !Number.isSafeInteger(r.floor)||Number(r.floor)<1)return;
+    const lost=r.status==='cancelled'&&r.reason==='party_defeated'&&r.outcome==='failed';
+    // A return after a deferred teleport echoes the result at the SAME
+    // revision. Match the original defeat before consuming either receipt.
+    if(!returned&&r.returnPending===true&&lost){
+      if(!start.pending)start.pending={revision:Number(r.revision),floor:Number(r.floor),endedAt:r.endedAt};
+      return;
+    }
+    if(r.returnPending!==false)return;
+    if(returned&&(!start.pending||!lost||r.returnStatus!=='arrived'||r.revision!==start.pending.revision||
+      r.floor!==start.pending.floor||r.endedAt!==start.pending.endedAt))return;
     this.started=undefined;
-    if(r.status!=='cancelled'||r.reason!=='party_defeated'||r.outcome!=='failed')return;
+    if(r.status==='completed'&&r.outcome==='won'&&start.difficulty)this.defeats.delete(start.difficulty);
+    if(!lost)return;
     const goals=targets().filter(at=>at<=start.at);
-    if(goals.length)this.failed={scope:self.scope,run:start.run,at:now,floor:Number(r.floor),goals};
+    const prior=start.difficulty?this.defeats.get(start.difficulty):undefined;
+    const count=prior&&prior.scope===self.scope&&now>=prior.at&&now-prior.at<2*3600_000?prior.count+1:1;
+    const delayMinutes=count===1?10:count===2?15:count===3?30:60;
+    this.failed={scope:self.scope,run:start.run,at:now,floor:Number(r.floor),goals,
+      difficulty:start.difficulty,missing:start.missing,count,expiresAt:now+delayMinutes*60_000};
+    if(start.difficulty)this.defeats.set(start.difficulty,this.failed);
   }
-  current(scope:string,now:number){
-    const f=this.failed;
-    if(!f||scope!==f.scope||now<f.at||now>=f.at+600000)return;
-    return {attempt:'trial-retry:'+f.run,expiresAt:f.at+600000,floor:f.floor,goals:f.goals};
+  current(scope:string,now:number,preview?:Preparation){
+    if(this.started?.scope===scope&&now-this.started.at<3600_000)return;
+    const f=preview?.difficulty?this.defeats.get(preview.difficulty):this.failed;
+    if(!f||scope!==f.scope||now<f.at||now>=f.expiresAt)return;
+    if(preview&&preview.at>=f.at&&(preview.practice||f.missing?.length&&preview.missing?.length===0))return;
+    return {...f,attempt:'trial-retry:'+f.run};
   }
 }

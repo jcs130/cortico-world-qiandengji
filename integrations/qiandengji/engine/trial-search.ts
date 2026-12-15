@@ -23,7 +23,18 @@ export class TrialSearchState {
     floor:number;remainingMobs:number|null;floorCleared:boolean;observedAtMs:number;
     guidance?:Record<string,unknown>;terminal?:{status:string;outcome:string;reason:string|null}} | undefined;
   private epoch=0;
-  reset(){this.current=undefined;this.progress=undefined;this.epoch++;}
+  private transit?:{sample:NonNullable<TrialSearchState['progress']>; until:number; user:string; world:string};
+  reset(){this.current=undefined;this.progress=undefined;this.transit=undefined;this.epoch++;}
+  /** Teleports invalidate the room immediately. A return packet may precede
+   * the matching result, so keep a short correlation slot, never a live room. */
+  relocate(user:string,world:string|null|undefined,now=Date.now()){
+    const sample=this.progress;
+    if(user&&world&&sample?.active&&sample.participant&&sample.run&&sample.revision!==null
+      &&(!sample.worldKey||sample.worldKey===world)&&sample.observedAtMs<=now&&now-sample.observedAtMs<60000)
+      this.transit={sample,until:now+30000,user,world};
+    else if(sample||this.transit?.world!==world||this.transit?.user!==user)this.transit=undefined;
+    this.current=undefined;this.progress=undefined;this.epoch++;
+  }
   read(now=Date.now()){return this.current&&this.current.expiresAtMs>now?{...this.current}:undefined;}
   facts(now=Date.now()){
     if(!this.progress)return {source:'server',fresh:false,status:'unverified',floorCleared:null,query:'trial.status'};
@@ -43,6 +54,9 @@ export class TrialSearchState {
     // This method is only fed trusted server feedback. The server decorates
     // room lifecycle messages; preserve that protocol instead of losing them.
     text=text.replace(/^【试炼塔·第\d+层】\s*/, '');
+    if(text.startsWith('MC_DUNGEON_START ')&&username&&text.split(/\s+/u).includes('recipient='+username)){
+      this.reset();return;
+    }
     const native=QIANDENGJI_SERVER_QUERIES.find(q=>q.id==='trial.status')!.matchReply(text,[],username)?.data as Record<string,unknown>|undefined;
     if(native){
       this.record({...native,worldKey:native.worldKey??worldKey},'MC_TRIAL_STATE',now);return;
@@ -51,7 +65,10 @@ export class TrialSearchState {
       let result:Record<string,unknown>;
       try {result=JSON.parse(text.slice('MC_TRIAL_RESULT '.length));}catch{return;}
       if(!result||typeof result!=='object'||Array.isArray(result))return;
-      const previous=this.progress;
+      const pending=this.transit;
+      const previous=this.progress??(pending&&pending.user===username&&pending.world===worldKey
+        &&pending.until>=now&&pending.sample.observedAtMs<=now?pending.sample:undefined);
+      if(result.worldKey!==undefined&&result.worldKey!==(worldKey??previous?.worldKey))return;
       if(!previous||previous.terminal||!previous.active||!previous.participant||!username||result.schemaVersion!==1||result.recipient!==username||result.activityType!=='trial_tower'
         ||typeof result.run!=='string'||result.run!==previous.run
         ||!Number.isSafeInteger(result.revision)||Number(result.revision)<=(previous.revision??-1)
@@ -59,6 +76,7 @@ export class TrialSearchState {
         ||!(result.status==='completed'&&['won','lost','aborted'].includes(String(result.outcome))
           ||result.status==='cancelled'&&result.outcome==='failed'))return;
       this.current=undefined;
+      this.transit=undefined;
       // An explicit run terminal retires active-room facts immediately. It does
       // not prove a route, reward pickup or physical departure from the room.
       this.progress={...previous,floor:Number(result.floor),source:'MC_TRIAL_RESULT',revision:Number(result.revision),
@@ -132,6 +150,7 @@ export class TrialSearchState {
       &&(native.nextFloor===undefined||native.nextFloor===floor+1)
       &&(native.state===undefined||native.state==='cleared')
       &&(native.globalState===undefined||native.globalState==='cleared');
+    this.transit=undefined;
     this.progress={source,run,revision,participant:native.participant===true,active:native.active===true,
       party:source==='MC_TRIAL_STATE'?floorParty(native,floor):undefined,
       canStart:typeof native.canStart==='boolean'?native.canStart:undefined,

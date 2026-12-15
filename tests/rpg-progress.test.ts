@@ -426,3 +426,56 @@ it('stops showing our active room when the site is occupied by a different party
  r.observe(site(ended),'me',uuid,1900);
  expect(r.facts(none,1901)[0]).toMatchObject({phase:'history',verified:false});
 });
+
+it('retains proven participant floor clears across transit without preserving room targets or assigning kills',()=>{
+ const user='test_user', world='minecraft:overworld', r=create(), s=new TrialSearchState();
+ const feed=(t:string,now:number)=>{
+   s.observe(t,user,now,world);r.observe(t,user,uuid,now);r.noteTrialFloor(s.facts(now));
+ };
+ const state=(floor:number,revision:number,remainingMobs:number,run='same-run')=>'MC_TRIAL_STATE '+JSON.stringify({
+   schemaVersion:1,recipient:user,activityType:'trial_tower',run,revision,active:true,participant:true,
+   worldKey:world,remainingMobs,maxFloor:15,floor,selfFloor:floor,
+   ...(remainingMobs?{}:{reason:'wait_next_floor',nextFloor:floor+1}),
+ });
+ const goal={text:'试炼塔清第1层怪',at:900};
+ feed(state(1,1,3),1000);
+ const binding=r.scope(goal,s.facts(1001),1001);
+ expect(binding).toBeTruthy();
+ const check=(ms:number,claim:string,id=binding)=>r.rejection(goal,'milestone',s.facts(ms),claim,id,ms);
+ expect(check(1010,'清第1层怪')).not.toBeNull();
+ feed(state(1,2,0),1100);
+ s.relocate(user,world,1120);
+ expect(s.facts(1121).fresh).toBe(false);
+ expect(s.read(1121)).toBeUndefined();
+ expect(check(1121,'第1层已通关')).toBeNull();
+ expect(check(1121,'第1层亲手击杀所有怪物')).toContain('击杀归属');
+ expect(check(1121,'第1层已通关，奖励已领取')).toContain('未确认奖励');
+ expect(check(1121,'第1层已通关','trial:other')).not.toBeNull();
+ feed(state(2,3,2),1200);
+ expect(check(1201,'第1层已清场')).toBeNull();
+ expect(check(1201,'第2层已清场')).not.toBeNull();
+ s.relocate(user,world,1210);
+ feed('MC_TRIAL_RESULT '+JSON.stringify({schemaVersion:1,activityType:'trial_tower',recipient:user,revision:4,run:'same-run',
+   floor:2,status:'cancelled',outcome:'failed',reason:'party_defeated'}),1211);
+ expect(s.facts(1212)).toMatchObject({active:false,terminal:{outcome:'failed'}});
+ expect(check(1212,'第1层已清场')).toBeNull();
+ expect(check(1212,'第2层已清场')).not.toBeNull();
+ expect(check(1212,'第1层已清场并整塔通关')).not.toBeNull();
+ expect(check(602000,'第1层已清场')).not.toBeNull();
+ feed(state(1,1,1,'second-run'),1300);
+ expect(check(1301,'第1层已清场')).not.toBeNull();
+ r.bind('minecraft:elsewhere');s.reset();
+ expect(check(1302,'第1层已清场')).not.toBeNull();
+});
+it('does not correlate a terminal after a world change, a new start or transit timeout',()=>{
+ for(const mode of ['world','next','expired']){
+  const s=new TrialSearchState(),world='minecraft:overworld';
+  const data={schemaVersion:1,activityType:'trial_tower',recipient:'test_user',run:'r',floor:1};
+  s.observe('MC_TRIAL_STATE '+JSON.stringify({...data,active:true,participant:true,remainingMobs:1,maxFloor:15,revision:1}),'test_user',1000,world);
+  s.relocate('test_user',world,1200);
+  if(mode==='next')s.observe('MC_DUNGEON_START recipient=test_user run=second','test_user',1250);
+  s.observe('MC_TRIAL_RESULT '+JSON.stringify({...data,revision:2,status:'cancelled',outcome:'failed',reason:'party_defeated'}),
+    'test_user',mode==='expired'?33000:1400,mode==='world'?'minecraft:other':world);
+  expect(s.facts(33100)).not.toHaveProperty('terminal');
+ }
+});
