@@ -58,7 +58,7 @@ const discoveryDescriptions: Record<string, string> = {
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
   mc_policy: 'Read/set posture, avoidBlocks/Mobs, noFight, fleeHealth, onHurt immediately.',
   mc_messages: 'List, search or read scoped server/chat history.',
-  mc_window: 'Read only. Close via mc_do {"steps":[{"skill":"menu_close"}]}.',
+  mc_window: 'Read only. Close via mc_do menu_close.',
 };
 
 const denseCompactNames = new Set([
