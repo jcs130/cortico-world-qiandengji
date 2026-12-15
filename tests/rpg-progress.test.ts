@@ -427,6 +427,61 @@ it('stops showing our active room when the site is occupied by a different party
  expect(r.facts(none,1901)[0]).toMatchObject({phase:'history',verified:false});
 });
 
+it('distinguishes correcting a trial target from restarting a new attempt, without rebinding either on read',()=>{
+ const s=new TrialSearchState(),r=create(),world='minecraft:overworld';
+ const goal={slot:1,kind:'trial',text:'通关试炼塔第 5 层',target:'trial_tower'};
+ const stale={...goal,target:'dungeon:fixture'};
+ const enter=(run:string,now:number)=>s.observe(readyWire({active:true,participant:true,run,revision:1,
+   floor:1,remainingMobs:2,canStart:false}),'self',now,world);
+ enter('old',1000);
+ const binding=r.scope(goal,s.facts(1001),1001);
+ expect(binding).toMatch(/^trial:/);
+ const check=(now:number)=>r.rejection(stale,'milestone',s.facts(now),'清怪冲层，从第 1 层打到第 5 层',binding,now);
+ expect(check(1001)).toContain('target:"trial_tower"');
+ expect(check(1001)).not.toContain('restartAttempt');
+ s.observe(readyWire(),'self',1100,world);
+ expect(check(1101)).toContain('先补给或组队');
+ expect(check(1101)).not.toContain('restartAttempt');
+ enter('new',1200);
+ const hint=check(1201);
+ for(const field of ['场次已变更','trial.status','mc_goal revise','expectedRevision','target:"trial_tower"',
+   'restartAttempt:true','每层单列','不带 #','省略 evidenceId'])expect(hint).toContain(field);
+ const old={...stale,evidenceScope:binding};
+ expect(r.brief(r.facts(s.facts(1201),1201),1201,{goal:{slot:1,next:'冲层'},goals:[old]})).toContain(hint);
+ expect(old.evidenceScope).toBe(binding);
+ expect(r.scope(stale,s.facts(1201),1201)).toBeUndefined();
+ const revised={...goal,restartAttempt:true};
+ const fresh=r.scope(revised,s.facts(1201),1201);
+ expect(fresh).toMatch(/^trial:/);
+ expect(fresh).not.toBe(binding);
+ expect(r.scope({...revised,target:'wrong'},s.facts(1201),1201)).toBeUndefined();
+ expect(r.scope(revised,{...s.facts(1201),source:'server-room-transition'},1201)).toBeUndefined();
+ expect(r.rejection(stale,'done',s.facts(1201),undefined,'dungeon:old',1201)).toContain('不能改作试炼');
+ expect(r.rejection(goal,'done',s.facts(1201),undefined,binding,1201)).toContain('场次已变更');
+ s.observe('MC_TRIAL_RESULT '+JSON.stringify({schemaVersion:1,recipient:'self',activityType:'trial_tower',run:'new',
+   revision:2,floor:15,status:'completed',outcome:'won',reason:'cleared'}),'self',1300,world);
+ expect(r.scope(revised,s.facts(1301),1301)).toBeUndefined();
+ expect(r.rejection(goal,'done',s.facts(1301),undefined,binding,1301)).toContain('场次已变更');
+ expect(r.rejection(goal,'done',s.facts(1301),undefined,undefined,1301)).toContain('原场次绑定');
+ expect(r.rejection(goal,'done',s.facts(1301),undefined,fresh,1301)).toBeNull();
+ r.bind('minecraft:other');
+ expect(r.facts(s.facts(1301),1301)).toEqual([]);
+});
+it('does not promote an arrival or a single clear to a multi-floor checkpoint',()=>{
+ const s=new TrialSearchState(),r=create(),world='minecraft:overworld';
+ const goal={kind:'trial',text:'通关试炼塔第 5 层',target:'trial_tower'};
+ const state={active:true,participant:true,run:'one',revision:1,floor:5,remainingMobs:0,canStart:false};
+ s.observe(readyWire(state),'self',1000,world);
+ const binding=r.scope(goal,s.facts(1001),1001);
+ expect(r.rejection({...goal,text:'到达第 5 层'},'done',s.facts(1001),undefined,binding,1001)).toBeNull();
+ expect(r.rejection(goal,'done',s.facts(1001),undefined,binding,1001)).toContain('尚无第5层清场凭据');
+ const checkpoint={do:'到达第 5 层',judgment:'floorCleared=true',claim:'到达第 5 层'};
+ expect(r.rejection(goal,'milestone',s.facts(1001),checkpoint.do,binding,1001,checkpoint)).toContain('尚无第5层清场凭据');
+ s.observe(readyWire({...state,revision:2,reason:'wait_next_floor',nextFloor:6}),'self',1100,world);
+ expect(r.rejection(goal,'done',s.facts(1101),undefined,binding,1101)).toBeNull();
+ for(const step of ['清怪冲层，从第 1 层打到第 5 层','通关第1-5层'])
+   expect(r.rejection(goal,'milestone',s.facts(1101),step,binding,1101)).toContain('每层单列');
+});
 it('retains proven participant floor clears across transit without preserving room targets or assigning kills',()=>{
  const user='test_user', world='minecraft:overworld', r=create(), s=new TrialSearchState();
  const feed=(t:string,now:number)=>{
