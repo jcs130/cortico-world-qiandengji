@@ -16,8 +16,16 @@ const hooks = client as {
 export const { plannerAttribution } = decisions as {
   plannerAttribution?(args:{callId:string; sessionId:string; model:string; revision:string}): OperationAttribution;
 };
-export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown} | null) {
-  return hooks.actionStateText?.(facts?.liveQueue, facts?.readiness) ?? null;
+export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown} | null, pauseRead=false) {
+  const state=hooks.actionStateText?.(facts?.liveQueue, facts?.readiness) ?? null;
+  // Tool-menu rotation alone does not tell a model why a familiar read
+  // disappeared. Never replace a safety gate or claim the world is unchanged.
+  if(!state || !pauseRead)return state;
+  const sep=state.split('\n').length<3?'\n':' ';
+  for(const cue of ['本轮暂收起 mc_observe，按已有读数行动或 end_turn','mc_observe 暂收起']){
+    if(state.length+1+cue.length<=148)return state+sep+cue;
+  }
+  return state;
 }
 export function replyFeedback(reply:Reply & {feedback?:Feedback}) { return reply.feedback; }
 const row = (v: unknown): Row => v && typeof v === 'object' ? v as Row : {};

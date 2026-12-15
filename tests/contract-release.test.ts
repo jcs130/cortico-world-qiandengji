@@ -60,3 +60,30 @@ it('uses a server conflict only for the current session and never as evidence fo
   g.journal({...page,items:[]},100000,viewer);
   expect(g.admission(next,viewer,100100)).toBeNull();
 });
+
+it('mirrors review and busy slots only within the verified session and does not guess task type',()=>{
+  const g=new ContractRelease();
+  g.journal(page,1000,viewer);
+  const reply=g.admission(cmd,viewer,2000);
+  expect(reply).not.toMatch(/场地|材料|建造/);
+  expect(reply).toContain('本阶段要求');
+  expect(g.actionGates(viewer,3000)).toEqual([
+    {tool:'command:abandon',until:92000},{tool:'command:accept',until:121000}]);
+  for(const other of [undefined,{...viewer,worldKey:'elsewhere'},{...viewer,ownerUuid:'other'},{...viewer,revision:2},{...viewer,connection:2}])
+    expect(g.actionGates(other,3000)).toEqual([]);
+  expect(g.actionGates(viewer,0)).toEqual([]);
+  expect(g.actionGates(viewer,92000)).toHaveLength(1);
+  expect(g.admission(cmd,viewer,93000)).toContain('重新确认');
+  expect(g.actionGates(viewer,121000)).toEqual([]);
+});
+it('a sent or refused operation never clears a verified active contract',()=>{
+  const g=new ContractRelease(), next='/mycli guild accept other';
+  g.journal(page,1000,viewer);
+  for(const submitted of [next,'/mycli guild claim',cmd]){
+    g.submitted(submitted);
+    expect(g.admission(next,viewer,3000)).toContain('未重复接单');
+  }
+  g.notice('已放弃「示例」，本次进度清零；可重新接单。');
+  expect(g.actionGates(viewer,4000)).toEqual([]);
+  expect(g.admission(next,viewer,4000)).toBeNull();
+});

@@ -77,11 +77,15 @@ function destinationIndex(text:string) {
 // neither a completion nor a payout. Active and available offers keep all
 // conditions; additional fields and new server formats bypass this rule.
 const lockedOffer = /^\[MC 系统\] (tm_[a-z0-9_]{1,75}) ([^[\]\r\n]{1,45}?) · [^[\]\r\n]{1,512} \[(another_contract_active|completed_once|project_completed|skill_required:[a-z0-9_]{1,64}|profession_required:[a-z0-9_]{1,64}|done_today)\] · 声望\+(\d{1,4}) \/ 绿宝石×(\d{1,4})$/u;
-export function systemStateView(text:string): {key:string;text:string} | null {
+export function systemStateView(text:string): {key:string;text:string;
+    series?:{group:string;header:string;row:string;repeated:string}} | null {
   const lock = text.startsWith('[MC 系统] tm_') && lockedOffer.exec(text);
   if (lock) {
     const [,id,title,requirement,rep,emeralds] = lock;
     return { key:'guildOffer:'+createHash('sha256').update(text).digest('hex'),
+      series:{group:'locked:'+requirement,repeated:'[委托索引] 锁定条目与上次一致',
+        header:'[委托索引 '+requirement+'] 以下均锁定，末两数为奖励预览 声望/绿宝石',
+        row:id+' '+title+' '+rep+'/'+emeralds},
       text:'[委托索引] ' + id + ' ' + title + ' [' + requirement + '] 奖励预览 声望+' + rep + ' 绿宝石×' + emeralds };
   }
   const index = destinationIndex(text);

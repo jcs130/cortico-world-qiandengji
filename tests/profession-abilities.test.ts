@@ -91,6 +91,12 @@ it('shows newly available spells even without spending points or changing the pr
   expect(state.brief()).toContain('ember_lance');
   expect(state.skillsReadout('ember_lance')).toContain('profession-available');
   expect(state.skillsReadout('astral_depth')).toContain('learnable-in-last-list');
+  const single=state.skillsReadout('ember_lance');
+  expect(single).toContain('mc_query {"query":"skills.info","arguments":["ember_lance"]}');
+  expect(single).not.toContain('lastSkillsList');
+  expect(single).not.toContain('astral_depth');
+  expect(state.skillsReadout()).toContain('mc_skills {"id":');
+  expect(state.skillsReadout()).toContain('astral_depth');
   expect(state.skillsReadout()).toContain('"effectVerified":null');
   state.packet('mcagent:state', payload({ ...profession, combat: 'ranger', activeSkill: 'volley', abilities: [] }), at);
   expect(state.skillsReadout()).not.toContain('ember_lance');

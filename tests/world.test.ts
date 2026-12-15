@@ -171,6 +171,16 @@ describe('Mymc World contract', () => {
         { tool: 'mymc_tool_help', arguments: { name: 'mymc_do', path: '/properties/steps' } },
       ] } } });
     expect(outcome.meta.admission.recovery[0].tool).toBe('mc_help');
+    const publicWorld = new MymcWorld({ cfg: structuredClone(MYMC_DEFAULTS), sdkHosted:true, receiptPrefix:'mc' }, fake.engine);
+    const exposed = await publicWorld.tools().find(t=>t.name==='mymc_do')!.handler({steps:[]},{role:'test',log:{} as never});
+    expect(exposed).toMatchObject(outcome);
+  });
+  it('passes through raw receipt values in the mc host without renaming accounts or chat', async () => {
+    const fake=fakeEngine(), result={text:'[mc_chat] '+JSON.stringify({to:'mc_query',message:'mymc_chat mc_inventory'})};
+    Object.assign(fake.engine,{tools:()=>[{name:'mc_chat',tags:['act'],parameters:{type:'object'},description:'chat',handler:async()=>result}]});
+    const exposed=new MymcWorld({cfg:structuredClone(MYMC_DEFAULTS),sdkHosted:true,receiptPrefix:'mc'},fake.engine);
+    const tool=exposed.tools().find(t=>t.name==='mymc_chat')!;
+    expect(await tool.handler({}, {role:'test',log:{} as never})).toEqual(result);
   });
   it('keeps choice providers on the host and server stories in the optional pack', async () => {
     const fake = fakeEngine(), cfg = structuredClone(MYMC_DEFAULTS);

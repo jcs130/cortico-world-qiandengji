@@ -314,7 +314,7 @@ export class MymcWorld implements World {
   private readonly explore = explorationActions(() => this.host, () => this.requestFacts(),
     () => this.opts.cfg.hostDecisions?.choice?.decisionProvider?.trim() || undefined);
 
-  constructor(private readonly opts: Omit<MinecraftWorldOptions, 'cfg'> & { cfg: MymcConfigSection; botDir?: string; sdkHosted?: boolean }, engine?: MinecraftWorldProxy) {
+  constructor(private readonly opts: Omit<MinecraftWorldOptions, 'cfg'> & { cfg: MymcConfigSection; botDir?: string; sdkHosted?: boolean; receiptPrefix?: 'mc' | 'mymc' }, engine?: MinecraftWorldProxy) {
     this.requireProtectSupport = engine === undefined;
     this.engine = engine ?? new MinecraftWorldProxy({ ...opts, cfg: mymcEngineConfig(opts.cfg), extension: { module: new URL('./engine/world.ts', import.meta.url).href, tools: SERVER_TOOLS } });
     this.learning = new WorldOperationLearning(opts.sdkHosted ? undefined : opts.dataDir, () => this.requestFacts());
@@ -389,6 +389,12 @@ export class MymcWorld implements World {
   onTurnEnded() { return this.engine.onTurnEnded?.(); }
 
   tools(): ToolDef[] {
+    // The legacy RPC namespace and the model-visible namespace can differ.
+    // Keep native output intact for mc_* hosts. Reversing a blind rewrite
+    // afterward would corrupt server JSON, account names and quoted chat.
+    const publicReceipts = this.opts.receiptPrefix === 'mc';
+    const prefix = publicReceipts ? 'mc' : 'mymc';
+    const receiptText = publicReceipts ? (text: string) => text : toMymcText;
     const engineTools = [...this.engine.tools().map(tool => tool.name === 'mc_do' ? this.explore(tool) : tool),
       this.choice, minecraftLifeTool()];
     const bagTool = engineTools.find((tool) => tool.name === 'mc_bag');
@@ -400,7 +406,7 @@ export class MymcWorld implements World {
           if (result && typeof result !== 'string' && (result.meta?.nativeSkillsCurrent === true
             || result.meta?.nativeSkillRouteObserved === true
             || result.meta?.nativeProfessionSkillObserved === true))
-          return toMymcText(result.text);
+          return receiptText(result.text);
         return this.catalog.readout(typeof args.id === 'string' ? args.id : undefined);
       },
     }, this.messages.tool(), {
@@ -424,12 +430,12 @@ export class MymcWorld implements World {
             const result = readMinecraftOptions(this.requestFacts()?.options, args);
             // Older consumer pins expose only the full discovery contract.
             const compact = (optionsApi as {compactOptionsForText?:(input:unknown)=>unknown}).compactOptionsForText;
-            return { text: toMymcText(JSON.stringify(compact ? compact(result) : result)), meta: { discovery: result } };
+            return { text: receiptText(JSON.stringify(compact ? compact(result) : result)), meta: { discovery: result } };
           } catch (error) { return { failed: true, text: String(error) }; }
         }
         if (tool.name === 'mc_visual') {
           return observeVisual(tool, args, ctx, this.host, () => this.requestFacts(),
-            this.opts.cfg.visual.mode === 'structured', 'mymc', toMymcText);
+            this.opts.cfg.visual.mode === 'structured', prefix, receiptText);
         }
         if (tool.name === 'mc_combat_tactic' && this.fastCombat
           && Object.keys(args).length === 1 && (args.decisions === true || Number.isSafeInteger(args.decision))) {
@@ -439,18 +445,18 @@ export class MymcWorld implements World {
         if (tool.name === 'mc_cast' && typeof args.spell === 'string') {
           const id = args.spell.trim().toLowerCase();
           const command = this.catalog.currentCommandFor(id);
-          const prefix = `/mycli cast ${id}`;
-          if (command !== null && command !== prefix && !command.startsWith(`${prefix} `)) {
-            guidance.push(`[技能用法观察] 最近为 ${id} 记录的命令是 ${command}，与本次 cast 用法不同；可用 mymc_skills {"id":"${id}"} 核对当前说明。World 未改写或拦截本次请求，实际发送与结果见执行层回执。`);
+          const castPrefix = `/mycli cast ${id}`;
+          if (command !== null && command !== castPrefix && !command.startsWith(`${castPrefix} `)) {
+            guidance.push(`[技能用法观察] 最近为 ${id} 记录的命令是 ${command}，与本次 cast 用法不同；可用 ${prefix}_skills {"id":"${id}"} 核对当前说明。World 未改写或拦截本次请求，实际发送与结果见执行层回执。`);
           }
           const required = this.catalog.requiredArgumentCount(args.spell, true);
           const supplied = Array.isArray(args.arguments) ? args.arguments.length : 0;
           if (required !== null && supplied < required) {
-            guidance.push(`[技能用法观察] 最近的 ${args.spell} 用法需要至少 ${required} 个参数；用 mymc_skills {"id":"${args.spell}"} 或 /mycli skills info ${args.spell} 核对当前说明。World 未补参数或拦截，结果见执行层回执。`);
+            guidance.push(`[技能用法观察] 最近的 ${args.spell} 用法需要至少 ${required} 个参数；用 ${prefix}_skills {"id":"${args.spell}"} 或 /mycli skills info ${args.spell} 核对当前说明。World 未补参数或拦截，结果见执行层回执。`);
           }
           const maximum = this.catalog.maximumArgumentCount(args.spell, true);
           if (maximum !== null && supplied > maximum) {
-            guidance.push(`[技能用法观察] 最近的 ${args.spell} 用法最多接受 ${maximum} 个参数，本次给了 ${supplied} 个；用 mymc_skills {"id":"${args.spell}"} 或 /mycli skills info ${args.spell} 核对当前说明。World 未删除参数或拦截，结果见执行层回执。`);
+            guidance.push(`[技能用法观察] 最近的 ${args.spell} 用法最多接受 ${maximum} 个参数，本次给了 ${supplied} 个；用 ${prefix}_skills {"id":"${args.spell}"} 或 /mycli skills info ${args.spell} 核对当前说明。World 未删除参数或拦截，结果见执行层回执。`);
           }
         }
         if (tool.name === 'mc_goal') {
@@ -469,7 +475,7 @@ export class MymcWorld implements World {
             const reason = readiness === 'missing'
               ? '本次读数未发现剑或斧；仍需核对弓弩与弹药、职业法器、防具、食物及当前副本规则，不能据此单独判断没有可用武器。'
               : '无法确认当前随身武器；等物品栏同步后重试。';
-            guidance.push(`[战备读数提示] ${reason} 入场资格由服务端核验。需要逐格核对时可查 mymc_bag {"detail":"slots"}。`);
+            guidance.push(`[战备读数提示] ${reason} 入场资格由服务端核验。需要逐格核对时可查 ${prefix}_bag {"detail":"slots"}。`);
           }
         }
         if (tool.name === 'mc_do') {
@@ -487,9 +493,9 @@ export class MymcWorld implements World {
           return [...guidance, combatNote, planned.note, value].filter(Boolean).join('\n');
         };
         return typeof result === 'string'
-          ? addNote(toMymcText(result))
-          : { ...mapToolRecovery(result as ToolOutcome, name => toMymcText(name), toMymcText),
-            text: addNote(tool.name === 'mc_query' || tool.name === 'mc_query_receipt'
+          ? addNote(receiptText(result))
+          : { ...(publicReceipts ? result : mapToolRecovery(result as ToolOutcome, name => toMymcText(name), toMymcText)),
+            text: addNote(publicReceipts ? result.text : tool.name === 'mc_query' || tool.name === 'mc_query_receipt'
               ? queryReceiptText(result as ToolOutcome) : toMymcText((result as ToolOutcome).text)),
             ...(workState ? {meta:{...result.meta, nativeWorkStates:[workState]}} : {}) };
       },

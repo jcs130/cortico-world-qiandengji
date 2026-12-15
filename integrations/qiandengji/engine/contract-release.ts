@@ -3,6 +3,8 @@ import {guildContractReleased} from './guild-contracts.ts';
 const recheck='用 mc_query {"query":"journal","arguments":["mine"]} 查当前本人委托。';
 const abandon=/^\/mycli\s+(?:guild|公会|工会)\s+(?:abandon|放弃)(?:\s|$)/iu;
 type Session={ownerUuid:string;worldKey:string;revision:number;connection:number};
+const slotFreshMs=120_000;
+const reviewMs=90_000;
 const key=(s:Session)=>JSON.stringify([s.ownerUuid,s.worldKey,s.revision,s.connection]);
 
 /** In-memory review window only. An unresolved request is never scheduled for
@@ -38,10 +40,21 @@ export class ContractRelease {
     p.claim=['ready_to_claim','ready_to_turn_in'].includes(r.journalState)||r.remaining===0;
     p.checked=r.state==='active'&&['active','in_progress','blocked'].includes(r.journalState??r.state)?at:undefined;
   }
+  // Display only. Timer expiry alone never permits a withdrawal.
+  actionGates(viewer?:Session,now=Date.now()){
+    const gates:{tool:string;until:number}[]=[];
+    if(!viewer)return gates;
+    const scope=key(viewer), p=this.pending, a=this.active;
+    if(p?.session===scope && now>=p.asked && now-p.asked<reviewMs)
+      gates.push({tool:'command:abandon',until:p.asked+reviewMs});
+    if(a?.session===scope && now>=a.at && now-a.at<slotFreshMs)
+      gates.push({tool:'command:accept',until:a.at+slotFreshMs});
+    return gates;
+  }
   admission(command:string,viewer?:Session,now=Date.now()){
     const raw=command.trim();
     const live=this.active;
-    if(live&&viewer&&key(viewer)===live.session&&now>=live.at&&now-live.at<120_000&&
+    if(live&&viewer&&key(viewer)===live.session&&now>=live.at&&now-live.at<slotFreshMs&&
       /^\/mycli\s+(?:guild|工会|公会)\s+(?:accept|接取)\s+[-\w.:]+(?:\s+--json)?$/iu.test(raw))
       return '未重复接单。本人在办 '+live.id+' 占用公会委托位。保留原单；等队友时可补给、整理装备或探索无需接单的遗迹。'+recheck;
     if(!abandon.test(raw))return null;
@@ -50,16 +63,18 @@ export class ContractRelease {
     const session=key(viewer),p=this.pending;
     if(!p||p.session!==session||p.id!==id||now<p.asked||now-p.asked>=15*60_000){
       this.pending={id,session,asked:now};
-      const alternate=id.startsWith('tm_')?'查 /mycli guild market '+id+' 核实承包场地、材料与验收条件。':'先换方法，缺同伴就核对在线队伍与集合条件。';
+      const alternate=id.startsWith('tm_')?'查 /mycli guild market '+id+' 核对本阶段要求和可选项，以 /mycli guild status 的实际进度为准。':'先换方法，缺同伴就核对在线队伍与集合条件。';
       return '未撤单，放弃会清零。'+alternate+'无解就 block 保留目标，改做独立事项。确需终止，至少 90 秒后再'+recheck+'不自动重发。';
     }
     if(p.claim)return '未撤单，先核实交付与领奖状态。';
-    if(now-p.asked<90_000)return '原委托已保留，勿连续撤单。先排障或做别的，条件变化后再核实。';
-    if(!p.checked||p.checked<p.asked+90_000||p.checked>now+2000||now-p.checked>60_000)
+    if(now-p.asked<reviewMs)return '原委托已保留，勿连续撤单。先排障或做别的，条件变化后再核实。';
+    if(!p.checked||p.checked<p.asked+reviewMs||p.checked>now+2000||now-p.checked>60_000)
       return '未撤单，须重新确认同一任务尚未达标。'+recheck;
     return null;
   }
   submitted(command:string){
-    if(abandon.test(command.trim())||/^\/mycli\s+(?:guild|公会|工会)\s+(?:accept|claim|接取|领取|交付)(?:\s|$)/iu.test(command.trim()))this.reset();
+    // Sending a command is not evidence of release or award. Consume only the
+    // intentional exit review; a matching receipt or a fresh journal clears the slot.
+    if(abandon.test(command.trim()))this.pending=undefined;
   }
 }
