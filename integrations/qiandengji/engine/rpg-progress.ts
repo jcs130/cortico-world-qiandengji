@@ -4,7 +4,9 @@ import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 import { GuildContracts, guildContractGoal, type ContractGoal } from './guild-contracts.ts';
 
-type Goal={kind?:string|null;text:string;target?:string|null;at?:number;restartAttempt?:boolean};
+type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:unknown;evidence?:unknown};
+type Goal={kind?:string|null;text:string;target?:string|null;at?:number;restartAttempt?:boolean;
+  evidenceScope?:string;plan?:{steps:readonly TrialChecklistStep[]}};
 type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null;evidenceScope?:string})[]};
 export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 type Trial=ReturnType<TrialSearchState['facts']>;
@@ -82,6 +84,21 @@ function awaitingCooperation(r:Row){
     &&Array.isArray(d.proofs)&&d.proofs.length===2&&d.proofs.includes('rescue')&&d.proofs.includes('party_clear')
     &&Array.isArray(r.practiceProofs)&&r.practiceProofs.length===0
     &&Array.isArray(r.missingPracticeProofs)&&r.missingPracticeProofs.includes('rescue')&&r.missingPracticeProofs.includes('party_clear');
+}
+// Local preparation has no server run. Opt in only for a narrowly scoped,
+// unbound checklist. An entry, team or result claim still needs server proof.
+function localTrialChecklist(goal:Goal){
+  if(goal.kind||goal.target||goal.restartAttempt||goal.evidenceScope)return;
+  if(!/^试炼塔(?:开场前|入场前|开战前|出发前|战前)(?:整备|准备|检查|补给)(?:[：:，, ](?:检查|确认|核对|准备|装备|护甲|武器|补给|技能|背包|食物|口粮|药水|箭矢|耐久|整理|和|与|及|[、，, ])+)?[。.]?$/u.test(goal.text.trim()))return;
+  const steps=goal.plan?.steps;
+  if(!steps?.length)return;
+  for(const step of steps){
+    if(!/装备|护甲|武器|补给|技能|背包|食物|口粮|药水|箭矢|耐久/u.test(step.do))return;
+    const note=obj(step.evidence)?step.evidence.note:undefined;
+    const claim=[step.do,step.judgment,note].join(' ');
+    if(assertsTrialReady(claim)||/试炼|开场|开战|入场|进塔|参赛|层|通过|通关|清场|过关|击杀|击败|奖励|领奖|领取|同场|救起|队友|组队|协作|凭证|考试|委托|交付|验收|trial|canStart|participant|runId|floor|reward|cleared/iu.test(claim))return;
+  }
+  return steps;
 }
 function goalKind(goal:Goal):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
@@ -617,6 +634,7 @@ export class RpgProgress {
     return undefined;
   }
   scope(goal:Goal,trial:Trial,now=Date.now()){
+    if(localTrialChecklist(goal))return;
     if(goal.restartAttempt&&guildContractGoal(goal)){
       const active=this.contracts.match({...goal,at:undefined},now);
       return active&&goal.target==='contract:'+active.id?attemptScope(this.world,'contract',active.id,active.run):undefined;
@@ -643,6 +661,12 @@ export class RpgProgress {
         :/(?:共同|组队|同场).{0,12}(?:通关|通过).{0,8}(?:试炼|一层)|救起倒地队友|协作凭证|交卷拿证|\b(?:party_clear|rescue)\b/u.test(checkpoint?.do??milestone??''))
       &&pendingTeam)return teamworkHint(pendingTeam);
     if(!kind)return null;
+    if(kind==='trial'&&action==='done'&&!binding){
+      const steps=localTrialChecklist(goal);
+      // Core still applies goalPlanDoneIssue and rechecks mechanical probes.
+      if(steps)return steps.every(s=>(s.state==='judged'||s.state==='verified')&&!s.blocker)
+        ? null : '整备清单尚有未核对或受阻的步骤。先核对背包、装备和技能，无需为此开启试炼。';
+    }
     const text=action==='done'?goal.text:milestone??'';
     if(kind==='trial'&&action==='milestone'&&
       (checkpoint?[checkpoint.judgment,checkpoint.do,checkpoint.claim].some(assertsTrialReady):assertsTrialReady(text))){

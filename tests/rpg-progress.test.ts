@@ -610,3 +610,29 @@ it('requires current participant evidence for an opening claim, not a cached pre
   expect(r.rejection(goal,'milestone',s.facts(80000),step.do,binding,80001,step)).toBeNull();
   expect(r.rejection(goal,'milestone',s.facts(80000),step.do,'trial:wrong',80001,step)).not.toBeNull();
 });
+
+it('closes a checked pre-run inventory and skill list without claiming participation or inheriting a live run',()=>{
+ const s=new TrialSearchState(),r=create();
+ const steps=[
+  {do:'检查护甲和武器是否齐全',judgment:'mc_observe查看装备',state:'judged',evidence:{note:'护甲齐全'}},
+  {do:'到补给箱取箭矢和口粮',judgment:'mc_bag确认有箭矢和食物',state:'judged',evidence:{note:'随身已有箭和食物'}},
+  {do:'确认战斗技能已准备',judgment:'mc_query skills.status确认技能已准备',state:'judged',evidence:{note:'技能已准备'}},
+ ];
+ const goal={text:'试炼塔开场前准备：检查装备、补给和技能',plan:{steps}};
+ const done=(g:Parameters<typeof r.rejection>[0],binding?:string)=>r.rejection(g,'done',none,undefined,binding,1001);
+ expect(done(goal)).toBeNull();
+ expect(done({...goal,plan:{steps:[{...steps[0],state:'pending'}]}})).toContain('尚有未核对');
+ expect(done({...goal,plan:{steps:[{...steps[1],blocker:{reason:'missing'}}]}})).toContain('受阻');
+ s.observe(readyWire({active:true,participant:true,run:'current',revision:3,floor:1,canStart:false}),'self',1000);
+ expect(r.scope({...goal,target:'trial_tower'},s.facts(1001),1001)).toBeTruthy();
+ expect(r.scope(goal,s.facts(1001),1001)).toBeUndefined();
+ expect(r.rejection(goal,'milestone',none,checkpoint.do,undefined,1001,checkpoint)).toContain('canStart:true');
+ expect(done(goal,'trial:old')).toBeTruthy();
+ for(const add of [{target:'trial_tower'},{kind:'trial'},{restartAttempt:true},{evidenceScope:'trial:old'},
+  {text:'试炼塔开场前准备：装备与通关'},{plan:{steps:[]}},
+  {plan:{steps:[...steps,{do:'检查装备后入场',state:'judged'}]}},
+  {plan:{steps:[{...steps[0],judgment:'canStart:true'}]}},
+  {plan:{steps:[{...steps[0],evidence:{note:'已组队通关'}}]}}]){
+   expect(done({...goal,...add})).toBeTruthy();
+ }
+});
