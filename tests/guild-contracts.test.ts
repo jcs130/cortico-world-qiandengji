@@ -190,3 +190,50 @@ it('wires admission and identity to trusted world feedback without using public 
   expect(engine.extensionGoalIdentity(goal)).toBe(engine.extensionGoalScope(goal));
   expect(engine.extensionGoalIdentity(goal)).toMatch(/^contract:/);
 });
+
+it('renews a legacy planning key across idle gaps, never the right to settle, and revises a stale slot explicitly',()=>{
+  const daily={...item,runId:undefined,acceptedAt:undefined,readOnly:true,taskKey:item.itemId,sourceState:'active',
+    phase:'active',remaining:1,submitCommand:'/mycli guild claim',detailsCommand:'/mycli guild status'};
+  const plan={text:'完成公会委托「灯台检查」'};
+  const {r,feed}=fixture();
+  feed(page([daily]),1500);
+  const key=r.scope(plan,none,1501)!;
+  expect(key).toMatch(/^contract:/);
+  for(const t of [150000,390000,840000]){
+    expect(r.contractAdmission(plan,t-1)).toBeTruthy();
+    feed(page([daily]),t);
+    expect(r.contractIdentity(plan,t+10)).toBe(key);
+    expect(r.contractAdmission({...plan,evidenceScope:key},t+10)).toBeNull();
+    expect(r.rejection(plan,'done',none,undefined,key,t+20)).toBeTruthy();
+  }
+  feed('已放弃「灯台检查」，本次进度清零；可重新接单。',841000);
+  const active={...item,acceptedAt:841100,taskKey:item.itemId+':'+item.runId};
+  feed(page([active]),842000);
+  const stale={...plan,at:1700,evidenceScope:key};
+  expect(r.contractPlanKey(stale,842001)).toBe(r.contractPlanKey(plan,842001));
+  expect(r.contractAdmission(stale,842001)).toContain('restartAttempt:true');
+  const edit={...stale,restartAttempt:true,target:item.itemId};
+  expect(r.contractAdmission(edit,842001)).toBeNull();
+  expect(r.scope(edit,none,842001)).toBe(r.scope(plan,none,842001));
+  expect(r.scope(edit,none,842001)).not.toBe(key);
+  const revised={...edit,restartAttempt:false,evidenceScope:r.scope(edit,none,842001)};
+  expect(r.contractAdmission(revised,842002)).toBeNull();
+  expect(r.contractAdmission({...revised,evidenceScope:key},842002)).toBeTruthy();
+  expect(r.contractAdmission({...revised,evidenceScope:undefined},842002)).toBeTruthy();
+  expect(r.rejection(revised,'done',none,undefined,revised.evidenceScope,842002)).toBeTruthy();
+  expect(r.scope({...edit,target:'contract:forged'},none,842001)).toBeUndefined();
+  expect(r.rejection(plan,'done',none,undefined,key,842001)).toBeTruthy();
+});
+
+it('accepts a title-only completion only for the exact verified owner attempt',()=>{
+  const {r,feed}=fixture();
+  const title={text:'完成公会委托「灯台检查」',at:1600};
+  feed(page([item]),1500);
+  const scope=r.scope(title,none,1600)!;
+  feed(task({runId:item.runId,state:'completed',phase:'completed',progress:1,target:1}),2000);
+  expect(r.facts(none,2100).some(x=>x.verified)).toBe(true);
+  expect(r.rejection(title,'done',none,undefined,scope,2100)).toBeNull();
+  for(const key of [undefined,'contract:wrong'])expect(r.rejection(title,'done',none,undefined,key,2100)).toBeTruthy();
+  expect(r.rejection({...title,target:'contract:elsewhere'},'done',none,undefined,scope,2100)).toBeTruthy();
+  expect(r.rejection({...title,text:title.text+'并领取奖励'},'done',none,undefined,scope,2100)).toBeTruthy();
+});

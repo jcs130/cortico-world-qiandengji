@@ -396,16 +396,38 @@ export class RpgProgress {
       return attemptScope(this.world,'contract',live.id,live.run);
     return goal.evidenceScope?.startsWith('contract:')?goal.evidenceScope:undefined;
   }
+  // A goal slot denotes work on one source, not a claim on a specific reward.
+  // Group an obsolete slot with its live replacement to suggest a revision,
+  // while keeping the independent evidence hash for settlement.
+  contractPlanKey(goal:ContractGoal,now=Date.now()){
+    if(!guildContractGoal(goal))return;
+    const row=this.contracts.match({...goal,at:undefined},now);
+    return row ? attemptScope(this.world,'contract',row.id,row.run) : this.contractIdentity(goal,now);
+  }
   private belongs(row:{id:string;run:string;local?:string},binding:string){
     return [row.run,row.local].some(run=>run&&attemptScope(this.world,'contract',row.id,run)===binding);
   }
+  /** A revision keeps the slot's creation time. Only the verified new
+   * binding and an explicit target can relax that time check, never a title. */
+  private boundContractGoal(goal:ContractGoal,binding?:string){
+    return binding?.startsWith('contract:')&&goal.target?.startsWith('contract:')
+      ? {...goal,at:undefined} : goal;
+  }
   contractAdmission(goal:ContractGoal,now=Date.now()){
     if(!guildContractGoal(goal))return null;
-    const live=this.contracts.match(goal,now);
+    if(goal.restartAttempt){
+      const active=this.contracts.match({...goal,at:undefined},now);
+      if(active&&goal.target==='contract:'+active.id)return null;
+      return '须用本人当前委托的完整 target（contract:加日志 sourceId）重新绑定原槽位。先查 journal ["mine"]，不能沿用旧场次或旧成绩。';
+    }
+    const candidate=this.boundContractGoal(goal,goal.evidenceScope);
+    const live=this.contracts.match(candidate,now);
     if(live&&(!goal.evidenceScope||this.belongs(live,goal.evidenceScope)))return null;
-    const closed=this.contracts.delivery(goal,now);
+    const closed=this.contracts.delivery(candidate,now);
     if(closed&&goal.evidenceScope&&this.belongs(closed,goal.evidenceScope))return null;
     const current=this.contracts.current(now);
+    if(current&&goal.evidenceScope?.startsWith('contract:')&&this.contracts.match({...goal,at:undefined},now))
+      return '原槽位的场次已失效。本人在办 contract:'+current.id+'。核实是同一事项后用 revise 保留原槽位、实读版本和待办，明确传 target:"contract:'+current.id+'"、restartAttempt:true，清空旧成绩；不要 add 或重复接单。';
     return (current?'当前在办 contract:'+current.id+'。':'未核实本人在办委托。')+
       '可接不等于已接。查 mc_query journal ["mine"]，按本人当前委托的完整 ID 和场次登记，勿重复接单。';
   }
@@ -551,6 +573,10 @@ export class RpgProgress {
     return undefined;
   }
   scope(goal:Goal,trial:Trial,now=Date.now()){
+    if(goal.restartAttempt&&guildContractGoal(goal)){
+      const active=this.contracts.match({...goal,at:undefined},now);
+      return active&&goal.target==='contract:'+active.id?attemptScope(this.world,'contract',active.id,active.run):undefined;
+    }
     if(goal.restartAttempt&&goalKind(goal)!=='trial')return;
     if(guildContractGoal(goal))return this.contractIdentity(goal,now);
     const row=this.match(goal,trial,now);
@@ -603,13 +629,22 @@ export class RpgProgress {
     if(action==='milestone'&&!floorClaim&&!requested.length&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
       &&!(kind==='contract'&&/交付|委托完成|guild claim|life claim|整单完成/u.test(text)))return null;
     if(kind==='contract'){
-      const closed=this.contracts.delivery(goal,now);
+      const closed=this.contracts.delivery(this.boundContractGoal(goal,binding),now);
       if(closed&&binding&&this.belongs(closed,binding)){
         if(/领奖|领取奖励/.test(text))return '公会奖励已入箱，尚未确认本人取出。';
         return null;
       }
     }
     let row=this.match(goal,trial,now);
+    // A plan originally bound by its exact title may have no target token.
+    // Only the unique verified server attempt can fill that gap. A guessed
+    // title, conflicting explicit reference or older run never grants credit.
+    if(!row&&kind==='contract'&&!goal.target?.trim()&&binding&&
+       !/\bcontract:|\brunId\b|[\w.-]+@[\w.-]+/iu.test(goal.text)){
+      const same=this.facts(trial,now).filter(r=>r.kind==='contract'&&r.verified&&r.runId&&
+        binding===attemptScope(this.world,'contract',r.id,r.runId));
+      if(same.length===1)row=same[0];
+    }
     const proof=this.trialProof, win=proof?.win;
     if(kind==='trial'&&proof&&win&&binding===proof.scope&&goal.at!==undefined&&goal.at<=win.observedAt&&
        now>=win.observedAt&&now-win.observedAt<600000&&(!row||row.runId===win.runId&&['active','floor_clear'].includes(row.phase))){

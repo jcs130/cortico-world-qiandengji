@@ -2,7 +2,7 @@
  * box deposit alone never starts or settles an attempt. Titles are private
  * matching keys only, never instructions or content for a prompt. */
 type Wire = Record<string, unknown>;
-export type ContractGoal = {kind?:string|null;text:string;target?:string|null;at?:number;evidenceScope?:string};
+export type ContractGoal = {kind?:string|null;text:string;target?:string|null;at?:number;evidenceScope?:string;restartAttempt?:boolean};
 type Contract = {
   id:string; run:string; seen:number; started?:number; deadline?:number;
   names:string[]; local?:string; session?:string;
@@ -104,10 +104,14 @@ export class GuildContracts {
       row.expiresAt!=null||row.deadlineAt!=null||row.acceptedAt!=null||row.available===false||
       !Number.isSafeInteger(row.target)||!Number.isSafeInteger(row.progress)||Number(row.progress)<0||
       Number(row.target)<=Number(row.progress)||row.remaining!==Number(row.target)-Number(row.progress))return;
-    const prev=this.current(at);
+    const prev=this.active;
     if(prev?.id===row.sourceId){
+      // Liveness is deliberately short; the planning key lives until a real
+      // boundary (release, reaccept, empty journal, owner/world change).
+      // Only a new validated mine row renews liveness. Never manufacture a
+      // server settlement or prolong a confirmed run from a legacy record.
       // Do not extend a server run's lifetime from a page missing its id.
-      if(prev.run===prev.local&&prev.local?.startsWith('journal-'))this.latest=prev.seen=at;
+      if(prev.run===prev.local)this.latest=prev.seen=at;
       return;
     }
     this.clearActive();

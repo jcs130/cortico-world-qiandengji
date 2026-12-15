@@ -12,7 +12,15 @@ export class QiandengjiBridge extends Bridge {
       options.onServerReady?.(bot, reconnect);
     } });
   }
-  protected override createProtectionPort(bot: Bot, reply: (reply: ProtectReply) => void) { return new AgentFriendProtection(bot,reply); }
+  private liveGuard?: {bot:Bot;guard:AgentFriendProtection};
+  protected override createProtectionPort(bot: Bot, reply: (reply: ProtectReply) => void) {
+    const guard=new AgentFriendProtection(bot,reply);
+    this.liveGuard={bot,guard};
+    return guard;
+  }
+  learnDenial(bot:Bot,incident:Parameters<AgentFriendProtection['learnDenial']>[0]){
+    return this.liveGuard?.bot===bot&&this.bot===bot&&this.liveGuard.guard.learnDenial(incident);
+  }
   protected override attachServerProtocols(bot: Bot, gen: number) {     this.agentMana = undefined;
     const onAgentState = (packet: { channel?: unknown; data?: unknown }) => {
       if (packet.channel !== VIEWER_STATE_CHANNEL || this._bot !== bot || this.generation !== gen) return;

@@ -2,7 +2,7 @@ import type { SkillCall } from 'agent-mc-world/extension';
 
 type Point = readonly [number, number, number];
 type Design = { size: readonly number[]; anchor?: readonly number[] | null };
-type Viewer = { ownerUuid: string; worldKey: string; revision: number; connection: number };
+type Viewer = { ownerUuid: string; worldKey: string; revision: number; connection: number; at?: Point };
 type Grade = {groundBlockY:number;standingY:number};
 type Plot = { plotId: string; min: Point; max: Point; validUntil: number | null;
   grade?:Grade; entrance?:{position:Point;insideBounds:boolean} };
@@ -14,6 +14,15 @@ const same = (a: Viewer, b: Viewer) => a.ownerUuid === b.ownerUuid && a.worldKey
 const contains = (plot: Plot, p: Point) => p.every((v,i) => v >= plot.min[i] && v <= plot.max[i]);
 const refresh = '用 mc_query {"query":"housing.status"} 查本人住宅分配。未分配就先做别的事，勿在公会、道路或旧工地续建。';
 const maxAge = 10 * 60_000;
+
+export function housingLessonIssue(args:Record<string,unknown>){
+  const s=args.summary;
+  if((args.action==='remember'||args.action==='revise')&&typeof s==='string'&&
+    /住宅|地块授权|施工授权|housing\.status/iu.test(s)&&/(?:原样|直接|重复|再次)?重试(?:就行|即可|一定|就好)|反复提交就/u.test(s)
+    &&!/(?:不要|无需|不能|不可|并非|切勿|勿|不应)(?:直接|原样)?重试/u.test(s))
+    return '施工成功依赖可用的本世界地块授权，不能归因于重复提交。摘要请写清授权过期后先查 housing.status、逐格核界，再决定是否施工。';
+  return null;
+}
 
 /** The caller must already have excluded player chat and player-supplied quotes. */
 export function housingReply(text: string, ownerUuid?: string): Row | null {
@@ -229,6 +238,31 @@ export class Housing {
 
   admit(steps:readonly SkillCall[], viewer:Viewer|undefined, design:(key:string)=>Design|undefined,
     now=Date.now(), projectChest?:unknown):string|null {
+    // The plot is not a global mining permit or mining ban. Inspect only
+    // deliberate demolition overlapping the known residential plot or its
+    // road edge. No coordinates are clipped and no step is silently skipped.
+    const known=this.last;
+    if(known&&viewer&&same(known.viewer,viewer)){
+      const p=known.plot;
+      for(const s of steps){
+        if(s.skill!=='excavate'||s.dryRun||!(s.built==='remove'||s.storage==='remove'))continue;
+        const points:readonly unknown[]=s.anchors;
+        if(!points?.length||!points.every(point)){
+          const at=viewer.at;
+          if(at&&at.every((v,i)=>v>=p.min[i]-2&&v<=p.max[i]+2))
+            return '住宅附近清场请使用绝对整数坐标，避免移动后相对坐标越界。';
+          continue;
+        }
+        const intersects=p.min.every((low,i)=>{
+          const pad=i===1?0:2;
+          return Math.max(...points.map(a=>a[i]))>=low-pad&&Math.min(...points.map(a=>a[i]))<=p.max[i]+pad;
+        });
+        if(!intersects)continue;
+        if(!this.current(viewer,now))return '清场未提交。旧地块记录已失效，刷新前不拆。'+refresh;
+        if(s.shape==='arc'||!points.every(a=>contains(p,a)))
+          return '清场未提交。住宅清理必须完全在 ['+p.min+'] 至 ['+p.max+'] 内。保留公共道路和地界外的方块，按实际障碍缩小范围，勿原样重试。';
+      }
+    }
     const writes=steps.filter(construction);
     if (!writes.length) return null;
     const first=writes[0];
@@ -241,6 +275,8 @@ export class Housing {
     const why=site?'当前承包区 ['+site.plot.min+']至['+site.plot.max+']，只按阶段清单逐格安装，落格、材料和所有步骤需同时符合。':projectRefresh;
     const plot=this.current(viewer,now);
     if (!plot) {
+      if(known&&viewer&&same(known.viewer,viewer)&&now>=known.at)
+        return '千灯纪施工未受理。旧住宅授权已过期，不代表失去地块。'+refresh+' 刷新后核对范围再施工，重复提交不会刷新凭据。';
       return '千灯纪施工未受理。缺少本世界有效地块授权，单格放置预检不能授权整栋房屋。'+refresh+why;
     }
     if (projectChest!==undefined && (!point(projectChest) || !contains(plot,projectChest)))

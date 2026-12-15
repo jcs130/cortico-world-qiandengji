@@ -1,4 +1,5 @@
-import { TrialRetry, Cooperation, claimsPartyEntry, invitationTarget, invitationAddressIssue, trialEntry, trialCheckpoint } from './cooperation.ts';
+import { NumenPrivateReplies, isPrivateCaption } from './numen-private.ts';
+import { TrialRetry, Cooperation, locateTarget, claimsPartyEntry, invitationTarget, invitationAddressIssue, trialEntry, trialCheckpoint } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
   type Card, type RoomChoice, type Viewer } from './shelter-exam.ts';
 import { inspectShelter } from './shelter-plan.ts';
@@ -9,7 +10,7 @@ import { PendingPurchases } from './pending-purchases.ts';
 import { TrialEquipment } from './trial-equipment.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
-import { Housing, MARKET_CHANNEL } from './housing.ts';
+import { Housing, MARKET_CHANNEL, housingLessonIssue } from './housing.ts';
 import { ContractRelease } from './contract-release.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
@@ -33,6 +34,7 @@ import type { MinecraftBot as Bot } from 'agent-mc-world/extension';
 import type { ToolCallContext, ToolDef, ToolOutcome } from 'agent-mc-world/contracts';
 import { parseSkillsPayload, VIEWER_STATE_CHANNEL } from './viewer-state.ts';
 import { QiandengjiBridge } from './bridge.ts';
+import {publicDenial,sameBreak} from './public-structure.ts';
 import { NativeRpgState } from './native-rpg.ts';
 import {GuildEvidence} from './guild-evidence.ts';
 import {guildContractGoal, type ContractGoal} from './guild-contracts.ts';
@@ -95,7 +97,9 @@ protected readonly trialSearch = new TrialSearchState();
     if(!bot || !this.bridge?.connected || !this.bridge.connectionState?.ready)return;
     const {key,revision}=readWorldIdentity(bot);
     const ownerUuid=bot.player?.uuid??bot._client?.uuid;
-    if(key && ownerUuid)return {ownerUuid,worldKey:key,revision,connection:this.connectionGeneration};
+    const pos=bot.entity?.position;
+    if(key && ownerUuid)return {ownerUuid,worldKey:key,revision,connection:this.connectionGeneration,
+      ...(pos?{at:[Math.floor(pos.x),Math.floor(pos.y),Math.floor(pos.z)] as const}:{})};
   }
   private readonly shelterExam = new ShelterExam();
   private readonly shelterFits = new WeakMap<object, ReturnType<typeof inspectShelter>>();
@@ -312,7 +316,7 @@ protected readonly trialSearch = new TrialSearchState();
     return d?{size:d.blueprint.size_xyz,anchor:this.blueprints.binding(key)?.anchor}:undefined;
   }
   private checkHousing(steps:readonly SkillCall[],projectChest?:unknown){
-    if (!steps.some(s=>(s.skill==='build'||s.skill==='level')&&!s.dryRun))return null;
+    if (!steps.some(s=>(s.skill==='build'||s.skill==='level'||s.skill==='excavate'&&(s.built==='remove'||s.storage==='remove'))&&!s.dryRun))return null;
     return this.housing.admit(steps,this.housingViewer(),key=>this.housingDesign(key),Date.now(),projectChest);
   }
   private coBuildHere(){
@@ -384,7 +388,7 @@ protected readonly trialSearch = new TrialSearchState();
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
   }
   protected extensionGoalIdentity(goal:ContractGoal){
-    return guildContractGoal(goal)?this.progressHere()?.contractIdentity(goal):undefined;
+    return guildContractGoal(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
   }
   protected extensionGoalAdmission(goal:ContractGoal){
     if(!guildContractGoal(goal))return null;
@@ -401,7 +405,7 @@ protected readonly trialSearch = new TrialSearchState();
   private adventureGatherings?: AdventureGatherings;
   private readonly guildEvidence = new GuildEvidence();
   protected override extensionMemoryConflict(args: Record<string,unknown>) {
-    return this.guildEvidence?.conflict(args) ?? null;
+    return this.guildEvidence?.conflict(args) ?? housingLessonIssue(args);
   }
   protected readonly occupiedSites = new OccupiedSiteTracker();
 protected readonly observedCommands = new ObservedCommandCatalog();
@@ -413,6 +417,24 @@ protected maidPort: MaidPort | null = null;
 protected readonly maidWrites = new Map<string, MaidWrite>();
 protected releaseMaidIdentity: (()=>void) | null = null;
   private voiceBindings?: PositionVoiceBindings;
+  private readonly numenPrivate = new NumenPrivateReplies();
+  private privateAudience(bot:Bot){
+    return {uuid:bot.player?.uuid??bot._client?.uuid,account:bot.username,players:bot.players};
+  }
+  private observePrivate(packet:{channel?:unknown;data?:unknown},bot:Bot){
+    if(!this.bridge?.connected||this.bridge.connectionState?.ready!==true||bot._client?.state!=='play')return false;
+    const msg=this.numenPrivate.receive(packet,this.privateAudience(bot));
+    if(!msg)return false;
+    this.noteDirectChatAddress(msg.account,'private',msg.at);
+    this.emit('minecraft.chat','[MC 私聊] '+msg.account+'（'+msg.display+'）: '+msg.text,true,{
+      trigger:'debounce',meta:{channel:'private',chatChannel:'private',address:'self',replyEligibility:'eligible',
+        uname:msg.account,replyTo:msg.account,senderDisplayName:msg.display,senderKind:'npc',
+        speakerId:'numen:'+msg.uuid,source:'server-companion',observedAt:msg.sentAt,untrusted:true,
+        chatBody:msg.text,messageId:msg.messageId,connectionGeneration:this.connectionGeneration,
+        routingExpiresAt:msg.at+120_000,chatScope:'recipient-only',chatRoutingSource:'server-private-relay'}
+    },'numen:'+msg.uuid);
+    return true;
+  }
   private readonly numenNearby = new NumenNearbyJoin(() => {
     const bot = this.bridge?.bot;
     if (this.shuttingDown || !bot || !this.bridge?.connected || this.bridge.connectionState?.ready !== true
@@ -461,6 +483,29 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   private readonly cooperationParty=new Cooperation();
   private partyCheckAt=-Infinity;
+  private platformRead?:{scope:string;at:number};
+  private assemblyCue?:{scope:string;at:number;text:string};
+  private partySignal?:{scope:string;at:number;destination:string};
+  private locateTrip?:{scope:string;at:number;until?:number};
+  private gatherDestination(command:string){
+    const m=/^\/mycli\s+social\s+party\s+(?:gather|rally)(?:\s+(arena|here))?(?:\s+--json)?$/iu.exec(command.trim());
+    return m?(m[1]?.toLowerCase()??'here'):undefined;
+  }
+  // One paired read on a new roster or rejected start. No timer, travel,
+  // message, invite or confirmation. Replies below still require server proof.
+  private readPlatformOnce(){
+    const bot=this.bridge?.bot;
+    if(!bot||bot._client?.state!=='play'||!this.bridge?.connected||this.shuttingDown||
+       this.bridge.connectionState?.ready!==true||!this.canReadAtSpawn('mycli arena status --json'))return;
+    const who=this.cooperationIdentity(),now=Date.now();
+    if(!who)return;
+    const t=this.cooperationParty.platformAt(who.scope);
+    if(t!=null&&now>=t&&now-t<5000||this.platformRead?.scope===who.scope&&now-this.platformRead.at<6000)return;
+    this.platformRead={scope:who.scope,at:now};
+    void this.queryServer({query:'trial.status',arguments:[]}).catch(()=>{
+      this.diag.write({lane:'link',event:'party-platform-read-unavailable',msg:'Awaiting current trial eligibility'});
+    });
+  }
   private examCheckAt=-Infinity;
   private cooperationIdentity(){
     const bot=this.bridge?.bot,uuid=bot?.player?.uuid??bot?._client?.uuid;
@@ -485,16 +530,23 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const slots=team?.slots??retry?.slots??goals.filter(g=>g.target==='guild.exam.cooperation_basic'||/守约协作|组队通关|party_clear/u.test(g.text)).map(g=>g.slot);
     const online=Object.values(bot.players??{}).map(p=>p.uuid);
     const confirmed=this.cooperationParty.players(who.scope,now,online);
-    return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,
+    // An online roster does not attest the same player's presence on the
+    // platform. Keep the real head count, while deferring the entry step.
+    const check=confirmed>=2&&!busy;
+    const participationReady=check?this.cooperationParty.assembled(who.scope,now,online,team?.since??0):undefined;
+    const meeting=check&&!participationReady?this.cooperationParty.assemblyHint(who.scope,now,online)
+      ??'先核实 trial.status 与正式队伍名单，集结通知和准备标记都不算到场。':undefined;
+    return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,participationReady,
       waitingUntil:this.cooperationParty.waitingUntil(who.scope,now),
       label:team?.label??(retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):exam?.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）'),
       invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
-      verify:team?'查 trial.status 核对同一名队友可入场，女仆同行不算玩家。清层后查 journal mine 核实委托进度。':
+      verify:meeting?meeting:team?'查 trial.status 核对同一名队友可入场，女仆同行不算玩家。清层后查 journal mine 核实委托进度。':
         retry?'核对集合平台名单再挑战。改目标不会取消已发的邀请。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){
     const bot=this.bridge?.bot,who=this.cooperationIdentity(),now=Date.now();
     if(!bot||!who||this.shuttingDown||now-this.partyCheckAt<15_000||
+      now-(this.cooperationParty.rosterAt(who.scope)??-Infinity)<5_000||
       !this.canReadAtSpawn('mycli social party status --json'))return;
     this.partyCheckAt=now;
     void withCommandPacing(bot,undefined,()=>{
@@ -505,6 +557,15 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
   }
   protected extensionCommandSubmitted(command:string){
+    if(locateTarget(command)){
+      const who=this.cooperationIdentity();
+      if(who)this.locateTrip={scope:who.scope,at:Date.now()};
+    }
+    const destination=this.gatherDestination(command);
+    if(destination){
+      const who=this.cooperationIdentity();
+      if(who)this.partySignal={scope:who.scope,at:Date.now(),destination};
+    }
     if(/\s(?:recycle|stash|储物)\s/iu.test(command))this.trialEquipment?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command);
     if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|verify|cancel|submit)\b/iu.test(command))this.housing?.engineering?.invalidate();
@@ -541,6 +602,17 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     });
   }
   private cooperationGate(command:string){
+    const target=locateTarget(command);
+    if(target){
+      if(target.toLowerCase()===this.bridge?.bot?.username?.toLowerCase())
+        return '未传送。locate tp 只把本人送到指定玩家身边，不能传自己或把队友拉来。已约试炼应由各自前往集合平台，队长可集结一次。';
+      const last=this.locateTrip,now=Date.now();
+      if(last?.until&&now>=last.at&&now<last.until&&last.scope===this.cooperationIdentity()?.scope)
+        return '未传送。队友传送冷却约剩 '+Math.ceil((last.until-now)/1000)+' 秒，换名字也不重发。它只移动本人，集结应由队友自己到场。';
+    }
+    if(this.partySignal&&this.gatherDestination(command)===this.partySignal.destination&&
+      this.partySignal.scope===this.cooperationIdentity()?.scope&&Date.now()-this.partySignal.at<15_000)
+      return '刚提交过同一集结，未重发。集结只是通知，先核实本人和队友在平台上能否入场。';
     const issue=invitationAddressIssue(command,this.bridge?.bot?.username);
     if(issue)return issue;
     const invited=invitationTarget(command);
@@ -548,12 +620,23 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const now=Date.now(),who=this.cooperationIdentity();
     const pending=who&&this.cooperationParty?.waiting(who.scope,now);
     if(invited)return pending?'已提交组队邀请，尚未核实入场。先做独立任务，勿重复邀请。':null;
-    const online=Object.entries(this.bridge?.bot?.players??{})
-      .filter(([name])=>!pending||name.toLowerCase()===pending.account.toLowerCase()).map(([,p])=>p.uuid);
     const goals=this.goalTable().list;
     const team=who&&this.cooperationParty?.intent.need(goals,now);
-    const together=who&&this.cooperationParty?.assembled(who.scope,now,online,Math.max(pending?.at??0,team?.since??0),command);
-    if(pending&&!together){
+    // A later invitation to a third player must not conceal an existing team.
+    // A standalone invitation, however, still refers to that named account.
+    const online=Object.entries(this.bridge?.bot?.players??{})
+      .filter(([name])=>team||!pending||name.toLowerCase()===pending.account.toLowerCase()).map(([,p])=>p.uuid);
+    const together=who&&this.cooperationParty?.assembled(who.scope,now,online,team?.since??pending?.at??0,command);
+    const joined=who&&this.cooperationParty&&this.cooperationParty.players(who.scope,now,online)>=2;
+    if(!together&&who&&this.cooperationParty&&(team||pending||joined)){
+      this.readPlatformOnce();
+      const hint=this.cooperationParty.assemblyHint(who.scope,now,online);
+      if(hint&&joined&&!this.cooperationParty.assembled(who.scope,now,online)){
+        this.readPartyOnce();
+        return '未开场。'+hint+' 核对 trial.status 和 /mycli social party status --json。';
+      }
+    }
+    if(pending&&!together&&!(joined&&team)){
       this.readPartyOnce();
       return '未开场。'+(pending.sent?'已向 '+pending.account+' 发出邀请':'邀请已提交，送达待核')+
         '，未确认同行。本地给对方 3 分钟回应，超时不代表拒绝。先做独立任务，勿催。查 /mycli social party status --json 和 trial.status 核对同队同平台。';
@@ -711,6 +794,15 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return super.tools().map((tool):ToolDef=>{
       if(tool.name!=='mc_chat'&&tool.name!=='mc_voice')return tool;
       return {...tool,handler:async(args,ctx)=>{
+        if(tool.name==='mc_chat'&&args.reply===true&&args.to===undefined&&args.replyToMessageId===undefined&&this.numenPrivate?.pending())
+          return {failed:true,text:'近期有伙伴私信。请用原消息 replyToMessageId 与 reply:true 指定回复，或明确私聊游戏账号；不能用上一次玩家私聊推测收件人。'};
+        if(tool.name==='mc_chat'&&typeof args.replyToMessageId==='string'&&args.replyToMessageId.startsWith('qd:npc-private-reply:')){
+          const bot=this.bridge?.bot;
+          const route=bot&&this.bridge?.connected&&this.bridge.connectionState?.ready===true
+            &&this.numenPrivate.reply(args,this.privateAudience(bot));
+          if(!route||!route.args)return {failed:true,text:route&&route.error||'私聊通道已断开，未发送。勿改发公屏。'};
+          args=route.args;
+        }
         if((tool.name==='mc_chat'||args.action==='speak')&&typeof args.text==='string'&&claimsPartyEntry(args.text)){
           ctx.signal?.throwIfAborted();
           const self=this.cooperationIdentity(),now=Date.now();
@@ -975,6 +1067,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionServerRelayedChat(text: string, insertion?: string): boolean {
     const bot = this.bridge?.bot;
     if (!bot) return false;
+    if(isPrivateCaption(insertion))return true;
     // This hook is reached only after server provenance and connection checks.
     // Only match the actual login account. A similarly named speaker, a quote
     // or a display-name alias must never be treated as this connection's echo.
@@ -986,7 +1079,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const prev = this.lastSelfOnlyHint, now = performance.now();
       if (!prev || prev.generation !== this.connectionGeneration || prev.revision !== revision || now - prev.at >= 120_000) {
         this.lastSelfOnlyHint = {generation:this.connectionGeneration, revision, at:now};
-        this.emit('minecraft.event', '[附近] 此次玩家频道仅自己可见，伙伴收件另行确认。无需重发或改私聊。', false,
+        this.emit('minecraft.event', '[附近] 此次玩家频道仅自己可见，伙伴收件另行确认。无需重发或改私聊。远处的队友听不见附近喊话；已约好试炼可按正式队伍发一次集合，未到就先做独立事项。', false,
           {trigger:'piggyback',meta:{channel:'system',replyEligibility:'system'}}, 'server-extension');
       }
       return true;
@@ -1062,7 +1155,35 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (/^(?:可用咏唱|守护\/恢复)[：:]/.test(text)) this.selfHealAvailable = /\bselfheal\b/i.test(text);
     return false;
   }
+  private publicStructureDenial(raw:unknown) {
+    const bot=this.bridge?.bot;
+    if(!bot||!this.bridge?.connected||this.bridge.connectionState?.ready!==true||bot._client?.state!=='play'||
+       this.shuttingDown||!(this.bridge instanceof QiandengjiBridge))return;
+    const now=Date.now(),world=readWorldIdentity(bot).key;
+    const info=world&&publicDenial(raw,world,now);
+    if(!info||!this.bridge.learnDenial(bot,info))return;
+    const run=this.executor?.status().running;
+    const last=(bot as Bot & {cortiLastDigAttempt?:Parameters<typeof sameBreak>[2]}).cortiLastDigAttempt;
+    const matched=run&&sameBreak(info,run,last,bot.targetDigBlock?.position,now);
+    // The core handles the text twin; plug-in-only delivery also updates its
+    // per-cell cache. Never abort a later task if the earlier one finished.
+    if(typeof raw!=='string')this.bridge.noteServerActionDenied(info.reply);
+    if(matched&&this.executor?.currentTask?.id===run.id){
+      const {x,y,z}=info.reply;
+      const range=info.area?' 范围 '+info.area.min.join(',')+' 至 '+info.area.max.join(',')+'（含边界）。':'';
+      this.executor.blockCurrentFromServer('服务端拒绝拆除公共设施 ('+[x,y,z].join(',')+')。'+range+'停止同地收割或拆除，另选获准地点。');
+    }
+  }
   protected override extensionServerFeedback(text: string): void {
+    // Only a trusted reply to a recent locate tp may close that route.
+    // The server's cooldown does not apply to independent travel or reads.
+    const trip=this.locateTrip;
+    if(trip&&!trip.until){
+      const now=Date.now(),limit=/^传送冷却还剩 ([1-9]\d?) 秒；等待结束再传一次，\/mycli locate list 可先核对队友。$/u.exec(text);
+      if(now<trip.at||now-trip.at>5000||/^✦ 队友传送术已生效/u.test(text))this.locateTrip=undefined;
+      else if(limit&&trip.scope===this.cooperationIdentity()?.scope)trip.until=now+Number(limit[1])*1000;
+    }
+    if(text.startsWith('MC_PROTECTION '))this.publicStructureDenial(text);
     if(/^(?:chest 槽|【回收|MC_(?:TRIAL_|DUNGEON_START |STASH_|INVENTORY_))/u.test(text))
       this.trialEquipment?.feedback(text,this.housingViewer(),this.bridge?.bot?.username);
     if (text.startsWith('MC_TRAVEL ')) this.landings?.observe(text);
@@ -1117,6 +1238,21 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         const who=this.cooperationIdentity();
         const now=Date.now();
         const solo=who&&this.cooperationParty.observe(text,who,now);
+        if(who&&(text.startsWith('MC_PARTY_STATE ')||text.startsWith('MC_TRIAL_STATE '))){
+          const party=this.cooperationParty;
+          const online=Object.values(bot?.players??{}).map(p=>p.uuid);
+          const relevant=party.intent.need(this.goalTable().list,now)||party.waiting(who.scope,now)||exam;
+          if(relevant&&party.players(who.scope,now,online)>=2){
+            if(text.startsWith('MC_PARTY_STATE ')&&party.rosterAt(who.scope)===now)this.readPlatformOnce();
+            const line=party.assemblyHint(who.scope,now,online);
+            if(line&&party.platformAt(who.scope)===now&&bot?._client?.state==='play'&&this.bridge?.connected&&
+              (!this.assemblyCue||this.assemblyCue.scope!==who.scope||this.assemblyCue.text!==line||now-this.assemblyCue.at>=60_000)){
+              this.assemblyCue={scope:who.scope,text:line,at:now};
+              this.emit('minecraft.chat','[试炼会合] '+line,true,
+                {trigger:'debounce',meta:{channel:'system',replyEligibility:'system'}},'server-extension');
+            }
+          }
+        }
         if(who&&!exam&&/^MC_(?:DUNGEON_START|TRIAL_RESULT|TRIAL_RETURN) /.test(text)){
           this.trialRetry?.observe(text,who,now,()=>this.retryTargets().map(g=>g.at),
             text.startsWith('MC_DUNGEON_START ')?this.cooperationParty.takeDeparture(who.scope,now):undefined);
@@ -1311,6 +1447,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     // A native respawn and the later ready spawn refer to the same transition.
     if(bot && this.chatRefresh?.boundary===boundary)return;
     this.numenNearby.reset();
+    this.numenPrivate?.clear();
     this.lastNearbyRelay = undefined;
     clearTimeout(this.chatRefresh?.timer);
     this.chatRefresh=undefined;
@@ -1465,7 +1602,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const port=this.maidPort;
     const onMaid=(packet:unknown)=>{
       if(this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration)return;
-      if (packet && typeof packet === 'object' && 'channel' in packet && this.numenNearby.payload(packet)) return;
+      if (packet && typeof packet === 'object' && 'channel' in packet &&
+        (this.observePrivate(packet,bot)||this.numenNearby.payload(packet))) return;
       const reply=decodeMaidReply(packet,bot.player?.uuid??bot._client?.uuid);if(reply)this.observeMaidReply(reply);
     };
     bot._client.on('custom_payload',onMaid);
@@ -1492,7 +1630,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         return;
       }
       if(packet.channel===PROTECTION_CHANNEL){
-        if(generation===this.connectionGeneration)this.coBuildHere()?.observePayload(packet.channel,packet.data);
+        if(generation===this.connectionGeneration){
+          this.publicStructureDenial(packet.data);
+          this.coBuildHere()?.observePayload(packet.channel,packet.data);
+        }
         return;
       }
       if (this.nativeRpg.packet(packet.channel, packet.data)) this.publishNativeRpg();

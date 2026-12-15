@@ -1,4 +1,5 @@
 import {it, expect, vi} from 'vitest';
+import {partyStatusBrief} from '../integrations/qiandengji/engine/party-status.ts';
 import { TrialRetry, Cooperation, trialEntry, invitationTarget } from '../integrations/qiandengji/engine/cooperation.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
 import { TrialSearchState } from '../integrations/qiandengji/engine/trial-search.ts';
@@ -257,4 +258,111 @@ it('does not attribute a later group defeat to the initial solo entry',()=>{
   t.joined(self.scope,peer);
   t.observe(result(),self,2,()=>[1]);
   expect(t.current(self.scope,3)).toBeUndefined();
+});
+
+it('projects a long server roster before clipping and never executes returned prose or leaks credentials',()=>{
+  const frame={...party,selfUuid:uuid,leaderUuid:uuid,memberCount:2,nextCommand:'/unsafe',
+    roster:party.roster.map((m,i)=>({...m,dimension:self.world,position:[i*210,63,0],name:i?'Guest':'Tester',ready:i===0}))};
+  const line='[MC 插件] MC_PARTY_STATE '+JSON.stringify({padding:'x'.repeat(1700),...frame});
+  const b=partyStatusBrief(line)!;
+  expect(b).toContain('Guest（相距210格');
+  expect(b).toContain('gather arena');
+  for(const patch of [{action:'gather',gathering:{schemaVersion:1,event:'party_gather',goal:'here'}},{action:'ready',selfReady:true}]){
+    const event={...frame,...patch};
+    const line='MC_PARTY_STATE '+JSON.stringify(event);
+    const summary=partyStatusBrief('[MC 插件] '+line);
+    expect(summary).toContain(patch.action==='gather'?'已发集结':'本人已准备');
+    expect(summary).not.toContain('gather arena');
+    const c=new Cooperation();
+    c.observe(line,self,1);
+    expect(c.players(self.scope,2,[peer])).toBe(2);
+    expect(c.assembled(self.scope,2,[peer])).toBe(false);
+    expect(partyStatusBrief('[MC 插件] MC_PARTY_STATE '+JSON.stringify({...event,success:false}))).toBeUndefined();
+    expect(partyStatusBrief('[MC 插件] MC_PARTY_STATE '+JSON.stringify({...event,action:'invite'}))).toBeUndefined();
+  }
+  expect(b).not.toContain('/unsafe');
+  expect(b).not.toContain(uuid);
+  expect(b.length).toBeLessThan(400);
+  expect(partyStatusBrief(line.replace('210','2'))).toContain('桥上不算');
+  expect(partyStatusBrief('<Guest> '+line)).toBeUndefined();
+  expect(partyStatusBrief(line.replace('"memberCount":2','"memberCount":1'))).toBeUndefined();
+});
+
+it('checks both receipts for a team contract even if a third invite is still pending',()=>{
+  const {w,goals,receive}=rig();
+  goals[0].text='与两名玩家组队通关试炼塔第1层';
+  receive(decorated);
+  receive('MC_TRIAL_STATE '+JSON.stringify(preview));
+  w.extensionCommandSubmitted('/mycli social party invite Third');
+  expect(w.cooperationGate(enter)).toBeNull();
+  receive('MC_TRIAL_STATE '+JSON.stringify({...preview,reason:'reach_trial_entrance',assembly:undefined}));
+  expect(w.cooperationGate(enter)).toContain('本人还没到');
+  expect(w.cooperationGate(enter)).not.toContain('尚未核实入场。先做独立任务');
+});
+
+it('makes one paired read on a real roster, and never starts, invites or refreshes a stale preview by polling',()=>{
+  vi.useFakeTimers();
+  try{
+    const {w,goals,receive}=rig();
+    goals[0].text='与两名玩家组队通关试炼塔第1层';
+    Object.assign(w.bridge,{connected:true,connectionState:{ready:true}});
+    w.bridge.bot._client={state:'play'};
+    w.canReadAtSpawn=()=>true;
+    w.queryServer=vi.fn(async()=>({}));
+    w.emit=vi.fn();
+    receive(decorated);receive(decorated);
+    expect(w.queryServer).toHaveBeenCalledTimes(1);
+    expect(w.queryServer).toHaveBeenCalledWith({query:'trial.status',arguments:[]});
+    expect(w.extensionGoalRequirement(Date.now())).toMatchObject({confirmed:2,participationReady:false});
+    receive('MC_TRIAL_STATE '+JSON.stringify(preview));
+    expect(w.extensionGoalRequirement(Date.now())).toMatchObject({confirmed:2,participationReady:true});
+    expect(w.cooperationGate(enter)).toBeNull();
+    vi.advanceTimersByTime(16000);
+    expect(w.extensionGoalRequirement(Date.now())).toMatchObject({confirmed:2,participationReady:false});
+    expect(w.queryServer).toHaveBeenCalledTimes(1);
+    expect(w.cooperationGate(enter)).toBeTruthy();
+    expect(w.queryServer).toHaveBeenCalledTimes(2);
+    w.bridge.connectionState.ready=false;
+    vi.advanceTimersByTime(16000);
+    receive(decorated);
+    expect(w.queryServer).toHaveBeenCalledTimes(2);
+  }finally{vi.useRealTimers();}
+});
+
+it('deduplicates the default here gathering independently of the arena and never treats a signal as entry',()=>{
+  const {w,goals,receive}=rig();
+  goals[0].text='与两名玩家组队通关试炼塔第1层';
+  receive(decorated);
+  w.extensionCommandSubmitted('/mycli social party gather --json');
+  expect(w.cooperationGate('/mycli social party gather here --json')).toContain('未重发');
+  expect(w.cooperationGate('/mycli social party gather arena --json')).toBeNull();
+  expect(w.cooperationGate(enter)).toBeTruthy();
+});
+
+it('distinguishes going to a teammate from bringing them to the platform, and honours only correlated locate cooldowns',()=>{
+  vi.useFakeTimers();
+  try{
+    const {w,receive}=rig(),to='/mycli locate tp Guest',reply='传送冷却还剩 7 秒；等待结束再传一次，/mycli locate list 可先核对队友。';
+    expect(w.cooperationGate('/mycli locate tp '+self.name.toUpperCase())).toContain('只把本人');
+    receive(reply);
+    expect(w.cooperationGate(to)).toBeNull();
+    w.extensionCommandSubmitted(to);
+    receive(reply);
+    expect(w.cooperationGate('/mycli locate tp Third')).toContain('7 秒');
+    expect(w.cooperationGate('/mycli locate list')).toBeNull();
+    expect(w.cooperationGate('/mycli goto arena')).toBeNull();
+    w.cooperationIdentity=()=>({...self,scope:'new-connection'});
+    expect(w.cooperationGate(to)).toBeNull();
+    w.cooperationIdentity=()=>self;
+    vi.advanceTimersByTime(7000);
+    expect(w.cooperationGate(to)).toBeNull();
+    w.extensionCommandSubmitted(to);
+    vi.advanceTimersByTime(5001);
+    receive(reply);
+    expect(w.cooperationGate(to)).toBeNull();
+    w.extensionCommandSubmitted(to);
+    receive('✦ 队友传送术已生效，消耗 8 魔力。');
+    receive(reply);
+    expect(w.cooperationGate(to)).toBeNull();
+  }finally{vi.useRealTimers();}
 });

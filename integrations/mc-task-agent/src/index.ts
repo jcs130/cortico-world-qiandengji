@@ -235,6 +235,7 @@ const definition = (hostBody?: HostBody) => ({
       turnId?: string;
       closingTurn?: Promise<void>;
       publicQuietUntil?: number;
+      noteRefusal?: (at:number) => void;
       chatEpoch?: number;
       observations: ObservationDisclosure;
     }
@@ -363,11 +364,17 @@ const definition = (hostBody?: HostBody) => ({
       let presenceTransition: { key: string | null; at: number } | undefined;
       const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 10_000, retryAfterCueMs: 20_000,
         recheckAfterRetryMs: 25_000, maxRechecks: 1 });
+      // The pinned baseline predates the bounded refusal recheck. Do not
+      // invent a second timer or disturb its movement and human-input resets.
+      const refusalPolicy: { noteRefusal?(at:number):void; clearRefusals?():void } =
+        idleWake as IdleReadinessWakePolicy & { noteRefusal?(at:number):void; clearRefusals?():void };
+      let refusedAt = 0;
       let idleSinceMs: number | null = null;
       let anchor: ReturnType<typeof parkedBoat>;
       let cursorKey: string | undefined;
       const resetIdleClock = () => {
         idleWake.reset();
+        refusedAt = 0;
         idleSinceMs = null;
         anchor = undefined;
         cursorKey = undefined;
@@ -496,6 +503,8 @@ const definition = (hostBody?: HostBody) => ({
           const scope = observedScope(instanceScope, facts(), message.meta.deliveryWorld);
           if (incoming) {
             observations.reset();
+            refusedAt = 0;
+            refusalPolicy.clearRefusals?.();
             // A fresh input can be a private reply. Weather, status and speech
             // playback must not re-arm an unsolicited public draft.
             if (active) { active.publicQuietUntil = 0; active.chatEpoch = (active.chatEpoch ?? 0) + 1; }
@@ -580,6 +589,10 @@ const definition = (hostBody?: HostBody) => ({
       }) : undefined;
       const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, activeServerId, configPath, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
         combatDriver, worker, foreground, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake, practice: Boolean(practice), recovery,
+        noteRefusal(at) {
+          refusedAt = at;
+          refusalPolicy.noteRefusal?.(at);
+        },
         notifyBodyPlan: hostBody ? facts => {
           const key = facts?.world?.key;
           if (key && bodyIntention(facts) !== (lastScene?.key === key ? lastScene.parts.commitments : undefined))
@@ -690,6 +703,10 @@ const definition = (hostBody?: HostBody) => ({
           const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
           armScene(scope.world, ts);
           const contextLines = describeIdleWork(work);
+          if (!busy && refusedAt && now >= refusedAt && now - refusedAt < 90_000) {
+            contextLines.push('上一条主动消息未发出，别反复喊话。若需要同伴，按正式名单和实际位置判断下一步；暂时无法会合就保留约定，先做一件可独立推进的事。');
+            refusedAt = 0;
+          }
           if (cursor) contextLines.unshift(`背包操作中断，光标仍有 ${cursor.item}×${cursor.count}，背包空 ${cursor.free} 格。`
             + (cursor.free > 0
               ? '用 mc_do {"steps":[{"skill":"organize","returnCursor":true,"includeHotbar":true}]} 只归还光标，确认后接续原目标。'
@@ -1035,6 +1052,8 @@ const definition = (hostBody?: HostBody) => ({
             }
             if (terminalChatNoop(tool.name, reply.data)) {
               const data = reply.data as Record<string, unknown>;
+              if (tool.name === 'mc_chat' && startingEpoch === instance.chatEpoch && !args.to && !args.reply && !args.replyTo
+                  && (data.unsolicitedDraft === true || data.code === 'PUBLIC_CHAT_SUPPRESSED')) instance.noteRefusal?.(Date.now());
               if (tool.name === 'mc_chat' && (data.code === 'PUBLIC_CHAT_SUPPRESSED' || data.code === 'CHAT_DUPLICATE') &&
                   startingEpoch === instance.chatEpoch && typeof data.unsolicitedQuietUntil === 'number' &&
                   Number.isSafeInteger(data.unsolicitedQuietUntil)) {

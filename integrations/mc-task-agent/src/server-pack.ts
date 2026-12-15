@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { dirname, resolve } from 'node:path';
 import {
   assertMinecraftReady, MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS,
@@ -11,7 +12,7 @@ import {
   serverQueryContextNotice,
 } from 'agent-mc-world/extension';
 import type { EventEnvelope, ToolOutcome } from 'agent-mc-world/contracts';
-import { MymcWorld, MYMC_DEFAULTS } from '#qiandengji';
+import { MymcWorld, MYMC_DEFAULTS, partyStatusBrief } from '#qiandengji';
 import type { HostBody } from './host-body.ts';
 
 export type ServerPack = 'none' | 'qiandengji';
@@ -207,6 +208,16 @@ export function presentPackOutcome(outcome: ToolOutcome, name: string, serverPac
 export function packHostEvent(native: EventEnvelope, serverPack: ServerPack): EventEnvelope {
   if (serverPack === 'none') return native;
   const event = mapWorldEventNamespace(native, 'mymc', 'minecraft');
+  // Project before the generic system-text budget. Keep the original event in the SDK journal.
+  if (native.type === 'mymc.chat' && native.source === 'mymc' && native.meta?.channel === 'system'
+      && (native.senderKey === 'server-extension' || native.senderKey === 'minecraft')) {
+    const proof = native.meta.executionFeedback as Record<string,unknown> | undefined;
+    if (proof?.kind === 'server-message' && native.text.includes('MC_PARTY_STATE ')
+      && hasExecutionFeedbackContext(native.text, proof)) {
+      const text = partyStatusBrief(native.text);
+      if (text) return { ...event, text };
+    }
+  }
   // These private replies end a pending decision. Forward the SDK's debounce
   // without promoting every row of a price list, roster or stash snapshot.
   if (native.type === 'mymc.chat' && native.source === 'mymc' && native.senderKey === 'minecraft'
