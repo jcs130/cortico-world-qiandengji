@@ -8,7 +8,7 @@ import type { NativeSkillDetail } from './native-rpg.ts';
 export interface QiandengjiCastToolPort {
   connection(): { send(command: string): void; published?(command: string): void } | null;
   blockedReason?(): string | null;
-  abilities: Pick<CombatAbilities, 'hasAbility' | 'manualCastBlock' | 'noteManualCast'>;
+  abilities: Pick<CombatAbilities, 'hasAbility' | 'manualCastBlock' | 'noteManualCast'> & { castReadyAt?(spell:string, now?:number): number|null };
   commands: Pick<ObservedCommandCatalog, 'misplacedPrefix'>;
   /** Current connection's validated invocation entry; clear it on reconnect/class change. */
   skillDetail?(id: string): Pick<NativeSkillDetail, 'name' | 'command' | 'invocation' | 'observedAt'> | null;
@@ -82,7 +82,10 @@ export function invokeQiandengjiCast(port: QiandengjiCastToolPort, args: Record<
   }
   const blocked = port.abilities.manualCastBlock(spell);
   if (blocked) {
-    return { text: log('mc_cast', args, `[mc_cast 暂缓] ${blocked}；该技能以新的服务端状态为准，其他技能和动作仍可选择`),
+    const until = port.abilities.castReadyAt?.(spell);
+    return { data: {status:'not_dispatched', code:until ? 'CAST_COOLDOWN' : 'CAST_PREREQUISITE', spell,
+        ...(until ? {readyAt:until} : {}), sent:false, retryable:false},
+      text: log('mc_cast', args, `[mc_cast 暂缓] ${blocked}；该技能以新的服务端状态为准，其他技能和动作仍可选择`),
       failed: true, endsTurn: true };
   }
   let sent = false;

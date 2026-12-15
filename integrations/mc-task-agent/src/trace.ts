@@ -1,0 +1,90 @@
+import { createHash } from 'node:crypto';
+import * as client from 'agent-mc-world/client';
+import * as decisions from 'agent-mc-world/decisions';
+import type { MinecraftAgentClient, OperationAttribution } from 'agent-mc-world/client';
+
+type Reply = Awaited<ReturnType<MinecraftAgentClient['call']>>;
+type Row = Record<string, unknown>;
+
+// The public compatibility pin predates the SDK's feedback hooks. Do not
+// synthesize a cooldown, policy decision or strategy from receipt wording.
+type Feedback = { outcomeKind:string; code?:string; redundantPoll?:boolean; terminalNoRetry?:boolean };
+const hooks = client as {
+  actionFeedback?(r:Reply): Feedback;
+  actionStateText?(q:unknown, readiness:unknown): string|null;
+};
+export const { plannerAttribution } = decisions as {
+  plannerAttribution?(args:{callId:string; sessionId:string; model:string; revision:string}): OperationAttribution;
+};
+export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown} | null) {
+  return hooks.actionStateText?.(facts?.liveQueue, facts?.readiness) ?? null;
+}
+export function replyFeedback(reply:Reply & {feedback?:Feedback}) { return reply.feedback; }
+const row = (v: unknown): Row => v && typeof v === 'object' ? v as Row : {};
+const id = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 256 ? v : undefined;
+const key = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+type Status = 'done'|'partial'|'failed'|'blocked'|'cancelled';
+type Facts = { taskId: string; terminalStatus: Status; reason: string | null; skill?: string; durationMs?: number };
+
+function companionId(run: string, target: string, operation: string) {
+  return 'companion:' + key(run, target, operation);
+}
+
+/** The native server may only have queued a command. Do not attribute the
+ * completion of its transport job, status check or another player's operation. */
+export function admissionTrace(name: string, args: Row, reply: Reply, run: string, planner?: string) {
+  const f: Feedback = replyFeedback(reply) ?? hooks.actionFeedback?.(reply) ??
+    { outcomeKind:reply.failed ? 'fail_exec' : 'ok' };
+  const decisionId = id(reply.meta?.decisionId) ?? planner;
+  const operationId = id(row(reply.meta?.experience).id);
+  const base = {outcomeKind:f.outcomeKind, ...(f.code ? { code:f.code } : {}),
+    ...(f.redundantPoll ? { redundantPoll:true as const } : {}),
+    ...(decisionId ? {decisionId} : {}), ...(operationId ? {operationId} : {})};
+  const native = reply.execution;
+  if (name === 'mc_companions') {
+    const c = row(reply.data?.companionOperation);
+    const op = id(c.operationId), target = id(c.companionId);
+    if (!op || !target) return base;
+    const submitted = !reply.failed && c.duplicate === false && ['sent','queued'].includes(String(c.status));
+    return { ...base, operationId:op, taskId:companionId(run,target,op), skill:'companion.'+String(c.action),
+      ...(submitted ? {submitted:true as const} : {}),
+      ...(c.duplicate === true && !reply.failed ? {outcomeKind:'ok_reused' as const} : {}) };
+  }
+  if (!native || native.kind === 'observation' || !id(native.id)) return base;
+  const skills = Array.isArray(args.steps) ? args.steps.slice(0,16).map(s => id(row(s).skill)).filter(Boolean).join(',') : '';
+  // Status, cancel, watch and continuation are never the submitting call.
+  const submit = !reply.failed && f.outcomeKind !== 'ok_reused' && !native.terminal &&
+    (native.phase === 'accepted' || native.phase === 'running') &&
+    (name === 'mc_do' || name === 'mc_script' || name === 'mc_task_action' || name === 'mc_body' && args.op === 'act');
+  return { ...base, taskId:native.id, ...(submit ? { submitted:true as const, skill:skills || name } : {}) };
+}
+
+export function executionOutcome(native: Reply['execution']): Facts | undefined {
+  if (!native?.terminal || native.kind === 'observation' || !id(native.id)) return;
+  const terminalStatus = ({ completed:'done', partial:'partial', blocked:'blocked', rejected:'failed',
+    cancelled:'cancelled', superseded:'cancelled' } as Record<string,Status>)[native.phase];
+  if (!terminalStatus) return;
+  const steps = Array.isArray(native.evidence?.steps) ? native.evidence.steps.map(row) : [];
+  const skills = steps.map(s => id(s.skill)).filter(Boolean).slice(0,16).join(',');
+  const last = steps.at(-1);
+  const reason = [native.evidence?.code, native.evidence?.reason, last?.code, last?.reason, last?.detail]
+    .find((v):v is string => typeof v === 'string' && !!v.trim());
+  return { taskId:native.id, terminalStatus, ...(skills ? {skill:skills} : {}),
+    reason:terminalStatus === 'done' ? null : reason?.slice(0,360) ?? native.phase };
+}
+
+export function dialogueOutcome(observation: unknown, run: string): Facts | undefined {
+  const c = row(observation), target = id(c.companionId), op = id(c.operationId);
+  if (c.kind !== 'dialogue-result' || !target || !op) return;
+  const terminalStatus = c.status === 'replied' ? 'done' : c.status === 'failed' || c.status === 'rejected' ? 'failed' : null;
+  if (!terminalStatus) return;
+  return { taskId:companionId(run,target,op), terminalStatus, reason:String(c.status),skill:'companion.chat' };
+}
+
+export function workerOutcome(attempt: string | undefined, status: string, durationMs?:number, reason?:string): Facts | undefined {
+  if (!attempt) return;
+  // 'reported' is a model claim without a verified goal predicate.
+  const terminalStatus = status === 'completed' ? 'done' : status === 'cancelled' ? 'cancelled'
+    : status === 'blocked' ? 'blocked' : ['failed','timed_out'].includes(status) ? 'failed' : 'partial';
+  return {taskId:attempt, terminalStatus, durationMs, reason:reason?.slice(0,360) || status, skill:'mc_worker'};
+}

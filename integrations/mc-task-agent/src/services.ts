@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { gameDraft } from './personal-activity.ts';
 import type { WorldDefinition } from 'cortico/world.ts';
-import { createMinecraftChatModel, createMinecraftSceneModel, createResponsesTaskDecider, type Logger, type MinecraftAgentClient, type MinecraftClientOptions, type MinecraftTaskOptions } from 'agent-mc-world/client';
+import { createMinecraftChatModel, createMinecraftSceneModel, createResponsesTaskDecider, type Logger, type MinecraftAgentClient, type MinecraftClientOptions, type MinecraftTaskOptions, type OperationAttribution, type OperationDecision } from 'agent-mc-world/client';
 import { createDecisionPort, HostCombatDriver, type CombatDecisionConfig, type UnifiedDecisionSettings } from 'agent-mc-world/decisions';
 import type { SetupOptions } from './setup-panel.ts';
 
@@ -62,8 +63,8 @@ export function validateSystem1CombatMode(cfg: Pick<SetupOptions, 'system1Combat
 
 /** Optional host-side System 1 tactical loop; requires an explicit decision port and remains read-only in shadow mode. */
 export function createSystem1CombatDriver(
-  cfg: Pick<SetupOptions, 'system1CombatMode' | 'system1TimeoutMs'>,
-  body: Pick<MinecraftAgentClient, 'hostTactics'>,
+  cfg: Pick<SetupOptions, 'system1CombatMode' | 'system1TimeoutMs'> & Partial<Pick<SetupOptions, 'system1Model'>>,
+  body: Pick<MinecraftAgentClient, 'hostTactics'> & Partial<Pick<MinecraftAgentClient, 'learning' | 'journal' | 'status' | 'executionState'>>,
   decisions: MinecraftClientOptions['decisions'],
   combatOptions: Partial<CombatDecisionConfig> | undefined,
   log: Logger,
@@ -89,7 +90,19 @@ export function createSystem1CombatDriver(
       },
     }),
     {
-      call: (args, signal) => body.hostTactics(args as { battlefield: true } | { choice: Record<string, unknown> }, { signal }),
+      call: (args: Record<string,unknown>, signal: AbortSignal, attribution?: OperationAttribution) => body.hostTactics(args as { battlefield: true } | { choice: Record<string, unknown> }, { signal, ...(attribution ? {attribution} : {}) }),
+      ...(cfg.system1Model?.trim() && body.learning && body.journal ? {
+        recorder: {
+          model: cfg.system1Model.trim(), revision: 'combat-compact-v3',
+          scope() {
+            const status = body.status?.(), key = status?.facts?.world?.key;
+            const generation = body.executionState?.().generation;
+            if (!body.journal?.run || !status?.connection?.ready || !key || generation == null) return null;
+            return createHash('sha256').update(JSON.stringify([body.journal.run, generation, key])).digest('hex');
+          },
+          record(decision: OperationDecision) { body.learning?.recordDecision(decision); },
+        },
+      } : {}),
       report: (event, data) => log.info('Minecraft System 1 combat decision', { event: `mc-task-agent.system1.combat.${event}`, data }),
       decisions,
     },

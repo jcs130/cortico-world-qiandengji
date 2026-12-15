@@ -1129,6 +1129,13 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       }};
     });
   }
+  // Older SDKs have no readiness hook. Expose live timers only when provided.
+  protected extensionActionGates(now: number) {
+    const spells = this.combatSpells as (typeof this.combatSpells & {
+      coolingSpells?(at:number): {tool:string;until:number}[];
+    });
+    return spells?.coolingSpells?.(now) ?? [];
+  }
   protected override extensionTools(): ToolDef[] { return [...super.extensionTools(),
     {...SERVER_TOOLS[0], handler: async (args, ctx) => {
       const bot = this.bridge?.bot;
