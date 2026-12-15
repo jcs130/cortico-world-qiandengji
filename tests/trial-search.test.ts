@@ -159,7 +159,7 @@ it('projects trusted current travel guidance, expires it and replaces it on new 
     floor:0,remainingMobs:0,reason:'reach_trial_entrance',nextCommand:'/mycli goto arena',nextAction:'Return using the server route',canStart:false};
   s.observe('MC_TRIAL_STATE '+JSON.stringify(value),'me',1000);
   expect(s.facts(1001)).toMatchObject({guidance:{source:'server',automaticExecution:false,nextCommand:'/mycli goto arena',
-    entryTravel:{step:{skill:'server_travel',at:[-590,91,-322]}}}});
+    entryTravel:{step:{skill:'server_travel',at:[-590,91,-314]}}}});
   expect(s.read(1001)).toBeUndefined();expect(s.facts(61000)).toMatchObject({guidance:null});
   s.observe('MC_TRIAL_STATE '+JSON.stringify(active),'me',62000);
   expect(s.facts(62000)).toMatchObject({guidance:null});

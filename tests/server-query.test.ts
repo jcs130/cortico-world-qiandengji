@@ -100,7 +100,7 @@ describe('explicit Qiandengji read-only server query definitions', () => {
     const reply = (value:unknown) => trial.matchReply('MC_TRIAL_STATE '+JSON.stringify(value), [], 'ag_Fixture');
     expect(reply(state)).toMatchObject({ ok:true, data:{ ...state,
       entryTravel:{ source:'qiandengji-travel-profile', verifyQuery:'trial.status',
-        step:{skill:'server_travel',command:'/mycli goto arena',at:[-590,91,-322],within:3,dimension:'overworld'} } } });
+        step:{skill:'server_travel',command:'/mycli goto arena',at:[-590,91,-314],within:3,dimension:'overworld'} } } });
     expect(reply({ ...state, canStart:true, reason:'ready_to_start', nextCommand:'/mycli arena start' })?.data).not.toHaveProperty('entryTravel');
     expect(reply({ ...state, nextCommand:'/spawn' })?.data).not.toHaveProperty('entryTravel');
   });

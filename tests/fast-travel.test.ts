@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TravelLandings } from '../integrations/qiandengji/engine/travel-points.ts';
 import { routeViaServerCommand } from '../src/world.ts';
 import { MYMC_DEFAULTS } from '../integrations/qiandengji/config.ts';
 
@@ -42,7 +43,7 @@ describe('千灯纪服务端快捷抵达', () => {
     const target = { skill: 'goto', at: [-594, 91, -313], dimension: 'minecraft:overworld' };
     const result = routeViaServerCommand({ steps: [target] }, true);
     expect(result.args.steps).toEqual([
-      { skill: 'server_travel', command: '/mycli goto arena', at: [-590, 91, -322], within: 3 },
+      { skill: 'server_travel', command: '/mycli goto arena', at: [-590, 91, -314], within: 3 },
       { ...target, needs: [1] },
     ]);
     expect(result.note).toContain('/mycli goto arena');
@@ -52,7 +53,7 @@ describe('千灯纪服务端快捷抵达', () => {
     const at = { skill: 'goto', at: [-594, 91, -313] };
     const steps = [{ skill: 'chat', text: '/mycli goto arena' }, at];
     expect(routeViaServerCommand({ steps }, true).args.steps).toEqual([
-      { skill: 'server_travel', command: '/mycli goto arena', at: [-590, 91, -322], within: 3 },
+      { skill: 'server_travel', command: '/mycli goto arena', at: [-590, 91, -314], within: 3 },
       { ...at, needs: [1] },
     ]);
     const other = [{ skill: 'goto', at: [-500, 70, -400] }];
@@ -73,9 +74,9 @@ describe('千灯纪服务端快捷抵达', () => {
   });
 
   it('入口落点坐标与 overworld 别名也走快捷传送', () => {
-    const target = { skill: 'goto', at: [-590, 91, -322], dimension: 'overworld' };
+    const target = { skill: 'goto', at: [-590, 91, -314], dimension: 'overworld' };
     expect(routeViaServerCommand({ steps: [target] }, true).args.steps).toEqual([
-      { skill: 'server_travel', command: '/mycli goto arena', at: [-590, 91, -322], within: 3 },
+      { skill: 'server_travel', command: '/mycli goto arena', at: [-590, 91, -314], within: 3 },
       { ...target, needs: [1] },
     ]);
   });
@@ -83,8 +84,43 @@ describe('千灯纪服务端快捷抵达', () => {
   it('去出生村庄时先走服务端路标，避免远距离徒步', () => {
     const target = { skill: 'goto', at: [-544, 66, -440] };
     expect(routeViaServerCommand({ steps: [target] }, true).args.steps).toEqual([
-      { skill: 'server_travel', command: '/mycli goto village', at: [-544, 66, -440], within: 3 },
+      { skill: 'server_travel', command: '/mycli goto village', at: [-544, 67, -440], within: 3 },
       { ...target, needs: [1] },
     ]);
+  });
+});
+
+describe('传送验收与终点分离', () => {
+  const current = 'minecraft:overworld';
+  const wrong = { command: '/mycli goto arena', at: [-590, 91, -322], within: 5 };
+  it('到达校验不拿远处的步行目的地验收，不替调用方改终点', () => {
+    const book = new TravelLandings();
+    expect(book.mismatch(wrong, current)?.hint).toContain('[-590,91,-314]');
+    expect(book.mismatch({ ...wrong, at: [-590, 91, -314] }, current)).toBeNull();
+    expect(book.mismatch({ ...wrong, at: ['~', 91, -318] }, current)).toBeNull();
+    expect(book.mismatch({ ...wrong, within: 8 }, current)).toBeNull();
+    expect(book.mismatch({ ...wrong, dimension: 'minecraft:world_new' }, current)).toBeNull();
+    expect(book.mismatch({ ...wrong, command: '/mycli guild hall' }, current)?.block).toBe(true);
+    expect(book.mismatch({ ...wrong, command: '/mycli goto village' }, current)?.hint).toContain('[-544,67,-440]');
+    expect(book.mismatch({ ...wrong, command: '/mycli goto unknown' }, current)).toBeNull();
+  });
+  it('只采信精确到达帧，实际落点优先，重连清空', () => {
+    const book = new TravelLandings();
+    const msg = 'MC_TRAVEL id=arena mana=6 dimension=minecraft:overworld x=-590 y=91 z=-322';
+    for (const raw of ['<someone> ' + msg, msg.replace('MC_TRAVEL','MC_DESTINATION'), 'MC_TRAVEL target=arena status=pending reason=loading']) book.observe(raw);
+    expect(book.mismatch(wrong, current)?.block).toBe(true);
+    book.observe(msg);
+    expect(book.mismatch(wrong, current)).toBeNull();
+    book.reset();
+    expect(book.mismatch(wrong, current)?.block).toBe(true);
+  });
+  it('私人路标仅给近期同世界提示，不强拦迁址，连接隔离', () => {
+    const book = new TravelLandings();
+    const step = { ...wrong, command: '/mycli goto personal:码头' };
+    book.observe('MC_TRAVEL id=personal:码头 mana=6 dimension=minecraft:overworld x=12 y=66 z=34', 100);
+    expect(book.mismatch(step, current, 101)).toMatchObject({block:false, hint:expect.stringContaining('[12,66,34]')});
+    expect(book.mismatch(step, 'minecraft:world_new', 101)).toBeNull();
+    expect(new TravelLandings().mismatch(step, current, 101)).toBeNull();
+    expect(book.mismatch(step, current, 300100)).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { SERVER_TOOLS, SERVER_QUERY_DECLARATION } from './engine/world.ts';
-import { TRIAL_ARENA_TRAVEL } from './engine/travel-points.ts';
+import { TRIAL_ARENA_TRAVEL, VILLAGE_TRAVEL } from './engine/travel-points.ts';
 import { HostCombatDriver, validateHostCombat, combatAttentionEvent, type HostCombatPort } from './host/combat-driver.ts';
 /** 千灯纪的 World 契约；游戏协议与执行器沿用 Minecraft 引擎。 */
 import { readFileSync } from 'node:fs';
@@ -152,8 +152,7 @@ function mapRendered(rendered: DeferredRendered | null): DeferredRendered | null
 /** 千灯纪服务端已实测可用的快捷抵达点。添加新地点只需扩这张表。 */
 const FAST_TRAVEL = [
   TRIAL_ARENA_TRAVEL,
-  { name: '出生村庄', target: { x: -544, y: 66, z: -440 }, radius: 5,
-    landing: [-544, 66, -440], command: '/mycli goto village' },
+  VILLAGE_TRAVEL,
 ] as const;
 
 export function routeViaServerCommand(args: Record<string, unknown>, autoTravel = false): { args: Record<string, unknown>; note: string | null } {

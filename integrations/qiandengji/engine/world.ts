@@ -11,6 +11,7 @@ import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing } from './housing.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
+import { TravelLandings } from './travel-points.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
 import { OccupiedSiteTracker } from './occupied-sites.ts';
@@ -76,6 +77,7 @@ export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
 protected readonly trialSearch = new TrialSearchState();
+  private readonly landings = new TravelLandings();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
   private readonly stations = new StationRecovery();
@@ -1002,6 +1004,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     return false;
   }
   protected override extensionServerFeedback(text: string): void {
+    if (text.startsWith('MC_TRAVEL ')) this.landings?.observe(text);
     if (text.startsWith('MC_STASH_TAKE ') || text.startsWith('【购买成功】') || text.includes('；购买 /mycli trade shop buy '))
       this.pendingPurchases?.feedback(text,this.housingViewer());
     if (text.startsWith('MC_')) this.stashMaterials?.feedback(text, this.housingViewer());
@@ -1261,6 +1264,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionSpawn(bot: Bot) {
     this.guildEvidence?.clear();
+    this.landings?.reset();
     super.extensionSpawn(bot); this.selfHealAvailable=false; this.trialSearch.reset();
     this.extensionRespawn(false);
     const generation=this.connectionGeneration;
@@ -1431,6 +1435,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
       const denied = command && this.checkStore(command);
       if (denied) return `第 ${index + 1} 步${denied}`;
+      if (step.skill === 'server_travel') {
+        const issue = this.landings?.mismatch(step, readWorldIdentity(this.bridge?.bot).key ?? '');
+        if (issue?.block) return `第 ${index + 1} 步未发送。${issue.hint}`;
+      }
     }
     return stashWindowMisuse(steps,()=>this.bridge?.bot ? stashPage(super.windowReadout().data.title) : null)
       ?? stashTakeAdmission(steps) ?? portableStorageMisuseNote(this.bridge?.bot ?? null, steps) ?? this.checkHousing(steps)
@@ -1457,6 +1465,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const curDim = String(readWorldIdentity(bot).key ?? bot.game?.dimension ?? '').replace(/^minecraft:/, '');
     let maxDist = 0;
     for (const step of steps) {
+      if (step.skill === 'server_travel') {
+        const issue = this.landings?.mismatch(step, curDim);
+        if (issue && !issue.block) return issue.hint;
+      }
       if (step.skill !== 'goto') continue;
       const stepDim = typeof (step as { dimension?: unknown }).dimension === 'string'
         ? String((step as { dimension?: string }).dimension).replace(/^minecraft:/, '')
