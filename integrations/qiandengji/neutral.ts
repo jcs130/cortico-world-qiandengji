@@ -28,3 +28,5 @@ export { parseSkillsPayload, VIEWER_STATE_CHANNEL } from './engine/viewer-state.
 export { observedCommandRoot, observedCommandUsage } from './engine/command-usage.ts';
 export { trialBodyState, TRIAL_DOWNED_REASON } from './engine/trial-body-state.ts';
 export {partyStatusBrief} from './engine/party-status.ts';
+
+export { nativeStateView, systemStateView, packSceneView } from './engine/event-projection.ts';

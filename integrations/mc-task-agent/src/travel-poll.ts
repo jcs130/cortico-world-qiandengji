@@ -171,7 +171,9 @@ export class ObservationDisclosure {
       this.until=0;
       return false;
     }
-    if (this.samples.length<8 || (data.status!=='throttled' && this.samples.filter(s=>s.same).length<2)) return false;
+    const recent=this.samples.slice(-2);
+    const hot=recent.length===2 && recent.every(v=>v.same && now-v.at<10_000);
+    if (!hot && (this.samples.length<8 || (data.status!=='throttled' && this.samples.filter(s=>s.same).length<2))) return false;
     this.until=now+25000;
     this.samples=[];
     return true;

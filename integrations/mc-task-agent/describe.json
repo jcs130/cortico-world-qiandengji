@@ -1645,7 +1645,7 @@
     },
     {
       "name": "mc_goal",
-      "description": "One op. {} lists slots. add:{text,plan:[{do,verify|judgment}]}, revise:{slot,expectedRevision,text,plan,reason}, milestone:{slot,step,judgment,evidenceId?}. Verify must directly establish its milestone result. On a setback try alternatives, block:{slot,reason,step?} or pause:slot, do other work. Recheck then resume:slot. done:slot needs evidence. Only cancel via drop:{slot,expectedRevision,reason}. See mc_tool_help for reopen, anchorSign and project fields.",
+      "description": "One op. {} lists slots. add:{text,plan:[{do,verify|judgment}]}, revise:{slot,expectedRevision,text,plan,reason?}, milestone:{slot,step,judgment,evidenceId?}. Verify must directly establish its milestone result. If stuck, try alternatives, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. done:slot needs evidence. Cancel: drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2448,7 +2448,7 @@
     },
     {
       "name": "mc_map",
-      "description": "List or mark up to 24 landmarks (set:[{name,pos,kind(家/床/箱/工作站/危险区/资源点/门户/农田/地标),note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list. Help: mc_tool_help {\"name\":\"mc_map\",\"full\":true}.",
+      "description": "List/mark ≤24 landmarks (set:[{name,pos,kind(家/床/箱/工作站/危险区/资源点/门户/农田/地标),note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list. Help: mc_tool_help {\"name\":\"mc_map\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3537,7 +3537,7 @@
     },
     {
       "name": "mc_knowledge",
-      "description": "Search skills, guides, memories and saved methods. source:all searches every source. Read details by ID.",
+      "description": "source:all searches skills, guides, memories and methods. Details by ID.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3602,7 +3602,7 @@
     },
     {
       "name": "mc_memory",
-      "description": "Verify past notes. remember needs kind, summary, content, source at top level. source.kind: agent_note | user_report | hypothesis. Help: mc_tool_help {\"name\":\"mc_memory\",\"full\":true}.",
+      "description": "remember/revise: kind, summary, content, source at top level. summary<=180 content<=6000 source:{\"kind\":\"agent_note\"}. user_report: speaker+reference. hypothesis stays unverified. topic only with help. Help: mc_tool_help {\"name\":\"mc_memory\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3911,7 +3911,7 @@
     },
     {
       "name": "mc_social",
-      "description": "View/edit server contacts, aliases and social notes.",
+      "description": "View/edit contacts, aliases and notes.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4638,7 +4638,7 @@
     },
     {
       "name": "mc_analyze",
-      "description": "Async jobs: view, blueprint, battle, diagnose (deep root-cause), script (deep JS authoring), status, cancel.",
+      "description": "Async view, blueprint, battle, diagnose, script (deep JS), status, cancel.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,

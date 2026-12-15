@@ -353,14 +353,16 @@ export function formatSceneUpdate(
   parts: Record<string, string>,
   previous: SceneAnchor | undefined,
   now: number,
-  opts?: { forceFull?: boolean; fullIntervalMs?: number },
+  opts?: { forceFull?: boolean; fullIntervalMs?: number; onSegments?: (entries:[string,number][])=>void },
 ): { header: '[当前现场]' | '[当前现场·变化]'; text: string; next: SceneAnchor } | null {
   const fullIntervalMs = opts?.fullIntervalMs ?? 180_000;
   const removed = previous?.key === key ? Object.keys(previous.parts).filter(k => !(k in parts)) : [];
   if (!Object.keys(parts).length && !removed.length) return null;
   const expired = removed.length ? ['以下旧信息已失效，本次无读数：' + removed.join('、')] : [];
   const needFull = !previous || previous.key !== key || opts?.forceFull === true || now - previous.fullAt >= fullIntervalMs;
+  const retired:[string,number][] = expired.map(value => ['expired',value.length]);
   if (needFull) {
+    opts?.onSegments?.([...Object.entries(parts).map(([k,v]):[string,number]=>[k,v.length]),...retired]);
     return {
       header: '[当前现场]',
       text: [...Object.values(parts), ...expired].join('\n'),
@@ -368,10 +370,12 @@ export function formatSceneUpdate(
     };
   }
   const changed: string[] = [...expired];
+  const spans = [...retired];
   for (const [k, text] of Object.entries(parts)) {
-    if (previous.parts[k] !== text && !sameSceneReading(k, previous.parts[k], text)) changed.push(text);
+    if (previous.parts[k] !== text && !sameSceneReading(k, previous.parts[k], text)) { changed.push(text); spans.push([k,text.length]); }
   }
   if (!changed.length) return null;
+  opts?.onSegments?.(spans);
   return {
     header: '[当前现场·变化]',
     text: changed.join('\n'),
