@@ -23,6 +23,13 @@ export class TrialSearchState {
     floor:number;remainingMobs:number|null;floorCleared:boolean;observedAtMs:number;
     guidance?:Record<string,unknown>;terminal?:{status:string;outcome:string;reason:string|null}} | undefined;
   private epoch=0;
+  private startedAt?:number;
+  /** An identical query can legitimately reuse a pre-start receipt. The old
+   * request stays readable by ID but cannot describe the new attempt. */
+  predatesStart(receipt:Record<string,unknown>|undefined){
+    return this.startedAt!==undefined && receipt?.reused===true && receipt.phase==='replied'
+      && typeof receipt.endedAt==='string' && Date.parse(receipt.endedAt)<this.startedAt;
+  }
   private transit?:{sample:NonNullable<TrialSearchState['progress']>; until:number; user:string; world:string};
   // Keep room policy separate from historical clear evidence. A forced
   // return can leave the player alive in the same world, even without a result.
@@ -31,7 +38,7 @@ export class TrialSearchState {
     const r=this.room;
     return !!r&&r.moved===undefined&&!r.cleared&&now>=r.at&&now-r.at<180000;
   }
-  reset(){this.room=undefined;this.current=undefined;this.progress=undefined;this.transit=undefined;this.epoch++;}
+  reset(){this.startedAt=undefined;this.room=undefined;this.current=undefined;this.progress=undefined;this.transit=undefined;this.epoch++;}
   /** Teleports invalidate the room immediately. A return packet may precede
    * the matching result, so keep a short correlation slot, never a live room. */
   relocate(user:string,world:string|null|undefined,now=Date.now()){
@@ -69,6 +76,7 @@ export class TrialSearchState {
       this.reset();
       const f=Object.fromEntries(text.split(/\s+/u).slice(1).map(s=>s.split('=')));
       if(!f.run||!/^\d+$/.test(f.revision)||!Number.isSafeInteger(+f.revision)||!Number.isSafeInteger(+f.floor)||+f.floor<1)return;
+      this.startedAt=now;
       this.room={user:username,world:worldKey??undefined,run:f.run,revision:+f.revision,floor:+f.floor,at:now};
       return;
     }

@@ -536,3 +536,64 @@ it('does not correlate a terminal after a world change, a new start or transit t
   expect(s.facts(33100)).not.toHaveProperty('terminal');
  }
 });
+
+function settlementFixture(){
+  const r=create(),s=new TrialSearchState(),user='test_user',world='minecraft:overworld';
+  const goal={kind:'trial',target:'trial_tower',text:'开新一轮冲层',at:900};
+  const state='MC_TRIAL_STATE '+JSON.stringify({schemaVersion:1,activityType:'trial_tower',run:'matching',revision:26,
+    recipient:user,active:true,participant:true,remainingMobs:0,floor:14,selfFloor:14,maxFloor:15,worldKey:world});
+  const result={schemaVersion:1,activityType:'trial_tower',recipient:user,run:'matching',revision:30,
+    floor:15,status:'completed',reason:'cleared',outcome:'won',returnPending:true};
+  const finish=(extra={},now=76000)=>r.observe('MC_TRIAL_RESULT '+JSON.stringify({...result,...extra}),user,uuid,now);
+  s.observe(state,user,1000,world);r.observe(state,user,uuid,1000);r.noteTrialFloor(s.facts(1000));
+  const binding=r.scope(goal,s.facts(1001),1001);
+  expect(binding).toBeTruthy();
+  s.relocate(user,world,39000);
+  expect(s.facts(76000).fresh).toBe(false);
+  return {r,s,goal,finish,binding,user};
+}
+it('keeps a personal win for the bound goal after last-floor transit and an inactive status echo',()=>{
+  const {r,s,goal,finish,binding,user}=settlementFixture();
+  finish();
+  const idle='MC_DUNGEON status participant=false globalActive=false selfFloor=0 globalFloor=0 remainingMobs=0';
+  s.observe(idle,user,91000);r.observe(idle,user,uuid,91000);r.noteTrialFloor(s.facts(91000));
+  const facts=s.facts(91010);
+  expect(r.scope(goal,facts,91010)).toBeUndefined();
+  expect(r.facts(facts,91010).filter(x=>x.kind==='trial')).toEqual([]);
+  expect(r.rejection(goal,'done',facts,undefined,binding,91010)).toBeNull();
+  expect(r.rejection(goal,'done',facts,undefined,undefined,91010)).not.toBeNull();
+  expect(r.rejection(goal,'done',facts,undefined,'trial:other',91010)).not.toBeNull();
+  expect(r.rejection({...goal,at:80000},'done',facts,undefined,binding,91010)).not.toBeNull();
+  for(const text of ['试炼塔亲手击杀','试炼塔领奖','试炼塔组队通关','试炼塔通关第16层'])
+    expect(r.rejection({...goal,text},'done',facts,undefined,binding,91010)).not.toBeNull();
+  finish({},675999);
+  expect(r.rejection(goal,'done',facts,undefined,binding,676000)).not.toBeNull();
+  r.observe('MC_DUNGEON_START recipient=test_user run=other revision=1 floor=1',user,uuid,92000);
+  expect(r.rejection(goal,'done',facts,undefined,binding,92001)).not.toBeNull();
+});
+it('does not accept an unrelated, stale, losing, missing or unversioned settlement',()=>{
+  for (const extra of [{revision:26},{run:'different'},{recipient:'other'},{worldKey:'minecraft:world_new'},
+    {activityType:'cavern'},{outcome:'lost'},{floor:12},{schemaVersion:0},{reason:'unknown'},{status:'cancelled'}]){
+    const {r,goal,finish,binding}=settlementFixture();
+    finish(extra);
+    expect(r.rejection(goal,'done',none,undefined,binding,91000)).not.toBeNull();
+  }
+  for (const reason of ['realm','account','expired','lost']){
+    const {r,goal,finish,binding}=settlementFixture();
+    if(reason==='lost')finish({outcome:'lost',reason:'party_defeated'});
+    finish({},reason==='expired'?601000:77000);
+    if(reason==='realm'){r.bind('minecraft:world_new');r.bind('minecraft:overworld');}
+    if(reason==='account')r.observe('MC_DUNGEON status','someone',uuid+'a',78000);
+    expect(r.rejection(goal,'done',none,undefined,binding,602000)).not.toBeNull();
+  }
+});
+it('requires current participant evidence for an opening claim, not a cached pre-start observation',()=>{
+  const {r,goal,binding}=settlementFixture();
+  const step={do:'开启新挑战',judgment:'trial.status 显示 active 且 floor>0',claim:'已确认入场'};
+  expect(r.rejection(goal,'milestone',none,step.do,binding,80000,step)).toContain('勿重发');
+  const s=new TrialSearchState();
+  s.observe('MC_TRIAL_STATE '+JSON.stringify({schemaVersion:1,activityType:'trial_tower',run:'matching',revision:27,
+    recipient:'me',active:true,participant:true,remainingMobs:2,floor:15,selfFloor:15,maxFloor:15,worldKey:'minecraft:overworld'}),'me',80000);
+  expect(r.rejection(goal,'milestone',s.facts(80000),step.do,binding,80001,step)).toBeNull();
+  expect(r.rejection(goal,'milestone',s.facts(80000),step.do,'trial:wrong',80001,step)).not.toBeNull();
+});
