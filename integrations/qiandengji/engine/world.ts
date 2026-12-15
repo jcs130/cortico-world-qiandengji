@@ -1140,7 +1140,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         }
         write.submission = 'queued';
         const hint=bot===this.bridge?.bot&&this.cooperationIdentity()
-          ?this.cooperationParty?.intent.maidChat(native.text,Date.now(),this.progressHere()?.cooperation()?.companionWitness!==undefined):undefined;
+          ?this.cooperationParty?.intent.companionChat(native.text,Date.now(),this.progressHere()?.cooperation()?.companionWitness!==undefined):undefined;
         return this.maidSubmission(write, { text: '已提交对话指令，尚未确认送达伙伴。'+(hint??'') });
       } catch (error) {
         write.submission = 'not_dispatched';

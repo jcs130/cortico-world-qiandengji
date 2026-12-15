@@ -1,4 +1,4 @@
-import {mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,expect,it,vi} from 'vitest';
@@ -322,4 +322,60 @@ it('uses only a matching verified full party packet for a 4096-character renderi
   expect(w.partyNotice(line,bot)).toContain('不完整');
   expect(w.partyNotice('<Guest> '+line,bot)).toBeUndefined();
   expect(w.partyNotice('[MC 插件] '+packet,bot)).toBeUndefined();
+});
+
+it('ties the planning hold to the exact current personal contract even with a paraphrased title',()=>{
+  vi.useFakeTimers();
+  const {w,goals,roster,platform,check}=rig();
+  w.cooperationIdentity();
+  const intent=w.cooperationParty.intent;
+  const now=Date.now();
+  const row={group:'guild',sourceSystem:'contract',itemId:'contract:example',sourceId:'example',taskKey:'contract:example',
+    state:'active',phase:'active',readOnly:true,remaining:1,target:1,progress:0,journalState:'in_progress',missingConditions:[rule]};
+  const mine={schemaVersion:1,readOnly:true,subjectUuid:uuid,scope:'self',filter:'mine',items:[row]};
+  goals.push({slot:1,text:'与一名在线玩家完成公会委托，邀请一位在线伙伴组队并一起通关试炼第1层',target:row.itemId,at:now-4000},
+    {slot:2,text:'在家补充食物',at:now-3000},
+    {slot:3,text:'同名的其他事情',target:row.itemId+'-old'},
+    {slot:4,text:'暂不做',status:'paused',target:row.itemId},
+    {slot:5,text:'受阻',status:'blocked',target:row.itemId});
+  const before=JSON.stringify(goals);
+  intent.journal({...mine,subjectUuid:peer},now,world,uuid);
+  expect(intent.need(goals,now)).toBeUndefined();
+  intent.journal(mine,now,world,uuid);
+  expect(w.extensionGoalRequirement(now)).toMatchObject({slots:[1],required:2,confirmed:1});
+  expect(JSON.stringify(goals)).toEqual(before);
+  goals[0].text='换成不提人数的标题';
+  expect(intent.need(goals,now)).toMatchObject({slots:[1],since:now});
+  roster();platform([peer]);
+  expect(check()).toBeNull();
+  expect(w.extensionGoalRequirement(now)).toMatchObject({confirmed:2,participationReady:true});
+  expect(intent.need(goals,now+120000)?.slots).toEqual([]);
+  intent.notice('当前没有在办的委托。',now+120001);
+  expect(intent.need(goals,now+120002)).toBeUndefined();
+});
+
+it('defers another titled tower commission while leaving player requests and independent activities available',()=>{
+  const {w}=rig();
+  const next=(text:string)=>w.extensionGoalAdmission({text});
+  for(const title of ['领取「测试」委托并通关试炼塔第 5 层','接下《休整》委托，补齐晋升公会履历'])
+    expect(next(title)).toContain('可接不等于已接');
+  for(const title of ['帮同伴钓鱼','领取「试炼塔」玩家委托','领取「木料」委托','领取村庄委托并路过试炼塔',
+    '整理公会储物箱','核对公会赠礼，领取「试炼塔」奖励'])
+    expect(next(title)).toBeNull();
+});
+
+it('reads legacy outreach timestamps once without writing the old key or treating it as consent',()=>{
+  vi.useFakeTimers();folder=dir();
+  const a=rig();a.w.cooperationIdentity();const now=Date.now();
+  const intent=a.w.cooperationParty.intent;
+  intent.companionChat('一起去试炼吗',now);
+  const file=join(folder!,readdirSync(folder!)[0]!);
+  expect(JSON.parse(readFileSync(file,'utf8'))).toEqual({companionContactAt:now});
+  writeFileSync(file,JSON.stringify({maid:now-500}));
+  const b=rig('other');b.w.cooperationIdentity();
+  expect(b.w.extensionGoalRequirement(now)).toMatchObject({confirmed:1,slots:[]});
+  expect(b.check()).toContain('未开场');
+  b.w.cooperationParty.intent.companionChat('一起去试炼吗',now);
+  expect(JSON.parse(readFileSync(file,'utf8'))).toEqual({companionContactAt:now});
+  expect(b.w.cooperationParty.intent.need([],now+180000)).toBeUndefined();
 });
