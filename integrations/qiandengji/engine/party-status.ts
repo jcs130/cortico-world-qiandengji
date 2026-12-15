@@ -11,7 +11,7 @@ export function successfulPartyView(r:Row){
   return r.success===true&&(r.action==='status'||r.action==='ready'&&typeof r.selfReady==='boolean'||
     r.action==='gather'&&obj(r.gathering)&&r.gathering.schemaVersion===1&&r.gathering.event==='party_gather');
 }
-export function partyStatusBrief(text:string){
+export function partyStatusBrief(text:string,recentlyGathered=false){
   if(text.length>65536)return;
   const match=/^\[MC (?:系统|插件)\] MC_PARTY_STATE (\{[^\r\n]*\})$/u.exec(cleanPartyLine(text));
   if(!match)return;
@@ -51,7 +51,7 @@ export function partyStatusBrief(text:string){
   const detail=members.slice(0,4).join('、')+(members.length>4?'等':'');
   const signal=r.action==='gather'?'已发集结，未证明队友到场。先别重发。':
     r.action==='ready'?(r.selfReady?'本人已准备，尚未确认队友就位。':'本人已取消准备。'):'';
-  const hint=signal?signal+'先查 trial.status 核对同台资格，没到可先做别的。':online<2?'无人同行时先做独立事项，保留组队目标。':
+  const hint=recentlyGathered?'刚发过试炼集结，名单不证明到场。先做独立事项，别拆队重邀。':signal?signal+'先查 trial.status 核对同台资格，没到可先做别的。':online<2?'无人同行时先做独立事项，保留组队目标。':
     (close?'在附近不等于同台，桥上不算。':leader===self?
       '若约好组队试炼且尚未通知，队长可发一次 /mycli social party gather arena --json，别在附近频道反复喊。':'若已约好试炼，按正式集结前往。')+
     '入场前用 mc_query {"query":"trial.status"} 核对本人和同队玩家同台。';

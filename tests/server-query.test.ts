@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ServerQueryLane, SERVER_QUERY_RECEIPT_TOOL } from 'agent-mc-world/extension';
-import { QIANDENGJI_SERVER_QUERIES } from '../integrations/qiandengji/engine/server-query.ts';
+import { QIANDENGJI_SERVER_QUERIES, qiandengjiServerQueriesForPlayer } from '../integrations/qiandengji/engine/server-query.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
 import { MymcWorld, MYMC_TOOL_DECLS } from '../integrations/qiandengji/world.ts';
 import { MYMC_DEFAULTS } from '../integrations/qiandengji/config.ts';
@@ -164,7 +164,7 @@ describe('explicit Qiandengji read-only server query definitions', () => {
     expect(QIANDENGJI_SERVER_QUERIES.map(item => item.id)).toEqual(['journal', 'tasks.overview', 'guild.exam.promotion', 'guild.exam.status', 'guild.exam.info', 'trial.status', 'status', 'skills.status',
       'profession.list', 'skills.tree', 'profession.status', 'profession.info', 'skills.info', 'dungeon.list', 'dungeon.status', 'dungeon.info',
       'storage.inventory', 'storage.tidy.preview', 'storage.overview', 'storage.stash', 'trial.rewards', 'trade.shop.list', 'trade.recycle.list', 'trade.wallet',
-      'trade.recycle.status', 'trade.auction.list', 'trade.auction.mine', 'trade.auction.info', 'storage.clean.preview', 'storage.store.preview', 'housing.status']);
+      'trade.recycle.status', 'trade.auction.list', 'trade.auction.mine', 'trade.auction.info', 'storage.clean.preview', 'storage.store.preview', 'housing.status', 'party.status']);
     const engine = Object.create(QiandengjiEngine.prototype) as any;
     expect(engine.serverQueryDefinitions()).toBe(QIANDENGJI_SERVER_QUERIES);
     expect(query('status').command([])).toBe('/mycli status --json');
@@ -287,4 +287,37 @@ describe('explicit Qiandengji read-only server query definitions', () => {
         text: 'Receipt page.\n' + JSON.stringify({ ...expected, next_safe_read: { ...next, tool: tool.name } }) });
     }
   });
+});
+
+it('accepts only a self-bound successful roster from the active world on party.status',()=>{
+  const owner='00000000-0000-4000-8000-000000000001',other=owner.replace(/1$/u,'2');
+  const world={key:'minecraft:overworld',uuid:other};
+  const q=qiandengjiServerQueriesForPlayer(owner,world).find(x=>x.id==='party.status')!;
+  const row={schemaVersion:1,type:'party',action:'status',success:true,selfUuid:owner,leaderUuid:owner,
+    queryOnly:true,location:{world},inParty:true,roster:[{uuid:owner,name:'Fixture',online:true}]};
+  const receive=(patch:object)=>q.matchReply('MC_PARTY_STATE '+JSON.stringify({...row,...patch}),[],'Fixture');
+  expect(q.command([])).toBe('/mycli social party status --json');
+  expect(q.command(['gather'])).toBeNull();
+  expect(receive({})).toEqual({ok:true,data:row});
+  expect(receive({roster:[],inParty:false})).toMatchObject({ok:true});
+  for(const patch of [{selfUuid:other},{queryOnly:false},{success:false},{action:'gather'},{location:{}},
+    {location:{world:{...world,uuid:owner}}},{roster:[{...row.roster[0],name:'Other'}]}])expect(receive(patch)).toBeNull();
+});
+
+it('dispatches only the exact party read on the independent query lane and keeps mutations separate',async()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never});
+  const read=vi.fn(async()=>({text:'roster'}));
+  const guard=vi.fn(()=> 'mutation held');
+  Object.assign(engine,{queryServer:read,rosterGuard:guard});
+  const tool=engine.tools().find(t=>t.name==='mc_command')!;
+  const run=(command:string,signal=new AbortController().signal)=>tool.handler({action:'run',command},{signal} as never);
+  for(const cmd of ['/mycli social party status --json','/mycli social party status']){
+    expect(await run(cmd)).toEqual({text:'roster'});
+  }
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledWith({query:'party.status',arguments:[]},expect.any(AbortSignal));
+  for(const cmd of ['/mycli social party gather arena','/mycli social party kick Guest','/mycli social party status --json extra'])
+    expect(await run(cmd)).toMatchObject({failed:true,data:{terminal:true,sent:false}});
+  await expect(run('/mycli social party status',AbortSignal.abort())).rejects.toThrow();
+  expect(read).toHaveBeenCalledTimes(2);
 });

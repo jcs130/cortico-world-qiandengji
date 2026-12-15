@@ -237,3 +237,31 @@ it('accepts a title-only completion only for the exact verified owner attempt',(
   expect(r.rejection({...title,target:'contract:elsewhere'},'done',none,undefined,scope,2100)).toBeTruthy();
   expect(r.rejection({...title,text:title.text+'并领取奖励'},'done',none,undefined,scope,2100)).toBeTruthy();
 });
+
+it('keeps a pending external job across a pause, an expired page or an incomplete journal',()=>{
+  const {r,feed}=fixture();feed(page([item]),1500);
+  const bound={...goal,slot:4,revision:2,evidenceScope:r.scope(goal,none,1600)!};
+  expect(r.contractDropRejection(bound,1700)).toContain('仍在办');
+  expect(r.contractDropRejection(goal,1700)).toContain('仍在办');
+  expect(r.contractDropRejection({text:'钓鱼'},1700)).toBeNull();
+  expect(r.contractReminder([],1700)).toContain('contract:fixture_lamp');
+  expect(r.contractReminder([bound],1700)).toBeUndefined();
+  expect(r.contractReminder([{...bound,evidenceScope:undefined}],1700)).toContain('#4 v2');
+  expect(r.contractDropRejection(bound,122000)).toContain('还未核实');
+  const empty={...counts,accepted:0,in_progress:0};
+  for(const more of [{pages:2},{counts:{...empty,sourcesPending:1}},{filter:'ready'}]){
+    feed(page([],{counts:empty,...more}),122500);
+    expect(r.contractDropRejection(bound,122501)).toBeTruthy();
+  }
+  feed(page([],{counts:empty}),123000);
+  expect(r.contractDropRejection(bound,123001)).toBeNull();
+  expect(r.contractReminder([],123001)).toBeUndefined();
+  expect(r.contractDropRejection(bound,244000)).toBeTruthy();
+});
+it('can retire a former obligation when another one is confirmed, never treating replacement as a win',()=>{
+  const {r,feed}=fixture();feed(page([item]),1500);
+  const bound={...goal,evidenceScope:r.scope(goal,none,1600)!};
+  feed(page([{...item,sourceId:'new_lamp',itemId:'contract:new_lamp',title:'路灯',runId:'next-run-123',acceptedAt:2030}]),2100);
+  expect(r.contractDropRejection(bound,2101)).toBeNull();
+  expect(r.contractReminder([],2101)).toContain('contract:new_lamp');
+});

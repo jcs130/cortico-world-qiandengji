@@ -40,8 +40,10 @@ export class GuildContracts {
   private ready?:{at:number;amount:number;success?:number};
   private life?:number;
   private latest=0;
+  private clearedAt?:number;
 
-  private clearActive(){
+  private clearActive(confirmedAt?:number){
+    this.clearedAt=confirmedAt;
     this.active=undefined;this.ready=undefined;this.life=undefined;this.accepted=undefined;
   }
   current(now:number){
@@ -55,10 +57,17 @@ export class GuildContracts {
   delivery(goal:ContractGoal,now:number){
     if(this.settled&&recent(this.settled.seen,now)&&matches(goal,this.settled))return this.settled;
   }
+  // A local cancellation is not a server-side release. A complete, fresh
+  // mine page (or explicit closure) can also disprove an obsolete binding.
+  canExclude(goal:ContractGoal,now:number){
+    const row=this.current(now);
+    if(row)return !matches({...goal,at:undefined},row);
+    return !this.active&&recent(this.clearedAt,now);
+  }
   private complete(row:Contract,now:number){
     this.settled={...row,seen:now};
     this.latest=now;
-    this.clearActive();
+    this.clearActive(now);
     return this.settled;
   }
   private start(item:Wire,at:number){
@@ -88,8 +97,9 @@ export class GuildContracts {
     const counts=v.counts as Wire|undefined;
     const fullMine=v.filter==='mine'&&v.pages===1&&counts?.sourcesPending===0&&
       (v.items as Wire[]).length===counts.accepted;
+    const authoritativeEmpty=fullMine&&v.scope==='self'&&v.readOnly===true&&!(v.items as Wire[]).some(r=>r.sourceSystem==='contract');
     if(rows.length>1||counts?.accepted===0&&counts.sourcesPending===0||!rows.length&&fullMine){
-      this.latest=at;this.clearActive();return;
+      this.latest=at;this.clearActive(authoritativeEmpty?at:undefined);return;
     }
     const row=rows[0];
     if(!row||row.subjectUuid!==undefined&&row.subjectUuid!==v.subjectUuid)return;
@@ -134,13 +144,13 @@ export class GuildContracts {
       !v.blockedBy&&(!v.reason||v.reason==='completed')&&(!v.phase||v.phase==='complete')&&
       v.progress===undefined&&v.target===undefined&&v.rewardClaimed!==false)return this.complete(row,now);
     if(['complete','completed','failed','cancelled','expired','aborted'].includes(String(v.state))){
-      this.latest=at;this.clearActive();
+      this.latest=at;this.clearActive(at);
     }
   }
   notice(text:string,now:number,uuid:string,world:string){
     if(now<this.latest||text.length>4096)return;
     if(guildContractReleased(text)){
-      this.latest=now;this.clearActive();return;
+      this.latest=now;this.clearActive(now);return;
     }
     const accepted=/^已接公会委托：([^。；\n]+)[。；]/u.exec(text);
     if(accepted){
