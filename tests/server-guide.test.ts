@@ -122,6 +122,12 @@ describe('服务器玩法按需资料', () => {
         expect(current).not.toContain('"at":[-544,66,-440]');
         continue; // The old prerequisite and fixed arrival height were superseded by native help and travel receipts.
       }
+      if (paragraph.startsWith('试炼塔是公会任务和冒险的一种选择。')) {
+        const current = readServerGuide('trial').text;
+        expect(current).toContain(paragraph.replace('-590,91,-322', '-590,91,-314'));
+        expect(current).not.toContain('-590,91,-322');
+        continue;
+      }
       const exactMatches = manuals.flatMap((manual) => manual.split(/\r?\n/)).filter((line) => line === paragraph);
       expect(exactMatches, `未完整迁移：${paragraph.slice(0, 60)}`).toHaveLength(1);
     }
