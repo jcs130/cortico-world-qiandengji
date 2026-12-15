@@ -29,7 +29,7 @@ import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
 import { companionFields, companionPayload, companionReadText, companionItemReadout, companionSearchText, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
-import { QIANDENGJI_COMPANIONS_TOOL, MaidState, dialogueWaitMs, companionInventoryCorrection, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
+import { QIANDENGJI_COMPANIONS_TOOL, MaidState, dialogueWaitMs, companionInventoryCorrection, lastObservedCompanionSlot, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
 import { commandForCompanion, createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
 import { type MinecraftWorldOptions, type IdentityObservation } from 'agent-mc-world/extension';
@@ -452,6 +452,7 @@ protected readonly nativeRpg = new NativeRpgState();
 protected readonly chatPolicy = new ChatPolicyState();
 protected readonly maids = new MaidState();
 protected maidPort: MaidPort | null = null;
+  private companionBagRead?:{bot:Bot;port:MaidPort;scope:string;started:number;reply?:MaidReply};
 /** Submission records for this connection; read the server for the actual effect. */
 protected readonly maidWrites = new Map<string, MaidWrite>();
 protected releaseMaidIdentity: (()=>void) | null = null;
@@ -1070,7 +1071,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       entry = maidCommand(native);
     } catch(error) {
       const fix=companionInventoryCorrection(args);
-      if(fix)return {text:fix,failed:true,data:{status:'not_dispatched',reason:'invalid_arguments',goalCompleted:false}};
+      if(fix){
+        const slot=this.recentTakeEvidence(args);
+        const evidence=slot?`上次实查 slot=${slot.slot} 有 ${slot.item}×${slot.count}，库存会变，取放前核对。`:'';
+        return {text:evidence+fix,failed:true,data:{status:'not_dispatched',reason:'invalid_arguments',
+          goalCompleted:false,...(slot?{lastObservedSlot:slot}:{})}};
+      }
       if(error instanceof Error&&error.message==='writes require a retained requestId'&&args.action==='recall'){
         return {text:'召回是让伙伴移到身边，未提交。只看状态用 context。确需召回请传 companionId 和新的 requestId（1–48 位字母、数字、下划线或短横线）。已提交过请用 receipt 加原 operationId 查询，不要重复召回。',
           data:{status:'not_dispatched',reason:'invalid_request_id',goalCompleted:false},failed:true};
@@ -1083,6 +1089,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       return this.readMaid(port,bot,entry,native);
     }
 
+    this.companionBagRead=undefined;
     const previous = this.maidWrites.get(entry.requestId);
     if (previous && previous.entry.command !== entry.command) {
       return {text:'requestId 已用于不同操作，请查原 operationId 的回执。',failed:true};
@@ -1204,7 +1211,21 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     write.check.unref();
   }
 
+  private companionBagScope(bot:Bot){
+    const {key,revision}=readWorldIdentity(bot);
+    const account=bot.player?.uuid??bot._client?.uuid;
+    return key&&account?JSON.stringify([this.connectionGeneration,account,key,revision]):undefined;
+  }
+
+  private recentTakeEvidence(args:Record<string,unknown>){
+    const read=this.companionBagRead,bot=this.bridge?.bot,now=Date.now();
+    if(!read?.reply||!bot||read.bot!==bot||read.port!==this.maidPort||read.scope!==this.companionBagScope(bot)
+      ||now<read.started||now-read.started>10_000)return;
+    return lastObservedCompanionSlot(args,read.reply,now);
+  }
+
   private clearCompanionWrites(){
+    this.companionBagRead=undefined;
     for(const write of this.maidWrites.values())this.stopDialogueCheck(write);
     this.maidWrites.clear();
   }
@@ -1227,6 +1248,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         return {text:JSON.stringify({delivery:'上次只确认排队，本次未重复查询。先继续手头的事，等真实回复，不要重发。',...data}),data};
       }
     }
+    // Reserve before awaiting the server. Late responses cannot restore a
+    // sample displaced by a newer read, a write, or a connection change.
+    const scope=entry.action==='inventory'?this.companionBagScope(bot):undefined;
+    const sample=scope?{bot,port,scope,started:Date.now()}:undefined;
+    if(entry.action==='inventory')this.companionBagRead=sample;
     const result = await port.request({...native,requestId:entry.requestId,
       ...(entry.operationAction ? {operationAction:entry.operationAction} : {})});
     if (this.maidPort !== port || this.bridge?.bot !== bot) {
@@ -1246,6 +1272,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     this.observeMaidReply(reply);
     const inventoryAccess = maidInventoryAccess(reply);
+    if(inventoryAccess&&sample&&this.companionBagRead===sample)this.companionBagRead={...sample,reply};
     const data = companionPayload(inventoryAccess ? {...reply,inventoryAccess} : {...reply});
     if(reply.ok&&entry.action==='receipt'&&reply.data?.action==='chat'){
       const remaining=dialogueWaitMs(reply);
@@ -1304,7 +1331,10 @@ protected observeMaidReply(reply:MaidReply):void {
     const original=this.maidWrites.get(reply.requestId);
     if (!reply.ok && original && matchesMaidReply(reply,original.entry))
       original.reply=reply;
-    const notice=this.maids.observe(reply);
+    const nativeNotice=this.maids.observe(reply);
+    // Share the same field mapping as tool results and decision facts, including
+    // nested lifecycle evidence and lists. Keep the verified source receipt intact.
+    const notice=nativeNotice && {...nativeNotice,meta:companionPayload(nativeNotice.meta)};
     if(notice&&reply.action==='chat-result'&&original?.entry.action==='chat'
       &&reply.data?.maidId===original.entry.maidId){
       this.stopDialogueCheck(original);
