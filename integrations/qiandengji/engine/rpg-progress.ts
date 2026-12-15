@@ -4,8 +4,8 @@ import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 import { GuildContracts, guildContractGoal, type ContractGoal } from './guild-contracts.ts';
 
-type Goal={kind?:string|null;text:string;target?:string|null;at?:number};
-type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null})[]};
+type Goal={kind?:string|null;text:string;target?:string|null;at?:number;restartAttempt?:boolean};
+type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null;evidenceScope?:string})[]};
 export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
@@ -99,7 +99,25 @@ function goalKind(goal:Goal):Kind|undefined{
   if(/村民委托|村庄委托|\bvq_/.test(value))return 'village';
   if(/玩家委托|托管委托|\bcommission\b|\bpc_[a-z0-9]+\b/.test(value))return 'commission';
   if(/(?:打通|通关|完成|打完).{0,12}副本|副本.{0,24}(?:打通|通关|领奖|领取奖励)|\bdungeon\b/.test(value))return 'dungeon';
+  if(goal.kind==='trial')return 'trial';
   if(/主线任务|主线第|\bmainline\b|\bstory:|\bact\d+_/.test(value))return 'main';
+}
+
+const staleDungeonTarget=(goal:Goal)=>/^dungeon:/u.test(goal.target?.trim()??'');
+const trialRevision='mc_goal revise 带 slot、expectedRevision、text、target:"trial_tower"、完整 plan、reason';
+const floorPlan='plan 每层单列 {do,judgment}，到达与清场分开，清场须有同场该层 floorCleared=true。'
+  +'milestone.step 用步骤 ID（不带 #）或序号，查询回执写入 judgment，省略 evidenceId。';
+function trialRepair(world:string,goal:Goal,binding:string|undefined,row?:Progress){
+  if(binding&&!binding.startsWith('trial:'))return '原槽绑定其他任务，不能改作试炼。先查 mc_goal 与 mc_query trial.status，保留原任务，核实本场是否已登记。';
+  const changed=binding&&row?.runId&&binding!==attemptScope(world,'trial','trial_tower',row.runId);
+  const wrong=staleDungeonTarget(goal);
+  if(!changed&&!wrong)return;
+  const reason=(changed?'场次已变更。':'')+(wrong?'试炼目标仍指向普通副本。':'');
+  const check='先查 mc_query trial.status 核对本人场次。';
+  if(!row||!['active','floor_clear'].includes(row.phase))
+    return reason+check+'未确认本人参赛中，先补给或组队，勿沿用旧场成绩。';
+  return reason+check+'确认本人参赛中后用 '+trialRevision
+    +(changed?' 和 restartAttempt:true，旧场进度不继承':'')+'。'+floorPlan;
 }
 
 // A standing story stage in the journal is not a direction to abandon
@@ -403,7 +421,8 @@ export class RpgProgress {
   }
   facts(trial:Trial,now=Date.now()){
     const rows:Progress[]=[];
-    if('run' in trial&&trial.fresh&&trial.run&&trial.revision!==null&&(trial.active&&trial.participant||trial.terminal)){
+    if('run' in trial&&trial.fresh&&trial.run&&trial.revision!==null&&(!trial.worldKey||trial.worldKey===this.world)
+      &&(trial.active&&trial.participant||trial.terminal)){
       rows.push({kind:'trial',id:'trial_tower',runId:trial.run,floor:trial.floor,phase:trial.terminal?.outcome??
         (trial.floorCleared?'floor_clear':'active'),expiresAt:null,observedAt:trial.observedAtMs,
         blockedBy:trial.terminal?.reason??null,next:'trial.status',reward:'unknown',
@@ -435,7 +454,11 @@ export class RpgProgress {
       '、暂停 '+c.paused+'、待交付 '+c.ready_to_turn_in+'、待领奖 '+c.ready_to_claim+'、受阻 '+c.blocked+
       '） 可接 '+c.available+'，已结束 '+c.closed+(c.sourcesPending?'。另有 '+c.sourcesPending+' 项来源待同步，数量未齐':'')+
       (offers?.length?'。本页可接，未接单 '+offers.join('、'):''):'';
-    if(!rows.length)return totals;
+    const current=focus?.goals.find(g=>g.slot===focus.goal.slot);
+    const repair=current&&current.status!=='paused'&&goalKind(current)==='trial'
+      ?trialRepair(this.world,current,current.evidenceScope,rows.find(r=>r.kind==='trial')):undefined;
+    const summary=[totals,current&&repair?'[试炼目标 #'+current.slot+'] '+repair:''].filter(Boolean).join('\n');
+    if(!rows.length)return summary;
     const priority=(r:Progress)=>r.issuer||inactive.has(r.phase)?3:r.canSubmit||r.journalState==='ready_to_claim'||r.journalState==='ready_to_turn_in'||
       r.kind==='contract'&&(r.verified||this.contracts.current(now)?.id===r.id)?0:r.kind==='main'?1:2;
     const details=[...rows].sort((a,b)=>priority(a)-priority(b)).slice(0,4).map(r=>r.kind+':'+r.id+'@'+(r.runId??'场次待查')+
@@ -446,7 +469,7 @@ export class RpgProgress {
       (r.blockedBy?' 阻碍 '+r.blockedBy:'')+
       (r.kind==='exam'&&inactive.has(r.phase)?' 原考试已失效，撤下旧场次续建计划；先查 guild.exam.status，蓝图名不能当考题 ID。':'')+
       (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+nextCue(r,rows,focus)).join('\n');
-    return (totals?totals+'\n':'')+'[本服当前实证，未验不算完成] '+details;
+    return (summary?summary+'\n':'')+'[本服当前实证，未验不算完成] '+details;
   }
   coBuild(building:boolean,now=Date.now()){
     if(!building)return;
@@ -499,9 +522,13 @@ export class RpgProgress {
     return undefined;
   }
   scope(goal:Goal,trial:Trial,now=Date.now()){
+    if(goal.restartAttempt&&goalKind(goal)!=='trial')return;
     if(guildContractGoal(goal))return this.contractIdentity(goal,now);
     const row=this.match(goal,trial,now);
     if(!row?.runId||inactive.has(row.phase))return;
+    // A result can verify the original goal, never enroll a revised one.
+    if(row.kind==='trial'&&(staleDungeonTarget(goal)||!['active','floor_clear'].includes(row.phase)
+      ||goal.restartAttempt&&(goal.target!=='trial_tower'||trial.source!=='MC_TRIAL_STATE')))return;
     // The host also calls this hook when merely reading an old board.
     if(guildExamTarget(goal)&&(!row.liveExam||!row.startedAt||goal.at!==undefined&&goal.at<row.startedAt))return;
     return attemptScope(this.world,row.kind,row.id,row.runId);
@@ -527,15 +554,17 @@ export class RpgProgress {
         return '本次尚无可开场凭据。请查 mc_query trial.status，以当前世界本人 canStart:true 为准。整备完成可单独记录。';
       }
       if(binding&&(!trial.run||trial.revision===null||attemptScope(this.world,'trial','trial_tower',trial.run)!==binding)){
-        return '开场资格不属于原绑定场次。请查 mc_query trial.status 核对；若已换场，另建本轮目标。';
+        return '开场资格不属于原绑定场次。请查 mc_query trial.status，先补给或组队，确认本人已参加新场后再用 '+trialRevision+' 和 restartAttempt:true。';
       }
       const conditions=checkpoint?.judgment?.split(/(?:并且|且|同时|以及|&&)/u);
       if(conditions&&conditions.length>1&&!conditions.every(assertsTrialReady)){
         return 'canStart:true 只证明可开场。请将其他验收条件拆为独立步骤，分别核对。';
       }
     }
-    const floorClaim=kind==='trial'&&/清场|过关|清怪|清空|通关|清完|清第|打通|已过第|击败|击杀|亲手|领奖|奖励/u.test(text);
-    if(action==='milestone'&&!floorClaim&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
+    const claim=kind==='trial'&&checkpoint?[text,checkpoint.judgment].join(' '):text;
+    const floorClaim=kind==='trial'&&/清场|过关|清怪|清空|通关|清完|清第|打通|已过第|击败|击杀|亲手|领奖|奖励|\bfloorCleared\s*[:=]+\s*true\b/iu.test(claim);
+    const requested=kind==='trial'?Array.from(claim.matchAll(/(?:第|到|至|清)\s*(\d+)\s*层|\bfloor\s*[:=]+\s*(\d+)/giu),m=>Number(m[1]??m[2])):[];
+    if(action==='milestone'&&!floorClaim&&!requested.length&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
       &&!(kind==='contract'&&/交付|委托完成|guild claim|life claim|整单完成/u.test(text)))return null;
     if(kind==='contract'){
       const closed=this.contracts.delivery(goal,now);
@@ -550,34 +579,39 @@ export class RpgProgress {
     const reject=(why:string)=>why+'。先查 mc_query '+query+'，按原任务和场次核对，不能把完成一步、历史成绩或已提交当验收。';
     if(kind==='trial'){
       const proof=this.trialProof;
-      const claim=checkpoint ? [text,checkpoint.judgment].join(' ') : text;
+      const repair=trialRepair(this.world,goal,binding,row);
+      if(repair)return repair;
       if(/击败|击杀|打败|亲手|补刀|单杀/u.test(claim))return reject('本层回执不证明个人击杀归属。仅清场可按真实条件修订原步骤');
       if(/领奖|领取奖励|奖励已领取|已领.*奖励/u.test(claim)&&row?.reward!=='claimed')return reject('未确认奖励领取');
-      const requested=[...claim.matchAll(/(?:第|到|至|清)\s*(\d+)\s*层/gu)].map(m=>Number(m[1]));
       const floor=requested[0],at=proof?.cleared.get(floor);
+      if(floorClaim&&(requested.some(n=>n!==floor)||/\d+\s*[-~～至到]\s*\d+\s*层/u.test(claim)))
+        return '单层回执无法验收跨层清场。用 '+trialRevision+'。'+floorPlan;
       if(binding&&proof&&binding===proof.scope&&at!==undefined&&now>=at&&now-at<600000&&
         (goal.at===undefined||goal.at<=at)&&requested.every(n=>n===floor)&&
         (!row?.runId||binding===attemptScope(this.world,'trial','trial_tower',row.runId))&&
-        /清场|过关|清怪|清空|通关|清完|清第|通过|打通/u.test(text)){
+        /清场|过关|清怪|清空|通关|清完|清第|通过|打通|\bfloorCleared\s*[:=]+\s*true\b/iu.test(claim)){
         if(/领奖|奖励|领取|拿到|获得|开箱|掉落|全塔|整塔|全程|全层|最后一层|所有层|全部层|证书|组队|协作|整场|公会|委托/u.test(claim))
           return reject('本层清场不证明额外条件');
         const threshold=Number(checkpoint?.judgment?.match(/\bfloor\s*>=\s*(\d+)/iu)?.[1]??0);
         if(threshold>proof.reached)return reject('本层已清场，尚无下一层本人到场回执');
         return null;
       }
+      if(floorClaim&&floor&&row?.phase==='active')
+        return '本场到达第'+row.floor+'层，尚无第'+floor+'层清场凭据。查 mc_query trial.status，须见本人同层 floorCleared=true，勿提前登记。';
     }
     if(!row?.runId||row.phase==='expired')return reject(kind==='exam'?'未匹配当前考试场次，蓝图名不是考题 ID，旧场次不可续用':'没有该目标的有效场次');
+    if(kind==='trial'&&row.verified&&!binding)return reject('试炼终局缺少原场次绑定');
     if(kind==='contract'&&(row.reward==='deposited'||row.verified&&goal.at!==undefined&&!binding))
       return reject('交付回执缺少原实例绑定');
     if(guildExamTarget(goal)&&!binding&&row.startedAt&&goal.at!==undefined&&goal.at<row.startedAt)return reject('目标登记早于本场开考');
     // A final result may validate the original binding but must not create a new one.
     if(binding&&!['failed','lost','aborted','interrupted'].includes(row.phase)){
-      const scope=(guildExamTarget(goal)||kind==='contract')&&row.verified?attemptScope(this.world,row.kind,row.id,row.runId):this.scope(goal,trial,now);
+      const scope=(guildExamTarget(goal)||kind==='contract'||kind==='trial')&&row.verified?attemptScope(this.world,row.kind,row.id,row.runId):this.scope(goal,trial,now);
       if(scope!==binding)return reject('场次已变更');
     }
     if(/领奖|领取奖励/.test(text)&&row.reward!=='claimed')return reject('未确认奖励领取');
     if(kind==='trial'){
-      const floor=Math.max(0,...Array.from(text.matchAll(/(?:第|到|至)\s*(\d+)\s*层/g),m=>Number(m[1])));
+      const floor=Math.max(0,...requested);
       if(floor){
         if(!row.floor||row.floor<floor)return reject('没有到达目标层的证据');
         if(!floorClaim&&!/通关|清空|打通|清掉|清完|通过|战胜|清场|过关|清怪|清第/.test(text)&&['active','floor_clear'].includes(row.phase))return null;
