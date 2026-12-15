@@ -488,7 +488,9 @@ export function createViewerMaidBridge(bot, { assetsDir = '', onChat, now = Date
   const classifySystemChat = rawText => {
     if (disposed || typeof rawText !== 'string') return null;
     const trimmed = rawText.trimStart();
-    if (/^QD_[A-Z0-9_]+(?:\s|$)/.test(trimmed)) return 'suppress';
+    // A companion DM is for the recipient only. Its v1 envelope reaches
+    // the engine privately; never mirror the display caption to viewers.
+    if (/^(?:QD_[A-Z0-9_]+(?:\s|$)|\[私聊\]\s*)/u.test(trimmed)) return 'suppress';
     const maidMatch = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,500})$/u.exec(trimmed);
     if (maidMatch) {
       const sender = maidMatch[1].trim();

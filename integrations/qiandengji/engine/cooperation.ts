@@ -1,4 +1,5 @@
-import {cleanPartyLine} from './party-status.ts';
+import {cleanPartyLine,successfulPartyView} from './party-status.ts';
+import {TRIAL_ARENA_TRAVEL} from './travel-points.ts';
 import {TrialIntent} from './trial-intent.ts';
 /** The native party roster concerns players only. Companions, invites and the
  * head count in a social message cannot satisfy the trial's admission rule. */
@@ -148,7 +149,7 @@ export class Cooperation {
     }
     const world=obj(r.location)&&obj(r.location.world)?r.location.world:undefined;
     if(world&&(world.key!==self.world||self.worldUuid&&world.uuid!==self.worldUuid))return;
-    if(r.success!==true||r.action!=='status'||typeof r.inParty!=='boolean'||!Array.isArray(r.roster))return;
+    if(!successfulPartyView(r)||typeof r.inParty!=='boolean'||!Array.isArray(r.roster))return;
     const seen=new Set<string>();
     const listed=new Set<string>();
     for(const member of r.roster){
@@ -156,7 +157,7 @@ export class Cooperation {
       listed.add(uuid(member.uuid));
       if(member.online)seen.add(uuid(member.uuid));
     }
-    if(r.inParty&&!seen.has(uuid(self.uuid)))return;
+    if(r.inParty&&!seen.has(uuid(self.uuid))||r.memberCount!==undefined&&r.memberCount!==listed.size)return;
     seen.delete(uuid(self.uuid));
     this.roster={scope:self.scope,at:now,others:r.inParty?[...seen]:[]};
     if(!r.inParty||!this.assembly?.others.some(id=>seen.has(id)))this.assembly=undefined;
@@ -170,7 +171,7 @@ export class Cooperation {
   assemblyHint(scope:string,now:number,online:readonly string[]){
     const state=this.platform;
     if(!state||state.scope!==scope||now<state.at||now-state.at>=15_000)return;
-    if(state.away)return '本人还没到试炼集合区，桥上不算。按 trial.status 的 entryTravel.step 到平台，复查后再决定，别追着队友传送。';
+    if(state.away)return '本人还没到试炼集合区，桥上不算。用 trial.status 的 entryTravel.step（'+TRIAL_ARENA_TRAVEL.command+'）到平台，复查后再决定，别追着队友传送。';
     if(!this.assembled(scope,now,online))return '本人在集合区，未核实同一名在线队友也可入场。检查正式集结和同台资格；无人可同行就先推进独立事项。';
     return '最新名单与本次平台预检有同一名可入场队友。现在可按约定尝试开场；仍须核实实际入场和同层结算。';
   }

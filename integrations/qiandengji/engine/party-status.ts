@@ -7,13 +7,17 @@ const at=(v:unknown):v is number[]=>Array.isArray(v)&&v.length===3&&v.every(n=>N
 export function cleanPartyLine(text:string){
   return text.replace(/ ⟨点击(?:「[^」\r\n]{0,30}」)?→打开链接 https?:\/\/[^⟨⟩\r\n]+⟩$/u,'');
 }
+export function successfulPartyView(r:Row){
+  return r.success===true&&(r.action==='status'||r.action==='ready'&&typeof r.selfReady==='boolean'||
+    r.action==='gather'&&obj(r.gathering)&&r.gathering.schemaVersion===1&&r.gathering.event==='party_gather');
+}
 export function partyStatusBrief(text:string){
   if(text.length>65536)return;
   const match=/^\[MC (?:系统|插件)\] MC_PARTY_STATE (\{[^\r\n]*\})$/u.exec(cleanPartyLine(text));
   if(!match)return;
   let r:unknown;
   try{r=JSON.parse(match[1]);}catch{return;}
-  if(!obj(r)||r.schemaVersion!==1||!id(r.selfUuid)||r.action!=='status'||r.success!==true||
+  if(!obj(r)||r.schemaVersion!==1||!id(r.selfUuid)||!successfulPartyView(r)||
      typeof r.inParty!=='boolean'||!Array.isArray(r.roster)||r.roster.length>64)return;
   const self=id(r.selfUuid),leader=id(r.leaderUuid);
   if(!r.inParty)return r.roster.length===0?'[队伍] 仍未入队。发出邀请不等于被拒绝，先做独立事项。':undefined;
@@ -45,9 +49,11 @@ export function partyStatusBrief(text:string){
   });
   const online=rows.filter(m=>m.online).length;
   const detail=members.slice(0,4).join('、')+(members.length>4?'等':'');
-  const hint=online<2?'无人同行时先做独立事项，保留组队目标。':
+  const signal=r.action==='gather'?'已发集结，未证明队友到场。先别重发。':
+    r.action==='ready'?(r.selfReady?'本人已准备，尚未确认队友就位。':'本人已取消准备。'):'';
+  const hint=signal?signal+'先查 trial.status 核对同台资格，没到可先做别的。':online<2?'无人同行时先做独立事项，保留组队目标。':
     (close?'在附近不等于同台，桥上不算。':leader===self?
-      '若要组队试炼，队长可发一次 /mycli social party gather arena --json，别在附近频道反复喊。':'若已约好试炼，按正式集结前往。')+
+      '若约好组队试炼且尚未通知，队长可发一次 /mycli social party gather arena --json，别在附近频道反复喊。':'若已约好试炼，按正式集结前往。')+
     '入场前用 mc_query {"query":"trial.status"} 核对本人和同队玩家同台。';
   return '[队伍] 在线 '+online+'/'+rows.length+'（含本人）'+(leader===self?'，我是队长':'')+'。'+detail+'。'+hint;
 }

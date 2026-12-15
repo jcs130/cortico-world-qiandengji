@@ -267,6 +267,19 @@ it('projects a long server roster before clipping and never executes returned pr
   const b=partyStatusBrief(line)!;
   expect(b).toContain('Guest（相距210格');
   expect(b).toContain('gather arena');
+  for(const patch of [{action:'gather',gathering:{schemaVersion:1,event:'party_gather',goal:'here'}},{action:'ready',selfReady:true}]){
+    const event={...frame,...patch};
+    const line='MC_PARTY_STATE '+JSON.stringify(event);
+    const summary=partyStatusBrief('[MC 插件] '+line);
+    expect(summary).toContain(patch.action==='gather'?'已发集结':'本人已准备');
+    expect(summary).not.toContain('gather arena');
+    const c=new Cooperation();
+    c.observe(line,self,1);
+    expect(c.players(self.scope,2,[peer])).toBe(2);
+    expect(c.assembled(self.scope,2,[peer])).toBe(false);
+    expect(partyStatusBrief('[MC 插件] MC_PARTY_STATE '+JSON.stringify({...event,success:false}))).toBeUndefined();
+    expect(partyStatusBrief('[MC 插件] MC_PARTY_STATE '+JSON.stringify({...event,action:'invite'}))).toBeUndefined();
+  }
   expect(b).not.toContain('/unsafe');
   expect(b).not.toContain(uuid);
   expect(b.length).toBeLessThan(400);
@@ -300,9 +313,12 @@ it('makes one paired read on a real roster, and never starts, invites or refresh
     receive(decorated);receive(decorated);
     expect(w.queryServer).toHaveBeenCalledTimes(1);
     expect(w.queryServer).toHaveBeenCalledWith({query:'trial.status',arguments:[]});
+    expect(w.extensionGoalRequirement(Date.now())).toMatchObject({confirmed:2,participationReady:false});
     receive('MC_TRIAL_STATE '+JSON.stringify(preview));
+    expect(w.extensionGoalRequirement(Date.now())).toMatchObject({confirmed:2,participationReady:true});
     expect(w.cooperationGate(enter)).toBeNull();
     vi.advanceTimersByTime(16000);
+    expect(w.extensionGoalRequirement(Date.now())).toMatchObject({confirmed:2,participationReady:false});
     expect(w.queryServer).toHaveBeenCalledTimes(1);
     expect(w.cooperationGate(enter)).toBeTruthy();
     expect(w.queryServer).toHaveBeenCalledTimes(2);
@@ -311,4 +327,14 @@ it('makes one paired read on a real roster, and never starts, invites or refresh
     receive(decorated);
     expect(w.queryServer).toHaveBeenCalledTimes(2);
   }finally{vi.useRealTimers();}
+});
+
+it('deduplicates the default here gathering independently of the arena and never treats a signal as entry',()=>{
+  const {w,goals,receive}=rig();
+  goals[0].text='与两名玩家组队通关试炼塔第1层';
+  receive(decorated);
+  w.extensionCommandSubmitted('/mycli social party gather --json');
+  expect(w.cooperationGate('/mycli social party gather here --json')).toContain('未重发');
+  expect(w.cooperationGate('/mycli social party gather arena --json')).toBeNull();
+  expect(w.cooperationGate(enter)).toBeTruthy();
 });

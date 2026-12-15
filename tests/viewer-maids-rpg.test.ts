@@ -302,6 +302,7 @@ describe('Qiandengji Web Viewer maid bridge & RPG skills state', () => {
 
       // Scoped system-chat classifier still recognizes BOTH 肥鱼 and 结衣, suppresses QD_*, never mislabels <Server>
       expect(bridge.classifySystemChat?.('QD_MAID {"schemaVersion":1}')).toBe('suppress');
+      expect(bridge.classifySystemChat?.('[私聊] 同伴：明天见')).toBe('suppress');
       expect(bridge.classifySystemChat?.('<肥鱼> 欢迎回来！')).toEqual({
         kind: 'chat',
         sender: '肥鱼',

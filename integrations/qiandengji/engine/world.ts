@@ -485,7 +485,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private partyCheckAt=-Infinity;
   private platformRead?:{scope:string;at:number};
   private assemblyCue?:{scope:string;at:number;text:string};
-  private partySignal?:{scope:string;at:number};
+  private partySignal?:{scope:string;at:number;destination:string};
+  private gatherDestination(command:string){
+    const m=/^\/mycli\s+social\s+party\s+(?:gather|rally)(?:\s+(arena|here))?(?:\s+--json)?$/iu.exec(command.trim());
+    return m?(m[1]?.toLowerCase()??'here'):undefined;
+  }
   // One paired read on a new roster or rejected start. No timer, travel,
   // message, invite or confirmation. Replies below still require server proof.
   private readPlatformOnce(){
@@ -525,11 +529,17 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const slots=team?.slots??retry?.slots??goals.filter(g=>g.target==='guild.exam.cooperation_basic'||/守约协作|组队通关|party_clear/u.test(g.text)).map(g=>g.slot);
     const online=Object.values(bot.players??{}).map(p=>p.uuid);
     const confirmed=this.cooperationParty.players(who.scope,now,online);
-    return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,
+    // An online roster does not attest the same player's presence on the
+    // platform. Keep the real head count, while deferring the entry step.
+    const check=confirmed>=2&&!busy;
+    const participationReady=check?this.cooperationParty.assembled(who.scope,now,online,team?.since??0):undefined;
+    const meeting=check&&!participationReady?this.cooperationParty.assemblyHint(who.scope,now,online)
+      ??'先核实 trial.status 与正式队伍名单，集结通知和准备标记都不算到场。':undefined;
+    return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,participationReady,
       waitingUntil:this.cooperationParty.waitingUntil(who.scope,now),
       label:team?.label??(retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):exam?.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）'),
       invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
-      verify:team?'查 trial.status 核对同一名队友可入场，女仆同行不算玩家。清层后查 journal mine 核实委托进度。':
+      verify:meeting?meeting:team?'查 trial.status 核对同一名队友可入场，女仆同行不算玩家。清层后查 journal mine 核实委托进度。':
         retry?'核对集合平台名单再挑战。改目标不会取消已发的邀请。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){
@@ -546,9 +556,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
   }
   protected extensionCommandSubmitted(command:string){
-    if(/^\/mycli\s+social\s+party\s+(?:gather|rally)\s+arena(?:\s+--json)?$/iu.test(command.trim())){
+    const destination=this.gatherDestination(command);
+    if(destination){
       const who=this.cooperationIdentity();
-      if(who)this.partySignal={scope:who.scope,at:Date.now()};
+      if(who)this.partySignal={scope:who.scope,at:Date.now(),destination};
     }
     if(/\s(?:recycle|stash|储物)\s/iu.test(command))this.trialEquipment?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command);
@@ -586,7 +597,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     });
   }
   private cooperationGate(command:string){
-    if(/^\/mycli\s+social\s+party\s+(?:gather|rally)\s+arena(?:\s+--json)?$/iu.test(command.trim())&&this.partySignal&&
+    if(this.partySignal&&this.gatherDestination(command)===this.partySignal.destination&&
       this.partySignal.scope===this.cooperationIdentity()?.scope&&Date.now()-this.partySignal.at<15_000)
       return '刚提交过同一集结，未重发。集结只是通知，先核实本人和队友在平台上能否入场。';
     const issue=invitationAddressIssue(command,this.bridge?.bot?.username);
