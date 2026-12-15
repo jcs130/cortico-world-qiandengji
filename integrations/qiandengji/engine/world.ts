@@ -1,3 +1,4 @@
+import { partyQueryBrief } from './party-status.ts';
 import { NumenPrivateReplies, isPrivateCaption } from './numen-private.ts';
 import { TrialRetry, Cooperation, locateTarget, claimsPartyEntry, invitationTarget, invitationAddressIssue, trialEntry, trialCheckpoint } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
@@ -213,6 +214,14 @@ protected readonly trialSearch = new TrialSearchState();
 
   protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal):Promise<ToolOutcome>{
     const result=await super.queryServer(args,signal);
+    if(args.query==='party.status'&&!result.failed&&result.data?.phase==='replied'){
+      const reply=result.data.reply,who=this.cooperationIdentity();
+      const recent=who&&this.cooperationParty.recentlyGathered(who.scope,Date.now());
+      const line=partyQueryBrief(reply,recent===true);
+      if(line)return {...result,text:(result.data.reused?'[复用最近名单] ':'')+line};
+      return {...result,text:'队伍回执不完整，不推断队友离队或拒绝；先推进独立事项。'};
+    }
+
     if(args.query==='trial.status' && this.trialSearch?.predatesStart(result.data)){
       return {text:'开场前的缓存回执已失效，服务器已通知开场。勿重发开场或登记进度，待本场状态更新后再查 trial.status。',
         data:{requestId:result.data?.requestId,query:'trial.status',reused:true,stale:true,goal_completed:false}};
@@ -387,6 +396,11 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
   }
+  protected extensionGoalDropRejection(goal:ContractGoal){
+    const rpg=this.progressHere();
+    if(!rpg&&goal.evidenceScope?.startsWith('contract:'))return '当前未连接到委托世界，保留目标至可核实。';
+    return rpg?.contractDropRejection(goal)??null;
+  }
   protected extensionGoalIdentity(goal:ContractGoal){
     return guildContractGoal(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
   }
@@ -539,7 +553,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,participationReady,
       waitingUntil:this.cooperationParty.waitingUntil(who.scope,now),
       label:team?.label??(retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):exam?.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）'),
-      invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
+      invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 mc_query party.status',
       verify:meeting?meeting:team?'查 trial.status 核对同一名队友可入场，女仆同行不算玩家。清层后查 journal mine 核实委托进度。':
         retry?'核对集合平台名单再挑战。改目标不会取消已发的邀请。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
@@ -557,6 +571,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
   }
   protected extensionCommandSubmitted(command:string){
+    if(/^\/mycli\s+locate\s+list$/iu.test(command.trim())){
+      const who=this.cooperationIdentity();
+      if(who)this.locateRead={scope:who.scope,at:Date.now(),accounts:new Map()};
+    }
     if(locateTarget(command)){
       const who=this.cooperationIdentity();
       if(who)this.locateTrip={scope:who.scope,at:Date.now()};
@@ -601,7 +619,49 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       this.diag.write({lane:'link',event:'cooperation-status-unavailable',msg:'Unable to recheck exam'});
     });
   }
+  private locateRead?:{scope:string;at:number;accounts:Map<string,string>};
+  // The unstructured locate list streams one MC_PLAYER row per online player.
+  // Reuse only validated rows from the same short read; no assumption that a
+  // missing account is offline and no synthetic list-complete receipt.
+  private noteLocationRow(text:string){
+    const read=this.locateRead;
+    if(!read||Date.now()<read.at||Date.now()-read.at>3500||read.accounts.size>=16)return;
+    const m=/^MC_PLAYER name=([A-Za-z0-9_]{1,16}) dimension=([^ ]+) x=-?\d+ y=-?\d+ z=-?\d+ uuid=([a-f0-9-]{36})(?: |$)/iu.exec(text);
+    if(!m||!this.bridge?.bot?.players?.[m[1]]?.uuid||this.bridge.bot.players[m[1]].uuid.toLowerCase()!==m[3].toLowerCase())return;
+    if(this.cooperationIdentity()?.scope===read.scope)read.accounts.set(m[1],m[3].toLowerCase());
+  }
+  private rosterGuard(command:string){
+    const invalid=invitationAddressIssue(command,this.bridge?.bot?.username);
+    if(invalid)return invalid;
+    const invite=invitationTarget(command);
+    const removal=/^\/mycli\s+(?:social|guild)\s+party\s+(kick|disband)(?:\s+([A-Za-z0-9_]{1,16}))?(?:\s+--json)?$/iu.exec(command.trim());
+    const locate=/^\/mycli\s+locate\s+list$/iu.test(command.trim());
+    const arena=this.gatherDestination?.(command)==='arena';
+    if(!invite&&!removal&&!arena&&!locate)return null;
+    const who=this.cooperationIdentity?.(),now=Date.now();
+    if(!who)return null;
+    const roster=this.cooperationParty;
+    const accountId=(name:string)=>Object.entries(this.bridge?.bot?.players??{})
+      .find(([key])=>key.toLowerCase()===name.toLowerCase())?.[1]?.uuid;
+    if(invite&&roster?.joined?.(who.scope,now,invite,accountId(invite)))
+      return '未重邀。'+invite+' 已在本人队伍中；尚未同台不等于拒绝。保留队伍，协商后集合或先做独立事项。';
+    if(roster?.recentlyGathered?.(who.scope,now)){
+      if(arena)return '未重发。刚发过试炼集结，给队友时间回应，先推进独立事项。';
+      if(removal&&(!removal[2]||removal[1].toLowerCase()==='disband'||roster.joined(who.scope,now,removal[2],accountId(removal[2]))))
+        return '未拆队。刚发过集结，远处或未就绪不等于拒绝。先做独立事项，等回应后再决定。';
+    }
+    const last=this.locateRead;
+    if(locate&&last?.scope===who.scope&&now>=last.at&&now-last.at<10_000){
+      const names=Array.from(last.accounts).filter(([name,id])=>this.bridge?.bot?.players?.[name]?.uuid?.toLowerCase()===id)
+        .map(([name])=>name);
+      return '未重复查询。'+(names.length?'刚才收到的账号（非完整名单）：'+names.join('、')+'。':'刚已查过，回执可能分行到达。')+
+        '坐标变化不是队伍变化。要核对同队用 mc_query {"query":"party.status"}，无需跟踪队友坐标。';
+    }
+    return null;
+  }
   private cooperationGate(command:string){
+    const rosterIssue=this.rosterGuard ? this.rosterGuard(command) : invitationAddressIssue(command,this.bridge?.bot?.username);
+    if(rosterIssue)return rosterIssue;
     const target=locateTarget(command);
     if(target){
       if(target.toLowerCase()===this.bridge?.bot?.username?.toLowerCase())
@@ -613,8 +673,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(this.partySignal&&this.gatherDestination(command)===this.partySignal.destination&&
       this.partySignal.scope===this.cooperationIdentity()?.scope&&Date.now()-this.partySignal.at<15_000)
       return '刚提交过同一集结，未重发。集结只是通知，先核实本人和队友在平台上能否入场。';
-    const issue=invitationAddressIssue(command,this.bridge?.bot?.username);
-    if(issue)return issue;
+    // The early guard is also checked on final dispatch via the server policy.
     const invited=invitationTarget(command);
     if(!invited&&!trialEntry(command))return null;
     const now=Date.now(),who=this.cooperationIdentity();
@@ -781,17 +840,34 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     super.emit(...args);
   }
-  private playerQueries?: { uuid: string; definitions: typeof QIANDENGJI_SERVER_QUERIES };
+  private playerQueries?: { uuid: string; scope:string; definitions: typeof QIANDENGJI_SERVER_QUERIES };
   protected override serverQueryDefinitions() {
     const bot = this.bridge?.bot;
     const uuid = bot?.player?.uuid ?? bot?._client?.uuid;
     if (!uuid) return QIANDENGJI_SERVER_QUERIES;
-    if (this.playerQueries?.uuid !== uuid) this.playerQueries = { uuid, definitions: qiandengjiServerQueriesForPlayer(uuid) };
+    const {key,uuid:worldUuid}=readWorldIdentity(bot);
+    const scope=JSON.stringify([key,worldUuid]);
+    if (this.playerQueries?.uuid !== uuid||this.playerQueries.scope!==scope)
+      this.playerQueries = { uuid, scope, definitions: qiandengjiServerQueriesForPlayer(uuid,{key,uuid:worldUuid}) };
     return this.playerQueries.definitions;
   }
   protected override combatHealingUrgent(bot: Bot) { return this.selfHealAvailable && this.combatSpells.wantsHeal(bot.health ?? 0); }
   override tools(): ToolDef[] {
     return super.tools().map((tool):ToolDef=>{
+      if(tool.name==='mc_command')return {...tool,handler:async(args,ctx)=>{
+        const command=args.command;
+        if(args.action==='run'&&typeof command==='string'&&command.length<=256&&
+           !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(command)&&Object.keys(args).every(k=>k==='action'||k==='command')){
+          ctx.signal?.throwIfAborted();
+          // The single read-only status grammar has a typed query. It shares
+          // pacing, connection changes and receipt coalescing with mc_query.
+          if(/^\/mycli +social +party +status(?: +--json)?$/iu.test(command))
+            return this.queryServer({query:'party.status',arguments:[]},ctx.signal);
+          const note=this.rosterGuard(command);
+          if(note)return {failed:true,text:note,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
+        }
+        return tool.handler(args,ctx);
+      }};
       if(tool.name!=='mc_chat'&&tool.name!=='mc_voice')return tool;
       return {...tool,handler:async(args,ctx)=>{
         if(tool.name==='mc_chat'&&args.reply===true&&args.to===undefined&&args.replyToMessageId===undefined&&this.numenPrivate?.pending())
@@ -1178,6 +1254,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     // Only a trusted reply to a recent locate tp may close that route.
     // The server's cooldown does not apply to independent travel or reads.
     const trip=this.locateTrip;
+    if(text.startsWith('MC_PLAYER '))this.noteLocationRow?.(text);
     if(trip&&!trip.until){
       const now=Date.now(),limit=/^传送冷却还剩 ([1-9]\d?) 秒；等待结束再传一次，\/mycli locate list 可先核对队友。$/u.exec(text);
       if(now<trip.at||now-trip.at>5000||/^✦ 队友传送术已生效/u.test(text))this.locateTrip=undefined;
@@ -1331,7 +1408,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),
+      parts=[{key:'rpgProgress',text:[this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},

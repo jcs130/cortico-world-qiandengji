@@ -366,3 +366,82 @@ it('distinguishes going to a teammate from bringing them to the platform, and ho
     expect(w.cooperationGate(to)).toBeNull();
   }finally{vi.useRealTimers();}
 });
+
+const groupFrame={...party,type:'party',partyId:'fixture',queryOnly:true,selfUuid:uuid,leaderUuid:uuid,
+  location:{world:{key:self.world}},memberCount:2,
+  roster:party.roster.map((m,i)=>({...m,name:i?'Guest':self.name,position:[i*220,68,3],dimension:self.world}))};
+const rallyFrame={...groupFrame,action:'gather',notifiedMembers:2,
+  gathering:{schemaVersion:1,event:'party_gather',leaderUuid:uuid,goal:'arena'}};
+const partyLine=(r:object)=>'MC_PARTY_STATE '+JSON.stringify(r);
+const rallyCommand='/mycli social party gather arena';
+
+it('uses the actual self roster for a pending invite, never a display alias or a recycled account',()=>{
+  const {w,receive}=rig();
+  w.extensionCommandSubmitted(invite);
+  receive(partyLine({...groupFrame,selfUuid:peer}));
+  expect(w.cooperationParty.waiting(self.scope,Date.now())).toBeTruthy();
+  receive(partyLine({...groupFrame,location:{world:{key:'different'}}}));
+  expect(w.cooperationParty.waiting(self.scope,Date.now())).toBeTruthy();
+  receive(partyLine(groupFrame));
+  expect(w.cooperationParty.waiting(self.scope,Date.now())).toBeUndefined();
+  expect(w.cooperationGate(invite)).toContain('已在本人队伍');
+  expect(w.cooperationGate('/mycli social party invite guest')).toContain('未重邀');
+  w.bridge.bot.players.Guest.uuid=uuid.replace(/1$/u,'3');
+  w.bridge.bot.players.NewName={uuid:peer};
+  expect(w.cooperationGate(invite)).toBeNull();
+  expect(w.cooperationParty.joined('different',Date.now(),'Guest',peer)).toBe(false);
+  expect(w.cooperationParty.joined(self.scope,Date.now()+61_000,'Guest',peer)).toBe(false);
+});
+it('does not convert an explicit server rejection into a wait for a teammate',()=>{
+  const {w,receive}=rig();
+  w.extensionCommandSubmitted(invite);
+  receive('[队伍 party_rejected] 已经在队伍中');
+  expect(w.cooperationParty.waiting(self.scope,Date.now())).toBeUndefined();
+});
+it('protects only a confirmed recent rally in the same group and lets the wait expire',()=>{
+  vi.useFakeTimers();
+  try {
+    const {w,receive}=rig();
+    const kick='/mycli social party kick Guest',disband='/mycli guild party disband';
+    for(const row of [groupFrame,{...rallyFrame,notifiedMembers:0},{...rallyFrame,leaderUuid:peer}]){
+      receive(partyLine(row));expect(w.cooperationGate(kick)).toBeNull();
+    }
+    receive(partyLine(rallyFrame));
+    vi.advanceTimersByTime(18_000);
+    receive(partyLine(groupFrame));
+    expect(w.cooperationGate(kick)).toContain('未拆队');
+    expect(w.cooperationGate(disband)).toContain('未拆队');
+    expect(w.cooperationGate(rallyCommand)).toContain('未重发');
+    expect(w.cooperationGate('/mycli social party kick Other')).toBeNull();
+    expect(w.cooperationGate('/mycli social party ready on')).toBeNull();
+    expect(partyStatusBrief('[MC 系统] '+partyLine(groupFrame),true)).not.toContain('gather arena');
+    vi.advanceTimersByTime(160_000);
+    expect(w.cooperationGate(kick)).toContain('未拆队');
+    receive(partyLine(groupFrame));
+    vi.advanceTimersByTime(2_001);
+    expect(w.cooperationGate(kick)).toBeNull();
+    receive(partyLine(rallyFrame));
+    receive(partyLine({...groupFrame,partyId:'new'}));
+    expect(w.cooperationGate(disband)).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+it('throttles repeated locate lists briefly without carrying names over a world or account change',()=>{
+  vi.useFakeTimers();
+  try {
+    const {w,receive}=rig(),cmd='/mycli locate list';
+    expect(w.cooperationGate(cmd)).toBeNull();
+    w.extensionCommandSubmitted(cmd);
+    const row='MC_PLAYER name=Guest dimension=minecraft:overworld x=1 y=62 z=-1 uuid=';
+    receive(row+uuid);
+    expect(w.cooperationGate(cmd)).not.toContain('Guest');
+    receive(row+peer);
+    expect(w.cooperationGate(cmd)).toContain('Guest');
+    w.bridge.bot.players.Guest.uuid=uuid;
+    expect(w.cooperationGate(cmd)).not.toContain('Guest');
+    w.cooperationIdentity=()=>({...self,scope:'elsewhere'});
+    expect(w.cooperationGate(cmd)).toBeNull();
+    w.cooperationIdentity=()=>self;
+    vi.advanceTimersByTime(10_001);
+    expect(w.cooperationGate(cmd)).toBeNull();
+  } finally { vi.useRealTimers(); }
+});

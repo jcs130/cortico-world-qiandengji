@@ -37,7 +37,8 @@ const difficulty=(v:unknown)=>v==='normal'||v==='adventure'||v==='apocalypse'?v:
 type Preparation={scope:string;at:number;missing?:string[];difficulty?:string;practice:boolean};
 
 export class Cooperation {
-  private roster?:{scope:string;at:number;others:string[]};
+  private roster?:{scope:string;at:number;others:string[];names:Map<string,string>;signature:string};
+  private rally?:{scope:string;at:number;signature:string};
   private assembly?:{scope:string;at:number;others:string[];confirmation?:string;expiresAt?:number};
   private platform?:{scope:string;at:number;away:boolean};
   private preparation?:Preparation;
@@ -50,7 +51,7 @@ export class Cooperation {
     this.intent.bind(dir,owner,Date.now());
   }
   reset(){
-    this.roster=undefined;this.assembly=undefined;
+    this.roster=undefined;this.assembly=undefined;this.rally=undefined;
     this.preparation=undefined;this.departure=undefined;this.platform=undefined;
   }
   // A submitted command is not proof of delivery. Keep the local wait even
@@ -85,7 +86,7 @@ export class Cooperation {
       if(sent){
         this.scope=self.scope;
         this.intent.invitation={account:sent[1],at:pending?.account.toLowerCase()===sent[1].toLowerCase()?pending.at:now,sent:true};
-      }else if(pending&&!pending.sent&&now-pending.at<5000&&/^\[队伍 (?:player_offline|invalid_argument)\]/u.test(text)){
+      }else if(pending&&!pending.sent&&now-pending.at<5000&&/^\[队伍 (?:player_offline|invalid_argument|party_rejected)\]/u.test(text)){
         this.intent.invitation=undefined;
       }
       return;
@@ -162,8 +163,42 @@ export class Cooperation {
     }
     if(r.inParty&&!seen.has(uuid(self.uuid))||r.memberCount!==undefined&&r.memberCount!==listed.size)return;
     seen.delete(uuid(self.uuid));
-    this.roster={scope:self.scope,at:now,others:r.inParty?[...seen]:[]};
+    const names=new Map<string,string>();
+    const duplicate=new Set<string>();
+    const trusted=uuid(r.selfUuid)===uuid(self.uuid);
+    if(trusted&&r.inParty){
+      for(const m of r.roster){
+        if(!obj(m)||!seen.has(uuid(m.uuid))||typeof m.name!=='string'||!/^[a-z0-9_]{1,16}$/iu.test(m.name))continue;
+        const account=m.name.toLowerCase();
+        if(names.has(account))duplicate.add(account);
+        names.set(account,uuid(m.uuid));
+      }
+      for(const key of duplicate)names.delete(key);
+    }
+    const signature=JSON.stringify([r.partyId,uuid(r.leaderUuid),...Array.from(listed).sort()]);
+    this.roster={scope:self.scope,at:now,others:r.inParty?[...seen]:[],names,signature};
+    const pending=this.waiting(self.scope,now);
+    if(pending&&pending.at<=now&&names.has(pending.account.toLowerCase()))this.intent.invitation=undefined;
+    if(!r.inParty||this.rally?.signature!==signature)this.rally=undefined;
+    // Protect a recent, *acknowledged* invitation to gather. A later status
+    // cannot extend it. Never treat a rally or "ready" as physical attendance.
+    if(trusted&&r.inParty&&r.action==='gather'&&obj(r.gathering)&&r.gathering.goal==='arena'&&
+       uuid(r.gathering.leaderUuid)===uuid(self.uuid)&&uuid(r.leaderUuid)===uuid(self.uuid)&&
+       Number.isSafeInteger(r.notifiedMembers)&&Number(r.notifiedMembers)>0&&seen.size)
+      this.rally={scope:self.scope,signature,at:now};
     if(!r.inParty||!this.assembly?.others.some(id=>seen.has(id)))this.assembly=undefined;
+  }
+  // Reconcile names from the authenticated self roster with online UUIDs.
+  // Display names, companions and the pending invitation are not members.
+  joined(scope:string,now:number,account:string,onlineId?:string){
+    const r=this.roster;
+    if(!r||scope!==r.scope||now<r.at||now-r.at>60_000&&!this.recentlyGathered(scope,now))return false;
+    const id=r.names.get(account.toLowerCase());
+    return !!id&&uuid(onlineId)===id;
+  }
+  recentlyGathered(scope:string,now:number){
+    const r=this.rally;
+    return !!r&&r.scope===scope&&r.signature===this.roster?.signature&&now>=r.at&&now-r.at<TrialIntent.replyWindow;
   }
   rosterAt(scope:string){
     return this.roster?.scope===scope?this.roster.at:undefined;

@@ -187,6 +187,32 @@ export class RpgProgress {
     else if(sample.remainingMobs!==null&&sample.remainingMobs>0)cleared.delete(sample.floor);
     this.trialProof={scope,revision:sample.revision,reached:sample.floor,at:sample.observedAtMs,cleared};
   }
+  // Point to a pending checkpoint only when the same admission path would
+  // accept the scoped floor receipt. Never advance a goal or credit loot here.
+  trialCheckpointReminder(goals:readonly (Goal&{slot:number;evidenceScope?:string;status?:string;
+    plan?:{steps:readonly {state:string;do:string;judgment:string|null}[]}})[],trial:Trial,now=Date.now()){
+    const proof=this.trialProof;
+    if(!proof?.cleared.size)return;
+    for(const goal of goals){
+      if(goal.evidenceScope!==proof.scope||goalKind(goal)!=='trial'||goal.status&&goal.status!=='active')continue;
+      const steps=goal.plan?.steps;
+      if(!steps)continue;
+      const i=steps.findIndex(s=>s.state==='pending');
+      if(i<0)continue;
+      const step=steps[i];
+      if(!step.judgment)continue;
+      const check=trialOrdinals(step.do+' '+step.judgment);
+      if(!/清场|清完|清怪|通关|清第|过关|打通|floorCleared/iu.test(check)||
+         /组队|协作|同行|同场|队友|佣兵|公会|委托|证书|领取|奖励|金币|补刀|击杀|亲手|独自|战利品|无伤|限定|限时/u.test(goal.text+check))continue;
+      const floor=Number(check.match(/(?:第|清)\s*(\d+)\s*层|\bfloor\s*[:=]+\s*(\d+)/iu)?.slice(1).find(Boolean));
+      const at=proof.cleared.get(floor);
+      if(at===undefined||now<at||now-at>=600000||goal.at===undefined||goal.at>at)continue;
+      const claim='第'+floor+'层本人在场，清场已核实';
+      if(this.rejection(goal,'milestone',trial,step.do+' '+claim,proof.scope,now,
+        {do:step.do,judgment:step.judgment,claim}))continue;
+      return '目标 #'+goal.slot+' 步骤 '+(i+1)+' 有同场回执。'+claim+'。可按此登记 milestone；不证明谁补刀、领奖或组队。';
+    }
+  }
   private subject?:string;
   // v1 has no shared snapshot revision. A page is a view, never a replacement
   // for the domain ledger and never a fragment to append to an earlier page.
@@ -412,6 +438,24 @@ export class RpgProgress {
   private boundContractGoal(goal:ContractGoal,binding?:string){
     return binding?.startsWith('contract:')&&goal.target?.startsWith('contract:')
       ? {...goal,at:undefined} : goal;
+  }
+  contractDropRejection(goal:ContractGoal,now=Date.now()){
+    const bound=goal.evidenceScope?.startsWith('contract:');
+    if(!bound&&!guildContractGoal(goal))return null;
+    const row=this.contracts.current(now);
+    if(row&&(bound&&this.belongs(row,goal.evidenceScope!)||this.contracts.match({...goal,at:undefined},now)))
+      return '本人委托 contract:'+row.id+' 仍在办。临时未会合或路线受阻不算取消，保留原槽 pause 或 block，另开独立目标。';
+    if(!bound||this.contracts.canExclude(goal,now))return null;
+    return '旧委托是否结束还未核实。查 mc_query {"query":"journal","arguments":["mine"]}，有撤单或不再在办的证据再核对旧槽；暂时做不了用 pause。';
+  }
+  contractReminder(goals:readonly (ContractGoal&{slot:number;revision?:number})[],now=Date.now()){
+    const row=this.contracts.current(now);
+    if(!row)return;
+    const slot=goals.find(g=>g.evidenceScope&&this.belongs(row,g.evidenceScope)||this.contracts.match({...g,at:undefined},now));
+    const target='contract:'+row.id;
+    if(!slot)return '本人在办 '+target+'，本世界目标板缺这项。用 mc_goal add 保留 target 和待办，可暂放，不重复接单。';
+    if(slot.evidenceScope&&this.belongs(row,slot.evidenceScope))return;
+    return '本人在办 '+target+'，原槽 #'+slot.slot+' v'+(slot.revision??1)+' 绑定待核。核实后用 revise 保留原槽，target:"'+target+'"、restartAttempt:true；不继承旧成绩。';
   }
   contractAdmission(goal:ContractGoal,now=Date.now()){
     if(!guildContractGoal(goal))return null;

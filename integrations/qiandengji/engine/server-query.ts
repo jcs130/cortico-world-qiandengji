@@ -1,4 +1,5 @@
 import type { ServerQueryDefinition } from 'agent-mc-world/extension';
+import { cleanPartyLine,partyStatusBrief } from './party-status.ts';
 import { housingReply } from './housing.ts';
 import { nativeRpgMessage, readNativeRpgStatus, readNativeSkills, readNativeTalentTree } from './native-rpg.ts';
 import { inventoryBatchPreviews, STORAGE_TRADE_QUERIES } from './storage-trade-query.ts';
@@ -358,7 +359,35 @@ function housingStatus(uuid?:string):ServerQueryDefinition {
     },
   };
 }
-export function qiandengjiServerQueriesForPlayer(uuid?: string): readonly ServerQueryDefinition[] {
+function partyStatus(uuid?:string,world?:{key?:string|null;uuid?:string|null}):ServerQueryDefinition {
+  return {
+    id:'party.status', argumentsSchema:noArguments,
+    description:'只读本人队伍。队友在线不等于同台，另查 trial.status。无邀请、集结或传送。',
+    command:args=>!args.length?'/mycli social party status --json':null,
+    matchReply(text,args,username){
+      if(!username||args.length||text.length>65536)return null;
+      const line=cleanPartyLine(text);
+      const row=payload(line,'MC_PARTY_STATE');
+      if(!row||row.action!=='status'||row.type!=='party'||row.queryOnly!==true||
+        !Array.isArray(row.roster)||typeof row.selfUuid!=='string'||!playerUuid.test(row.selfUuid)||
+        (uuid&&row.selfUuid.toLowerCase()!==uuid.toLowerCase())||
+        !partyStatusBrief('[MC 系统] '+line))return null;
+      const location=object(row.location)&&object(row.location.world)?row.location.world:undefined;
+      if(world?.key&&location?.key!==world.key||world?.uuid&&location?.uuid!==world.uuid)return null;
+      const me=row.roster.find(m=>object(m)&&m.uuid===row.selfUuid);
+      if((!uuid||row.inParty)&&(!me||me.name!==username))return null;
+      // Keep functional fields when cosmetic payloads exceed the SDK's
+      // structured receipt limit. Never slice the roster into a partial list.
+      if(line.length>8192){
+        const {schemaVersion,type,action,success,queryOnly,selfUuid,inParty,leaderUuid,memberCount}=row;
+        const roster=row.roster.map(({uuid,online,name,dimension,position,ready})=>({uuid,online,name,dimension,position,ready}));
+        return {ok:true,data:{schemaVersion,type,action,success,queryOnly,selfUuid,inParty,leaderUuid,memberCount,roster}};
+      }
+      return {ok:true,data:row};
+    },
+  };
+}
+export function qiandengjiServerQueriesForPlayer(uuid?: string,world?:{key?:string|null;uuid?:string|null}): readonly ServerQueryDefinition[] {
   return [...sharedQueries.map(query => {
     if(!uuid)return query;
     if(query.id==='profession.status')return professionStatus(uuid);
@@ -368,7 +397,7 @@ export function qiandengjiServerQueriesForPlayer(uuid?: string): readonly Server
       return match&&object(match.data)&&match.data.subjectUuid===uuid?match:null;
     }};
   }),
-    ...inventoryBatchPreviews(uuid), housingStatus(uuid)];
+    ...inventoryBatchPreviews(uuid), housingStatus(uuid), partyStatus(uuid,world)];
 }
 
 /** Static discovery has no player identity. Account-scoped batch receipts

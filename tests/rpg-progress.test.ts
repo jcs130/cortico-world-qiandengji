@@ -500,7 +500,17 @@ it('retains proven participant floor clears across transit without preserving ro
  expect(binding).toBeTruthy();
  const check=(ms:number,claim:string,id=binding)=>r.rejection(goal,'milestone',s.facts(ms),claim,id,ms);
  expect(check(1010,'清第1层怪')).not.toBeNull();
+ const pending={state:'pending',do:'清完第1层所有怪物',judgment:'本人在该层清怪完成'};
+ const board={...goal,slot:2,plan:{steps:[pending]},evidenceScope:binding};
+ const reminder=(ms:number)=>r.trialCheckpointReminder([board],s.facts(ms),ms);
+ expect(reminder(1010)).toBeUndefined();
  feed(state(1,2,0),1100);
+ expect(reminder(1101)).toContain('目标 #2 步骤 1');
+ for(const patch of [{at:1101},{status:'paused'},{evidenceScope:'trial:other'},
+   {text:'组队通关第1层试炼塔'},{plan:{steps:[{...pending,state:'judged'}]}},
+   {plan:{steps:[{...pending,judgment:'领取奖励'}]}}]){
+   expect(r.trialCheckpointReminder([{...board,...patch}],s.facts(1101),1101)).toBeUndefined();
+ }
  s.relocate(user,world,1120);
  expect(s.facts(1121).fresh).toBe(false);
  expect(s.read(1121)).toBeUndefined();
@@ -510,6 +520,8 @@ it('retains proven participant floor clears across transit without preserving ro
  expect(check(1121,'第1层已通关','trial:other')).not.toBeNull();
  feed(state(2,3,2),1200);
  expect(check(1201,'第1层已清场')).toBeNull();
+ expect(reminder(1201)).toContain('第1层本人在场');
+ expect(reminder(602000)).toBeUndefined();
  expect(check(1201,'第2层已清场')).not.toBeNull();
  s.relocate(user,world,1210);
  feed('MC_TRIAL_RESULT '+JSON.stringify({schemaVersion:1,activityType:'trial_tower',recipient:user,revision:4,run:'same-run',
@@ -521,6 +533,7 @@ it('retains proven participant floor clears across transit without preserving ro
  expect(check(602000,'第1层已清场')).not.toBeNull();
  feed(state(1,1,1,'second-run'),1300);
  expect(check(1301,'第1层已清场')).not.toBeNull();
+ expect(reminder(1301)).toBeUndefined();
  r.bind('minecraft:elsewhere');s.reset();
  expect(check(1302,'第1层已清场')).not.toBeNull();
 });
