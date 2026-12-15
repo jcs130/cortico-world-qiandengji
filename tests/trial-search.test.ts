@@ -245,7 +245,7 @@ it('shows one companion count in query data and both text copies without rewriti
     const updated=presentCensus('observed\n'+before,envelope)!;
     expect(updated.data.reply.data).toEqual({...party,description:raw.description});
     expect(JSON.parse(updated.text.split('\n')[1])).toEqual(updated.data);
-    expect(updated.data.reply.text).toEqual(tag+' '+JSON.stringify({...raw,presentMaidAgents:undefined,presentCompanions:1}));
+    expect(updated.data.reply.text).toEqual(tag+' '+JSON.stringify({...party,description:raw.description}));
     expect(JSON.stringify(envelope)).toBe(before);
     expect(censusLine('<player> '+line)).toBe('<player> '+line);
     expect(censusLine('[MC 插件] '+line)).toContain('"presentCompanions":1');

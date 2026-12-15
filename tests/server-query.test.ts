@@ -354,10 +354,30 @@ describe('query display before text pagination',()=>{
     expect(JSON.stringify(source)).toBe(before);
     const {presentMaidAgents,...retained}=d;
     expect(view.data).toEqual({...retained,presentCompanions:presentMaidAgents});
+    expect(view.text.slice(0,180)).toContain('"presentPlayers":1,"presentCompanions":1');
     expect(JSON.parse(view.text.slice('MC_SITE_DUNGEON_STATE '.length))).toEqual(view.data);
     expect(project({...source,ok:false})).toBeUndefined();
     expect(project({...source,text:view.text,data:view.data})).toBeUndefined();
     expect(project({...source,text:text.slice(0,71),textTruncated:true})).toEqual({data:view.data,text:'原文截断，以本次结构化状态为准。'});
+  });
+
+  it.each(['presentMaidAgents','presentCompanions'])('keeps %s alongside player counts on page one, even across a long room description',key=>{
+    const head='MC_SITE_DUNGEON_STATE ';
+    const project=projector('dungeon.status')!;
+    const raw={schemaVersion:1,presentCount:2,presentPlayers:2,note:'房间说明'.repeat(1000),
+      [key]:0,attendance:1,requiredRooms:3,caption:'presentMaidAgents is a quoted field'};
+    const text=head+JSON.stringify(raw);
+    const source={text,textTruncated:false,ok:true,data:raw};
+    const view=project(source)!;
+    const first='"presentCount":2,"presentPlayers":2,"presentCompanions":0,"attendance":1,"requiredRooms":3';
+    expect(view.text.slice(0,180)).toContain(first);
+    expect(JSON.stringify(view.data).slice(0,180)).toContain(first);
+    expect(JSON.parse(view.text.slice(head.length))).toEqual(view.data);
+    expect(view.data).toMatchObject({note:raw.note,caption:raw.caption});
+    expect(project({...source,text:view.text,data:view.data})).toBeUndefined();
+    expect(head+JSON.stringify(source.data)).toEqual(text);
+    const missing={...source,data:{presentCount:2,presentPlayers:1},text:head+'{"presentCount":2,"presentPlayers":1}'};
+    expect(project(missing)).toBeUndefined();
   });
 
   it('keeps conflicting counts unknown and trims only projection metadata from the party display',()=>{
