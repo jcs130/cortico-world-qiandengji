@@ -262,3 +262,64 @@ it('clarifies a legacy online player slot only for an active self journal and a 
     expect(await chat.handler({text},{})).toMatchObject({text:'sent'});
   }finally{stub.mockRestore();}
 });
+
+it('keeps companion display names out of player whispers through the chat, command and queued paths',async()=>{
+  const {w,bot,check}=rig(),send=vi.fn(async()=>({text:'sent'}));
+  const stub=vi.spyOn(Object.getPrototypeOf(QiandengjiEngine.prototype),'tools')
+    .mockReturnValue(['mc_chat','mc_command'].map(name=>({name,handler:send})));
+  let records=[{name:'同伴甲',maidId:peer},{name:'SamplePet',maidId:'00000000-0000-4000-a000-000000000005'}];
+  w.maids={addresses:()=>records,summary:()=>[]};
+  try{
+    const [chat,command]=w.tools(),raw='/msg 同伴甲 同伴甲～我这边有个委托要两人组队通关试炼第1层，你愿意跟我一起去吗？';
+    for(const [tool,args] of [[chat,{text:raw}],[chat,{to:'同伴甲',text:'你好'}],[command,{action:'run',command:raw}],
+        [command,{action:'run',command:'/tell SamplePet hi'}],[command,{action:'run',command:'/minecraft:w samplepet hi'}]] as const){
+      const result=await tool.handler(args,{});
+      expect(result).toMatchObject({failed:true,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}});
+      expect(result.text).toContain('mc_companions');
+      expect(result.text).not.toContain('你好');
+    }
+    expect(check(raw)).toContain('伙伴');
+    const display='11111111-1111-4111-8111-111111111111';
+    expect(check('/msg '+display+' hi')).toContain('UUID');
+    bot.players.Screen={uuid:display};
+    w.extensionPositionVoiceIdentity=(_bot:unknown,value:string)=>value===display?{name:'同伴甲'}:undefined;
+    expect(check('/msg '+display+' hi')).toContain('伙伴');
+    w.extensionPositionVoiceIdentity=()=>undefined;
+    expect(check('/msg '+display+' hi')).toBeNull();
+    expect(w.extensionAdmission([{skill:'chat',text:raw}])).toContain('伙伴');
+    expect(check('/party invite SamplePet')).toContain('伙伴');
+    expect(send).not.toHaveBeenCalled();
+    expect(bot.chat).not.toHaveBeenCalled();
+    expect(await command.handler({action:'run',command:'/msg Guest 你看到同伴甲了吗？'},{})).toEqual({text:'sent'});
+    expect(await chat.handler({text:'同伴甲乙，一起走吗？'},{})).toEqual({text:'sent'});
+    expect(await command.handler({action:'run',command:'/msg SamplePetTwo hi'},{})).toEqual({text:'sent'});
+    bot.players.SamplePet={uuid:records[1].maidId};
+    expect(check('/msg SamplePet hi')).toContain('伙伴');
+    bot.players.SamplePet={uuid};
+    expect(await command.handler({action:'run',command:'/msg SamplePet hi'},{})).toEqual({text:'sent'});
+    records=[];
+    expect(check(raw)).toBeNull();
+  }finally{stub.mockRestore();}
+});
+
+it('uses only a matching verified full party packet for a 4096-character rendering cut',async()=>{
+  const {w,receive,bot}=rig();
+  const packet='MC_PARTY_STATE '+JSON.stringify({
+    schemaVersion:1,selfUuid:uuid,leaderUuid:uuid,action:'status',inParty:true,memberCount:2,success:true,
+    roster:[{uuid,online:true,companion:{maidId:uuid,appearance:{extra:'x'.repeat(4400)}}},
+            {uuid:peer,name:'Guest',online:true}]});
+  const line='[MC 插件] '+packet.slice(0,4096)+' ⟨点击「link」→打开链接 https://example.invalid/⟩';
+  expect(w.partyNotice(line,bot)).toContain('不完整');
+  receive(packet);
+  expect(w.partyNotice(line,{})).toContain('不完整');
+  expect(w.partyNotice(line.replace('xxx','yyy'),bot)).toContain('不完整');
+  const valid=w.partyNotice(line,bot);
+  expect(valid).toContain('[队伍] 在线 2/2');
+  expect(valid).not.toMatch(/maidId|appearance|链接/u);
+  expect(w.partyNotice(line,bot)).toContain('不完整');
+  receive(packet);
+  await Promise.resolve();
+  expect(w.partyNotice(line,bot)).toContain('不完整');
+  expect(w.partyNotice('<Guest> '+line,bot)).toBeUndefined();
+  expect(w.partyNotice('[MC 插件] '+packet,bot)).toBeUndefined();
+});

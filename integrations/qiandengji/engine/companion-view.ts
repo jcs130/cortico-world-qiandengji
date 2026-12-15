@@ -54,7 +54,8 @@ function commandHints(row:Record<string,unknown>):Record<string,unknown> {
 }
 function companionStatus(row:Record<string,unknown>):Record<string,unknown> {
   const {agentBindingKey:_binding,sessionKey:_session,memoryNamespace:_memory,
-    appearance:_render,...status}=row;
+    appearance:_render,projectedEntityId:_entity,projectedEntityUuid:_renderUuid,
+    projectionKind:_projection,projectedDisplayName:_display,...status}=row;
   if(typeof status.taskId==='string'&&status.taskId.startsWith('touhou_little_maid:')){
     status.currentTaskLabel=companionTaskLabel(status.taskId);
     delete status.taskId;
@@ -116,10 +117,12 @@ function rosterView(data:Record<string,unknown>,forText:boolean){
       if(!record(row)||!record(row.companion))return row;
       const legacy=Object.hasOwn(row.companion,'maidId');
       // Rendering metadata stays on the structured path. Never rewrite a model ID.
-      const omitAppearance=forText&&Object.hasOwn(row.companion,'appearance')&&(legacy||Object.hasOwn(row.companion,'companionId'));
+      const displayKeys=['appearance','projectedEntityId','projectedEntityUuid','projectionKind','projectedDisplayName'];
+      const omitAppearance=forText&&(legacy||Object.hasOwn(row.companion,'companionId'))
+        &&displayKeys.some(key=>Object.hasOwn(row.companion as object,key));
       if(!legacy&&!omitAppearance)return row;
       const {maidId,...companion}=row.companion;
-      if(omitAppearance)delete companion.appearance;
+      if(omitAppearance)for(const key of displayKeys)delete companion[key];
       changed=true;
       if(!legacy)return {...row,companion};
       if(Object.hasOwn(companion,'companionId')&&companion.companionId!==maidId){
@@ -147,7 +150,7 @@ export function companionNotice(line:string):string {
 }
 
 export function censusLine(line:string,forText=true):string {
-  if(!line.includes('presentMaidAgents')&&!line.includes('"maidId"')&&!(forText&&line.includes('"appearance"')))return line;
+  if(!line.includes('presentMaidAgents')&&!line.includes('"maidId"')&&!(forText&&line.includes('"companionId"')))return line;
   const head=/^(?:\[MC (?:系统|插件)\] )?MC_(?:TRIAL|SITE_DUNGEON|PARTY)_STATE /u.exec(line)?.[0];
   if(!head)return line;
   // Rich-text hover data can follow the packet and is not part of its JSON.

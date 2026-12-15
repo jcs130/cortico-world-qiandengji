@@ -167,3 +167,13 @@ it('keeps a synopsis idempotent and does not infer a contribution from a travell
   expect(shown).toContain('伙伴随行不算队友');
   expect(companionSearchText(shown)).toBe(shown);
 });
+
+it('keeps render identifiers out of companion and roster text but available to structured consumers',()=>{
+  const projection={projectedEntityUuid:id,projectedEntityId:52,projectionKind:'player',projectedDisplayName:'[伙伴] Guest'};
+  const raw=make({companionId:id,name:'A',...projection});
+  expect(censusLine(packet(raw))).toBe(packet(current));
+  expect(censusLine(packet(raw),false)).toBe(packet(raw));
+  const context={protocol:'qiandengji-maids/v1',action:'context',data:{...projection,name:'A',companionId:id}};
+  expect(JSON.parse(companionReadText(context)).data).toEqual({name:'A',companionId:id});
+  expect(context.data.projectedEntityId).toBe(52);
+});
