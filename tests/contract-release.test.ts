@@ -1,0 +1,31 @@
+import {expect,it} from 'vitest';
+import { ContractRelease } from '../integrations/qiandengji/engine/contract-release.ts';
+
+const viewer={ownerUuid:'aaaaaaaa-0000-4444-aaaa-aaaaaaaaaaaa',worldKey:'minecraft:custom',revision:1,connection:1};
+const cmd='/mycli guild abandon tm_example';
+const item={group:'guild',sourceSystem:'contract',sourceId:'tm_example',itemId:'contract:tm_example',state:'active',journalState:'in_progress'};
+const page={filter:'mine',items:[item]};
+it('keeps blocked work, never schedules abandonment, and accepts an intentional exit after a fresh check',()=>{
+  const g=new ContractRelease();
+  expect(g.admission('/mycli guild status',viewer,1000)).toBeNull();
+  expect(g.admission('/mycli 工会 放弃',viewer,1000)).toContain('ID');
+  expect(g.admission(cmd,viewer,1000)).toContain('guild market tm_example');
+  g.journal(page,80000,viewer);
+  expect(g.admission(cmd,viewer,92000)).toContain('重新确认');
+  g.journal(page,93000,viewer);
+  expect(g.admission(cmd,viewer,94000)).toBeNull();
+  expect(g.admission(cmd,viewer,94001)).toBeNull();
+  g.submitted(cmd);
+  expect(g.admission(cmd,viewer,94003)).toContain('未撤单');
+});
+it('rejects stale, completed, mismatched and cross-world work',()=>{
+  for(const change of [{sourceId:'new'},{subjectUuid:'someone'},{worldKey:'elsewhere'},{journalState:'ready_to_claim'},{remaining:0}]){
+    const g=new ContractRelease();
+    g.admission(cmd,viewer,0);
+    g.journal({...page,items:[{...item,...change}]},94000,viewer);
+    expect(g.admission(cmd,viewer,95000)).toContain('未撤单');
+  }
+  const g=new ContractRelease();
+  g.admission(cmd,viewer,0); g.journal(page,94000,viewer);
+  expect(g.admission(cmd,{...viewer,connection:2},95000)).toContain('未撤单');
+});

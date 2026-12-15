@@ -9,6 +9,7 @@ import { PendingPurchases } from './pending-purchases.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL } from './housing.ts';
+import { ContractRelease } from './contract-release.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { TravelLandings } from './travel-points.ts';
@@ -80,6 +81,7 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly landings = new TravelLandings();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
+  private readonly contractRelease = new ContractRelease();
   private readonly stations = new StationRecovery();
   private readonly stashMaterials = new StashMaterials();
   private readonly pendingPurchases = new PendingPurchases();
@@ -494,6 +496,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
   }
   protected extensionCommandSubmitted(command:string){
+    this.contractRelease?.submitted(command);
     if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|verify|cancel|submit)\b/iu.test(command))this.housing?.engineering?.invalidate();
     const invited=invitationTarget(command);
     if(invited){
@@ -587,7 +590,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return '未开场。'+why+decision.cue+' 队友到场后查 /mycli social party status --json；独立练习须另列明确的单人试炼目标。';
   }
   protected extensionCommandAdmission(command: string) {
-    const gate=this.cooperationGate?.(command);
+    const gate=this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
       ?? (/^\s*\/mycli +trade +shop +buy\b/i.test(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
@@ -1037,6 +1040,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     if (/^(?:已接公会委托|已放弃|公会委托已|委托交付成功|阶段已交付|当前没有在办|MC_MARKET_(?:VERIFY|STATUS|CHECK) )/u.test(text))this.housing?.engineering?.invalidate();
+    this.contractRelease?.notice(text);
     this.combatSpells.noteTargetFeedback(text);
     const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
     this.trialSearch.observe(text,this.bridge?.bot?.username??'',Date.now(),
@@ -1056,6 +1060,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const bot=this.bridge?.bot;
       const progress=this.progressHere();
       const page=progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+      if(page)this.contractRelease?.journal(page.journal,page.at,this.housingViewer());
       if(page&&this.cooperationParty){
         const who=this.cooperationIdentity();
         if(who)this.cooperationParty.intent.journal(page.journal,page.at,who.world,who.uuid);
@@ -1387,6 +1392,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.examPage = undefined;
     this.pendingPurchases?.clear();
     this.stashMaterials?.clear();
+    this.contractRelease?.reset();
     this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset();
     this.resetChatPolicy(refresh?this.bridge?.bot??undefined:undefined);
     const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null);
@@ -1468,7 +1474,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionAdmission(steps: readonly SkillCall[]) {
     for (const [index, step] of steps.entries()) {
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
-      const denied = command && this.checkStore(command);
+      const denied = command && (this.contractRelease?.admission(command,this.housingViewer())??this.checkStore(command));
       if (denied) return `第 ${index + 1} 步${denied}`;
       if (step.skill === 'server_travel') {
         const issue = this.landings?.mismatch(step, readWorldIdentity(this.bridge?.bot).key ?? '');
