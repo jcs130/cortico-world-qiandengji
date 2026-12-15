@@ -1,4 +1,4 @@
-import { TrialRetry, Cooperation, invitationTarget, trialEntry, trialCheckpoint } from './cooperation.ts';
+import { TrialRetry, Cooperation, claimsPartyEntry, invitationTarget, invitationAddressIssue, trialEntry, trialCheckpoint } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
   type Card, type RoomChoice, type Viewer } from './shelter-exam.ts';
 import { inspectShelter } from './shelter-plan.ts';
@@ -541,6 +541,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     });
   }
   private cooperationGate(command:string){
+    const issue=invitationAddressIssue(command,this.bridge?.bot?.username);
+    if(issue)return issue;
     const invited=invitationTarget(command);
     if(!invited&&!trialEntry(command))return null;
     const now=Date.now(),who=this.cooperationIdentity();
@@ -705,6 +707,25 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return this.playerQueries.definitions;
   }
   protected override combatHealingUrgent(bot: Bot) { return this.selfHealAvailable && this.combatSpells.wantsHeal(bot.health ?? 0); }
+  override tools(): ToolDef[] {
+    return super.tools().map((tool):ToolDef=>{
+      if(tool.name!=='mc_chat'&&tool.name!=='mc_voice')return tool;
+      return {...tool,handler:async(args,ctx)=>{
+        if((tool.name==='mc_chat'||args.action==='speak')&&typeof args.text==='string'&&claimsPartyEntry(args.text)){
+          ctx.signal?.throwIfAborted();
+          const self=this.cooperationIdentity(),now=Date.now();
+          const target=typeof args.to==='string'?args.to.trim():self&&this.cooperationParty.waiting(self.scope,now)?.account;
+          const online=Object.entries(this.bridge?.bot?.players??{})
+            .filter(([name])=>!target||name.toLowerCase()===target.toLowerCase()).map(([,player])=>player.uuid);
+          if(!self||this.cooperationParty.players(self.scope,now,online)<2){
+            if(self)this.readPartyOnce();
+            return {failed:true,text:'未发言。尚未核实队友入队，inParty=true 也可能只有自己。邀请发出不代表已接受。等本人队伍名单更新，暂勿催促，保留目标先做别的。'};
+          }
+        }
+        return tool.handler(args,ctx);
+      }};
+    });
+  }
   protected override extensionTools(): ToolDef[] { return [...super.extensionTools(),
     {...SERVER_TOOLS[0], handler: async (args, ctx) => {
       const bot = this.bridge?.bot;
@@ -1490,7 +1511,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionAdmission(steps: readonly SkillCall[]) {
     for (const [index, step] of steps.entries()) {
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
-      const denied = command && (this.contractRelease?.admission(command,this.housingViewer())??this.checkStore(command));
+      const denied = command && (invitationAddressIssue(command,this.bridge?.bot?.username)
+        ??this.contractRelease?.admission(command,this.housingViewer())??this.checkStore(command));
       if (denied) return `第 ${index + 1} 步${denied}`;
       if (step.skill === 'server_travel') {
         const issue = this.landings?.mismatch(step, readWorldIdentity(this.bridge?.bot).key ?? '');

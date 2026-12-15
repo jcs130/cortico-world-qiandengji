@@ -7,11 +7,26 @@ const uuid=(s:unknown)=>typeof s==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0
 export function invitationTarget(command:string){
   return /^\/mycli\s+(?:social|guild)\s+party\s+invite\s+([a-z0-9_]{3,16})(?:\s+--json)?$/iu.exec(command.trim())?.[1];
 }
+// Validate the command before it can escape through a different alias or a
+// queued chat step. A well-formed account still needs the server's consent flow.
+export function invitationAddressIssue(command:string,self?:string){
+  if(!/^\/mycli\s+(?:social|guild)\s+party\s+invite(?:\s|$)/iu.test(command.trim()))return null;
+  const account=invitationTarget(command);
+  if(account&&account.toLowerCase()!==self?.toLowerCase())return null;
+  return '未发邀请。仅用其他在线玩家的账号，不能填自己、商人或伙伴显示名。两个指令入口共用队伍，勿换入口重试。用 /mycli locate list 核对在线玩家；暂无合适队友就保留目标，先做独立事项。';
+}
 export function trialEntry(command:string){
   return /^\/mycli\s+(?:arena|试炼)\s+start(?:\s|$)/iu.test(command.trim())||trialCheckpoint(command);
 }
 export function trialCheckpoint(command:string){
   return /^\/mycli\s+(?:arena|试炼)\s+(?:rest|checkpoint|驿站)(?:\s|$)/iu.test(command.trim());
+}
+// inParty=true includes solo parties. Distinguish assertions from questions
+// and requests, including the case where an invite is still pending.
+export function claimsPartyEntry(text:string){
+  return text.split(/[，,！!。；;\n]/u).some(s=>
+    !/[?？]|[吗嘛么没否]|还未|尚未|如果|要是|等你|记得|请先|只要|等到|假如|一旦|之后|以后|再说|听说|谁|并非|还不|是否/u.test(s)&&
+    /(?:组队|队伍|入队)邀请.{0,6}(?:接受了|已接受|同意了|已同意)|(?:(?:已(?:经)?|刚刚?).{0,3}(?:接受|同意)了?|(?:你|对方).{0,3}(?:接受|同意)了)(?:我的?)?(?:组队|队伍|入队)邀请|(?:已(?:经)?|你|咱们|我们).{0,4}(?:入队了|进队了|加入了队伍|组好队了|同队了|在一个队了)|已经(?:入队|进队|组好队|同队)/u.test(s));
 }
 const difficulty=(v:unknown)=>v==='normal'||v==='adventure'||v==='apocalypse'?v:undefined;
 type Preparation={scope:string;at:number;missing?:string[];difficulty?:string;practice:boolean};

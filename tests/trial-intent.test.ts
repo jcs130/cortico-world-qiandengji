@@ -35,6 +35,32 @@ function rig(scope='old',owner='host-A:'+uuid){
     members:[uuid,...others].map(uuid=>({uuid,canEnterOnConfirmation:true}))}));
   return {check,bot,w,goals,receive,roster,platform};
 }
+it('never describes a one-person party as an accepted invitation in chat or voice',async()=>{
+  vi.useFakeTimers();
+  const {w,receive,roster}=rig(),send=vi.fn(async()=>({text:'sent'}));
+  const stub=vi.spyOn(Object.getPrototypeOf(QiandengjiEngine.prototype),'tools')
+    .mockReturnValue(['mc_chat','mc_voice'].map(name=>({name,handler:send})));
+  try{
+    const [chat,voice]=w.tools();
+    const text='队伍邀请你接受了，来平台吧！';
+    w.extensionCommandSubmitted('/mycli social party invite Guest');
+    receive('MC_PARTY_STATE '+JSON.stringify({schemaVersion:1,selfUuid:uuid,action:'status',success:true,
+      inParty:true,roster:[{uuid,online:true}]}));
+    expect((await chat.handler({text,to:'Guest'},{})).failed).toBe(true);
+    expect((await voice.handler({action:'speak',text},{})).failed).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    for(const question of ['你已经入队了吗？','你接受组队邀请了吗？','邀请发了，方便一起玩吗？'])
+      await chat.handler({text:question,to:'Guest'},{});
+    expect(send).toHaveBeenCalledTimes(3);
+    roster();
+    await chat.handler({text,to:'gUeST'},{});
+    await voice.handler({action:'speak',text},{});
+    expect(send).toHaveBeenCalledTimes(5);
+    expect((await chat.handler({text,to:'Other'},{})).failed).toBe(true);
+    vi.advanceTimersByTime(61_000);
+    expect((await voice.handler({action:'speak',text},{})).failed).toBe(true);
+  }finally{stub.mockRestore();}
+});
 it('keeps the player contract and dispatched maid invitation through restart but discards prior roster evidence',async()=>{
   vi.useFakeTimers();folder=dir();
   const a=rig();
@@ -76,6 +102,19 @@ it('recognizes verified self missing conditions without a run ID, never offers o
   expect(a.check()).toContain('参赛玩家');
   a.w.goalAdjustment=()=>undefined;
   a.receive('当前没有在办的委托。');expect(a.check()).toBeNull();
+});
+it('rejects display labels and self before either native party alias can bypass admission',()=>{
+  const a=rig();
+  for(const route of ['guild','social']){
+    const prefix='/mycli '+route+' party invite ';
+    for(const target of ['站点商人·甲','TESTER','Guest Other','']){
+      expect(a.check(prefix+target)).toContain('保留目标');
+      expect(a.w.extensionAdmission([{skill:'chat',text:prefix+target}])).toContain('未发邀请');
+    }
+    expect(a.check(prefix+'Guest --json')).toBeNull();
+    expect(a.check('/mycli '+route+' party status')).toBeNull();
+  }
+  expect(a.bot.chat).not.toHaveBeenCalled();
 });
 it('resumes pending native invites without reissuing or counting silence as acceptance',()=>{
   vi.useFakeTimers();folder=dir();
