@@ -10,6 +10,8 @@ type Contract = {
 const liveStates = new Set(['active','accepted','in_progress','paused','ready_to_claim','ready_to_turn_in','blocked']);
 const validKey = (key:unknown):key is string => typeof key==='string' && /^[\w:.-]{1,100}$/u.test(key);
 const recent = (time:number|undefined,now:number,ttl=120000) => time!==undefined && now>=time && now-time<=ttl;
+export const guildContractReleased=(text:string)=>text==='当前没有在办的委托。'||
+  /^已放弃(?:(?:公会)?委托|「[^」\r\n]+」(?:，本次进度清零；可重新接单。|。)$)/u.test(text);
 function names(title:unknown) {
   if(typeof title!=='string'||title.length>150)return [];
   const parts=title.split(/\s+·\s+(?:\d+\/\d+\s+)?/u);
@@ -111,7 +113,7 @@ export class GuildContracts {
   }
   notice(text:string,now:number,uuid:string,world:string){
     if(now<this.latest||text.length>4096)return;
-    if(text==='当前没有在办的委托。'||/^已放弃(?:公会)?委托/u.test(text)){
+    if(guildContractReleased(text)){
       this.latest=now;this.clearActive();return;
     }
     const accepted=/^已接公会委托：([^。；\n]+)[。；]/u.exec(text);

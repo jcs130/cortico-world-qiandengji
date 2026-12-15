@@ -80,14 +80,107 @@ function inside(step: Build, plot: Plot) {
   });
 }
 
+// Only the private, server-stamped market payload can describe the current
+// contractor's active reservation. Neither the board nor chat grants access.
+export const MARKET_CHANNEL = 'mcagent:market';
+type Project = {
+  viewer: Viewer; at: number; observed: number; task: string; stage: number; run: string;
+  plot: Plot; materials: Set<string>; checklist:string;
+};
+const name = (v: unknown): v is string => typeof v === 'string' && /^[\w.-]{1,96}$/.test(v);
+function corner(value:unknown):Point|undefined {
+  if(typeof value!=='string'||!/^-?\d+,-?\d+,-?\d+$/.test(value))return;
+  const p=value.split(',').map(Number);
+  if(point(p)) return p;
+}
+const projectRefresh='工程委托另查 /mycli guild market <任务ID>，仅本人已锁定的当前工地有效。无权则 block 记录，先备料或推进别项。';
+function siteGrant(d:Row,viewer:Viewer,now:number):Project|undefined {
+  const plan=d.construction as Row|undefined;
+  if(d.scope!=='project'||!name(d.id)||!uuid.test(viewer.ownerUuid)||typeof d.subjectUuid!=='string'
+    ||d.subjectUuid.toLowerCase()!==viewer.ownerUuid.toLowerCase()||plan?.role!=='contractor'
+    ||plan.acceptState!=='in_progress'||!name(plan.runId)||!Array.isArray(d.steps)
+    ||!Number.isSafeInteger(d.currentStep)||Number(d.currentStep)<1||d.stepCount!==d.steps.length)return;
+  const stage=Number(d.currentStep),row=d.steps[stage-1],area=row?.area;
+  if(row?.index!==stage||row.siteState!=='reserved_self'||!name(row.site)||area?.worldKey!==viewer.worldKey
+    ||!Array.isArray(area.materials)||!area.components||typeof area.components!=='object'||Array.isArray(area.components))return;
+  const min=corner(area.min),max=corner(area.max);
+  if(!min||!max||min.some((c,i)=>c>max[i]!))return;
+  const materials=new Set<string>();
+  for(const material of [...area.materials,...Object.keys(area.components)]){
+    if(!name(material))return;
+    materials.add(material.toLowerCase());
+  }
+  if(!materials.size)return;
+  const parts=Object.entries(area.components).filter(([,n])=>Number.isSafeInteger(n)&&Number(n)>0)
+    .slice(0,8).map(([k,n])=>k.toLowerCase()+'×'+n);
+  const outputs:string[]=[];
+  if(Array.isArray(area.outputs))for(const o of area.outputs.slice(0,5)){
+    const at=corner(o?.at);
+    if(at&&name(o.material)&&contains({min,max,plotId:row.site,validUntil:null},at))outputs.push(o.material.toLowerCase()+'@'+at);
+  }
+  const checklist=[parts.join('、'),outputs.length?'亲手操作按钮/拉杆验证通断 '+outputs.join('、'):''].filter(Boolean).join('。').slice(0,240);
+  return {viewer:{...viewer},at:now,observed:Number(d.observedAt),task:d.id,stage,run:plan.runId,checklist,
+    plot:{plotId:row.site,min,max,validUntil:null},materials};
+}
+
+class EngineeringAccess {
+  private site?:Project;
+  private stamp?:{session:string;seq:number;connection:number};
+  reset(){this.site=undefined;this.stamp=undefined;}
+  observe(channel:unknown,bytes:unknown,viewer:Viewer|undefined,now=Date.now()){
+    if(channel!==MARKET_CHANNEL)return;
+    if(!viewer||!(bytes instanceof Uint8Array)||bytes.length>32768){this.site=undefined;return;}
+    let d:Row;
+    try{d=JSON.parse(Buffer.from(bytes).toString('utf8'));}catch{this.site=undefined;return;}
+    if(!d||d.schemaVersion!==1||typeof d.sessionId!=='string'||!uuid.test(d.sessionId)
+      ||!Number.isSafeInteger(d.sequence)||Number(d.sequence)<=0||!Number.isSafeInteger(d.observedAt)){
+      this.site=undefined;return;
+    }
+    const previous=this.stamp;
+    if(previous?.connection===viewer.connection){
+      if(previous.session!==d.sessionId){this.site=undefined;return;}
+      if(previous.seq>=Number(d.sequence))return;
+    }
+    this.stamp={session:d.sessionId,seq:Number(d.sequence),connection:viewer.connection};
+    if(d.type==='MC_MARKET_DETAIL'){
+      this.site=Math.abs(now-Number(d.observedAt))<=30_000?siteGrant(d,viewer,now):undefined;
+    }else if(d.type!=='MC_MARKET_BOARD' && d.type!=='MC_MARKET_SURVEY' && d.type!=='MC_MARKET_ASSESSMENT'){
+      // A stage transition, claim or ambiguous change requires a new inspection.
+      const p=this.site;
+      if(!p||d.type!=='MC_MARKET_ACTION'||d.task!==p.task||d.stage!==p.stage
+        ||d.stepToken!==p.run+':'+(p.stage-1)||!Number.isSafeInteger(d.progress)||!Number.isSafeInteger(d.target)
+        ||Number(d.progress)<0||Number(d.progress)>=Number(d.target))this.site=undefined;
+    }
+  }
+  invalidate(){this.site=undefined;}
+  current(viewer:Viewer|undefined,now:number){
+    const p=this.site;
+    if(p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<90_000&&now-p.observed<90_000)return p;
+  }
+  brief(viewer:Viewer|undefined,now=Date.now()){
+    const p=this.current(viewer,now);
+    if(p)return '[本人承包] '+p.task+' 第'+p.stage+'阶段 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+']，仅场内指定材料逐格安装。'+(p.checklist?p.checklist+'。':'')+'过期重查 /mycli guild market '+p.task+'。施工后到场 /mycli guild verify。';
+  }
+}
+
+function explicitPlacement(s:Build,p:Project) {
+  if(s.skill!=='build'||!('material' in s)||s.temporary||!inside(s,p.plot))return false;
+  // A shaped build, digging, a project chest and whole blueprints are not
+  // authorized from the positions of their anchors alone.
+  if(!('on' in s)&&s.shape)return false;
+  const item=s.material.replace(/^minecraft:/,'');
+  return p.materials.has(item)||(item==='redstone'&&p.materials.has('redstone_wire'));
+}
+
 /** A live, owner-bound permission, never a durable right inferred from old blueprints. */
 export class Housing {
   private last?: { viewer: Viewer; plot: Plot; at: number };
-  clear() { this.last=undefined; }
+  readonly engineering = new EngineeringAccess();
+  clear() { this.last=undefined; this.engineering.reset(); }
 
   observe(text:string, viewer:Viewer|undefined, now=Date.now()) {
     if (!text.startsWith('MC_HOUSING ')) return;
-    this.clear();
+    this.last=undefined;
     const d=housingReply(text,viewer?.ownerUuid);
     if (!viewer || !d || d.status!=='assigned' || d.worldKey!==viewer.worldKey) return;
     const {min,max,plotId,validUntil}=d as Plot;
@@ -139,13 +232,16 @@ export class Housing {
     const writes=steps.filter(construction);
     if (!writes.length) return null;
     const first=writes[0];
-    if (writes.length===1 && first.skill==='build' && 'material' in first
+    const site=this.engineering.current(viewer,now);
+    if(site && projectChest===undefined && writes.length===steps.length && writes.every(s=>explicitPlacement(s,site))) return null;
+    if ((!site||!inside(first,site.plot)) && writes.length===1 && first.skill==='build' && 'material' in first
         && (/^(?:minecraft:)?(?:torch|soul_torch|ladder|crafting_table|scaffolding)$/.test(first.material)
           || first.temporary && /^(?:minecraft:)?(?:dirt|coarse_dirt|netherrack)$/.test(first.material))
         && ('on' in first ? first.on.length===1 : !first.shape && first.anchors.length===1)) return null;
+    const why=site?'当前承包区 ['+site.plot.min+']至['+site.plot.max+']，只按阶段清单逐格安装，落格、材料和所有步骤需同时符合。':projectRefresh;
     const plot=this.current(viewer,now);
     if (!plot) {
-      return '千灯纪施工未受理。缺少本世界有效地块授权，单格放置预检不能授权整栋房屋。'+refresh;
+      return '千灯纪施工未受理。缺少本世界有效地块授权，单格放置预检不能授权整栋房屋。'+refresh+why;
     }
     if (projectChest!==undefined && (!point(projectChest) || !contains(plot,projectChest)))
       return '工地箱必须在本人授权的同一地块内，请更换 chest 坐标。';
@@ -153,7 +249,7 @@ export class Housing {
       const issue='blueprint' in step && step.blueprint
         ? blueprintRefusal(step,plot,design(step.blueprint))
         : inside(step,plot)?null:'请重新核对全部施工格。';
-      if (issue) return '千灯纪施工未受理。请在本人住宅 '+plot.plotId+' 的 ['+plot.min+'] 至 ['+plot.max+'] 内用绝对坐标施工。'+issue;
+      if (issue) return '千灯纪施工未受理。请在本人住宅 '+plot.plotId+' 的 ['+plot.min+'] 至 ['+plot.max+'] 内用绝对坐标施工。'+issue+why;
     }
     return null;
   }
