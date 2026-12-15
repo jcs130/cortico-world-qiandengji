@@ -17,6 +17,9 @@ export function invitationAddressIssue(command:string,self?:string){
   if(account&&account.toLowerCase()!==self?.toLowerCase())return null;
   return '未发邀请。仅用其他在线玩家的账号，不能填自己、商人或伙伴显示名。两个指令入口共用队伍，勿换入口重试。用 /mycli locate list 核对在线玩家；暂无合适队友就保留目标，先做独立事项。';
 }
+export function locateTarget(command:string) {
+  return /^\/mycli\s+locate\s+tp\s+([A-Za-z0-9_]{1,16})(?:\s+--json)?$/iu.exec(command.trim())?.[1];
+}
 export function trialEntry(command:string){
   return /^\/mycli\s+(?:arena|试炼)\s+start(?:\s|$)/iu.test(command.trim())||trialCheckpoint(command);
 }
@@ -172,7 +175,7 @@ export class Cooperation {
     const state=this.platform;
     if(!state||state.scope!==scope||now<state.at||now-state.at>=15_000)return;
     if(state.away)return '本人还没到试炼集合区，桥上不算。用 trial.status 的 entryTravel.step（'+TRIAL_ARENA_TRAVEL.command+'）到平台，复查后再决定，别追着队友传送。';
-    if(!this.assembled(scope,now,online))return '本人在集合区，未核实同一名在线队友也可入场。检查正式集结和同台资格；无人可同行就先推进独立事项。';
+    if(!this.assembled(scope,now,online))return '本人在集合区，未核实同一名在线队友也可入场。locate tp 只移动本人，不能带人回来。集结后等队友响应，先推进独立事项，别原地反复查。';
     return '最新名单与本次平台预检有同一名可入场队友。现在可按约定尝试开场；仍须核实实际入场和同层结算。';
   }
   players(scope:string,now:number,online:readonly string[]){

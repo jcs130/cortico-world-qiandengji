@@ -1,5 +1,5 @@
 import { NumenPrivateReplies, isPrivateCaption } from './numen-private.ts';
-import { TrialRetry, Cooperation, claimsPartyEntry, invitationTarget, invitationAddressIssue, trialEntry, trialCheckpoint } from './cooperation.ts';
+import { TrialRetry, Cooperation, locateTarget, claimsPartyEntry, invitationTarget, invitationAddressIssue, trialEntry, trialCheckpoint } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
   type Card, type RoomChoice, type Viewer } from './shelter-exam.ts';
 import { inspectShelter } from './shelter-plan.ts';
@@ -486,6 +486,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private platformRead?:{scope:string;at:number};
   private assemblyCue?:{scope:string;at:number;text:string};
   private partySignal?:{scope:string;at:number;destination:string};
+  private locateTrip?:{scope:string;at:number;until?:number};
   private gatherDestination(command:string){
     const m=/^\/mycli\s+social\s+party\s+(?:gather|rally)(?:\s+(arena|here))?(?:\s+--json)?$/iu.exec(command.trim());
     return m?(m[1]?.toLowerCase()??'here'):undefined;
@@ -556,6 +557,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
   }
   protected extensionCommandSubmitted(command:string){
+    if(locateTarget(command)){
+      const who=this.cooperationIdentity();
+      if(who)this.locateTrip={scope:who.scope,at:Date.now()};
+    }
     const destination=this.gatherDestination(command);
     if(destination){
       const who=this.cooperationIdentity();
@@ -597,6 +602,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     });
   }
   private cooperationGate(command:string){
+    const target=locateTarget(command);
+    if(target){
+      if(target.toLowerCase()===this.bridge?.bot?.username?.toLowerCase())
+        return '未传送。locate tp 只把本人送到指定玩家身边，不能传自己或把队友拉来。已约试炼应由各自前往集合平台，队长可集结一次。';
+      const last=this.locateTrip,now=Date.now();
+      if(last?.until&&now>=last.at&&now<last.until&&last.scope===this.cooperationIdentity()?.scope)
+        return '未传送。队友传送冷却约剩 '+Math.ceil((last.until-now)/1000)+' 秒，换名字也不重发。它只移动本人，集结应由队友自己到场。';
+    }
     if(this.partySignal&&this.gatherDestination(command)===this.partySignal.destination&&
       this.partySignal.scope===this.cooperationIdentity()?.scope&&Date.now()-this.partySignal.at<15_000)
       return '刚提交过同一集结，未重发。集结只是通知，先核实本人和队友在平台上能否入场。';
@@ -1162,6 +1175,14 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
   }
   protected override extensionServerFeedback(text: string): void {
+    // Only a trusted reply to a recent locate tp may close that route.
+    // The server's cooldown does not apply to independent travel or reads.
+    const trip=this.locateTrip;
+    if(trip&&!trip.until){
+      const now=Date.now(),limit=/^传送冷却还剩 ([1-9]\d?) 秒；等待结束再传一次，\/mycli locate list 可先核对队友。$/u.exec(text);
+      if(now<trip.at||now-trip.at>5000||/^✦ 队友传送术已生效/u.test(text))this.locateTrip=undefined;
+      else if(limit&&trip.scope===this.cooperationIdentity()?.scope)trip.until=now+Number(limit[1])*1000;
+    }
     if(text.startsWith('MC_PROTECTION '))this.publicStructureDenial(text);
     if(/^(?:chest 槽|【回收|MC_(?:TRIAL_|DUNGEON_START |STASH_|INVENTORY_))/u.test(text))
       this.trialEquipment?.feedback(text,this.housingViewer(),this.bridge?.bot?.username);

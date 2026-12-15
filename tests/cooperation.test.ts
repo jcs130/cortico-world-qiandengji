@@ -338,3 +338,31 @@ it('deduplicates the default here gathering independently of the arena and never
   expect(w.cooperationGate('/mycli social party gather arena --json')).toBeNull();
   expect(w.cooperationGate(enter)).toBeTruthy();
 });
+
+it('distinguishes going to a teammate from bringing them to the platform, and honours only correlated locate cooldowns',()=>{
+  vi.useFakeTimers();
+  try{
+    const {w,receive}=rig(),to='/mycli locate tp Guest',reply='传送冷却还剩 7 秒；等待结束再传一次，/mycli locate list 可先核对队友。';
+    expect(w.cooperationGate('/mycli locate tp '+self.name.toUpperCase())).toContain('只把本人');
+    receive(reply);
+    expect(w.cooperationGate(to)).toBeNull();
+    w.extensionCommandSubmitted(to);
+    receive(reply);
+    expect(w.cooperationGate('/mycli locate tp Third')).toContain('7 秒');
+    expect(w.cooperationGate('/mycli locate list')).toBeNull();
+    expect(w.cooperationGate('/mycli goto arena')).toBeNull();
+    w.cooperationIdentity=()=>({...self,scope:'new-connection'});
+    expect(w.cooperationGate(to)).toBeNull();
+    w.cooperationIdentity=()=>self;
+    vi.advanceTimersByTime(7000);
+    expect(w.cooperationGate(to)).toBeNull();
+    w.extensionCommandSubmitted(to);
+    vi.advanceTimersByTime(5001);
+    receive(reply);
+    expect(w.cooperationGate(to)).toBeNull();
+    w.extensionCommandSubmitted(to);
+    receive('✦ 队友传送术已生效，消耗 8 魔力。');
+    receive(reply);
+    expect(w.cooperationGate(to)).toBeNull();
+  }finally{vi.useRealTimers();}
+});
