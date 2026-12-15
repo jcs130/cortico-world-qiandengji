@@ -36,7 +36,16 @@ export function stashWindowMisuse(steps: readonly SkillCall[], currentPage: () =
   return null;
 }
 
+// DungeonManager routes "rewards" and "stash" separately. A wrong command
+// otherwise gets a generic help message while the send receipt looks successful.
+function confusedRewardCommand(command: string): string | null {
+  return /^\/mycli\s+(?:arena|试炼)\s+(?:stash|储物)\s+rewards?(?:\s|$)/iu.test(command.trim())
+    ? '未发送。查 storage.overview；若 pendingRewardEntries>0 且箱有空位，/mycli arena stash collect 可把待领物品转入个人箱，核对 MC_STASH_COLLECT。已入箱则按分类页查 storage.stash，再 /mycli arena stash take <全局槽> <数量> 并核对随身。'
+    : null;
+}
 export function stashTakeCommandIssue(command: string): string | null {
+  const issue = confusedRewardCommand(command);
+  if (issue) return issue;
   return stashTakePrefix.test(command.trim()) && !stashTakeArguments(command)
     ? '取货未发送。个人箱用全局槽号 1–540，数量 1–64。先关窗，用 mc_query {"query":"storage.stash","arguments":["1"]} 找对应页和实际物品，再发 /mycli arena stash take <全局槽> [数量]。勿用界面槽号 0 或地面箱代替。'
     : null;
@@ -48,6 +57,11 @@ export function stashTakeAdmission(steps: readonly SkillCall[]): string | null {
     return step.skill === 'chat' && !!stashTakeCommandIssue(step.text);
   });
   if (index < 0) return null;
+  const step = steps[index];
+  if (step.skill === 'chat') {
+    const issue = confusedRewardCommand(step.text);
+    if (issue) return `第 ${index + 1} 步${issue}`;
+  }
   return `第 ${index + 1} 步未发送。用 chat.text 发送 /mycli arena stash take <全局箱槽 1–540> [数量 1–64]。先用 storage.stash 查询对应页的物品和实际槽号。`
     + '待入箱物品先按服务端回执打开指定页，再查询已入箱的槽号。待领奖励列表中的槽号不能用于取个人箱。';
 }
@@ -221,7 +235,7 @@ function storage(kind: 'inventory' | 'stash'): ServerQueryDefinition {
   return { id: `storage.${kind}`, maxReplyParts: stash ? 54 : 36,
     description: stash
       ? '只读个人仓库一页，arguments:["1".."10"]；10页×54格，不是Minepacks大背包。保留全局箱槽1–540、实际物品与空格；其他页未读，不全量常驻。不会开窗、搬物或扣魔力。存入用身体命令 /mycli arena stash putslot <随身槽0–35> <数量>；取出用 stash take <全局箱槽> <数量>。'
-      : '只读本人随身背包各个服务端槽位0–35，arguments:[]。用于仓储putslot和回收quote bag；不是Mineflayer窗口槽号，不含盔甲/副手，不做搬运。',
+      : '只读本人随身背包各个服务端槽位0–35，arguments:[]。不含盔甲/副手。另查个人箱 storage.overview 和 storage.stash；回收清单 chest 的槽号就是个人箱全局槽号。',
     argumentsSchema: stash ? pageArgs(10) : noArgs,
     command: args => stash ? page(args, 10) === null ? null : `/mycli arena stash list ${args[0]}`
       : args.length ? null : '/mycli arena stash inventory',
@@ -257,8 +271,8 @@ function economy(kind: 'shop' | 'recycle' | 'wallet' | 'recycle_status'): Server
   const action = list ? `${kind}_list` : kind;
   const id = kind === 'recycle_status' ? 'trade.recycle.status' : kind === 'wallet' ? 'trade.wallet' : `trade.${kind}.list`;
   return { id, ...(list ? { maxReplyParts: kind === 'shop' ? 64 : 12 } : {}),
-    description: kind === 'shop' ? '只读金币商城完整目录/每份数量/单价。arguments:[]；买物用 /mycli trade shop buy <offerId> <份数>，商品入个人箱/待入箱队列；查询不购买。'
-      : kind === 'recycle' ? '只读可回收装备，arguments:["页码1–48"]。包含10页个人箱chest和随身bag的真实槽号、名称、耐久、附魔和单价。先用 /mycli trade recycle quote <source> <slot> <数量> 报价，再sell <quoteId>；查询不出售。'
+    description: kind === 'shop' ? '只读金币商城目录/数量/单价。arguments:[]；缺装先查 storage.overview → storage.stash，已有可用装备直接取。购买用 /mycli trade shop buy <offerId> <份数>，商品入个人箱/待入箱队列。'
+      : kind === 'recycle' ? '只读可回收装备，arguments:["页码1–48"]。chest 是个人箱全局槽，按槽号÷54向上取整查 storage.stash 对应页，需自用可 /mycli arena stash take <槽> 1。只卖多余装备，先 /mycli trade recycle quote <source> <slot> <数量> 再 sell <quoteId>。'
       : '只读金币余额/待对账状态，arguments:[]；金币不是随身绿宝石。pending/unverified不重试买卖，保留原交易ID与物品证据。',
     argumentsSchema: kind === 'recycle' ? pageArgs(48) : noArgs,
     command: args => kind === 'recycle' ? page(args, 48) === null ? null : `/mycli trade recycle list ${args[0]} --json`
