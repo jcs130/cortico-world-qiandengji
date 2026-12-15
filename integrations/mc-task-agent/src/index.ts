@@ -753,7 +753,7 @@ const definition = (hostBody?: HostBody) => ({
             senderKey: context.id,
             text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
               ...contextLines].join('\n'),
-            meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds },
+            meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds, serverPack, bodyRun: body.journal.run },
           }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
         }
       };

@@ -201,3 +201,58 @@ test('does not elide a first blocker, change the archived id or turn movement se
   assert.match(changes.get(4)!,/末段北4格 @\(1, 2, 7\)/);
   assert.equal(JSON.stringify(row),unchanged);
 });
+
+test('only an explicit measured step witness can advance a milestone in the terminal index',()=>{
+  const t={kind:'task',id:'epoch:37',phase:'partial',terminal:true,goalCompleted:false} as const;
+  const witness={advanced:true,slot:1,revision:2,step:3,source:'position'};
+  const value=(goalMilestone:unknown)=>executionOutcome({...t,evidence:{goalMilestone}})?.goalMilestoneAdvanced;
+  assert.equal(value(witness),true);
+  assert.equal(value({advanced:false}),false);
+  assert.equal(value({advanced:true}),undefined);
+  assert.equal(value({...witness,source:'judgment'}),undefined);
+  assert.equal(value({...witness,step:0}),undefined);
+  assert.equal(value(null),undefined);
+});
+
+test('role and travel updates retain changed readings without carrying them into another realm',()=>{
+  const h=new DisplayedScene();
+  const read=(n:number,mp:string,opt:Record<string,unknown>={})=>shown(h,scoped(n,{
+    nativeRpg:'[原生 RPG 最近观测] mcagent:state.profession 2026-01-01T00:00:0'+n+'Z；职业 测试；RPG战斗等级 12，经验 120；学习点 1；当前准备技能 skill_a；魔力 '+mp+'/25；服务端余额 9',
+  },n*1000,opt));
+  assert.match(read(1,'12'),/职业 测试/u);
+  const changed=read(2,'13.5');
+  assert.match(changed,/职业增量 00:00:02Z.*魔力 13\.5\/25/u);
+  assert.doesNotMatch(changed,/经验|余额/u);
+  assert.match(read(3,'13.5',{realm:'other'}),/职业 测试/u);
+  assert.match(read(4,'13.5',{realm:'other',bodyRun:'body2'}),/经验 120/u);
+  assert.match(read(5,'13.5',{serverPack:'vanilla'}),/原生 RPG 最近观测/u);
+  assert.match(read(6,'14'),/魔力 14/u);
+  shown(h,scoped(7,{expired:'以下旧信息已失效，本次无读数：nativeRpg'}));
+  assert.match(read(8,'15'),/余额9/u);
+});
+test('new observed companion state survives while only identical stale samples can fold',()=>{
+  const h=new DisplayedScene();
+  const changed=(n:number,fact:string,past:string)=>shown(h,scoped(n,{companions:'[伙伴现况]\n'+fact+'\n[伙伴旧采样]\n'+past}));
+  assert.match(changed(1,'seen','older'),/older/u);
+  assert.match(changed(2,'unknown','older'),/unknown\n旧采样未变，非现况/u);
+  assert.match(changed(3,'gone','newer'),/newer/u);
+  h.reset();
+  assert.match(changed(4,'seen','newer'),/newer/u);
+});
+
+test('keeps task guidance and counts, avoids merging exceptions and restricts talent projection to known records',()=>{
+  const item={type:'MC_MARKET_STATUS',schemaVersion:1,phase:'travel',summary:'本阶段已记录 2/3，还差 1',nextAction:'走到第三处后复核',
+    task:'sample',progress:2,target:3,remaining:1,command:'/mycli guild status',nextCommand:'/mycli guild status'};
+  const e=(n:number,patch={})=>event(n,'[MC 系统] '+JSON.stringify({...item,...patch}),{systemState:true},SYSTEM);
+  const out=render([e(1),e(2),e(3,{error:true}),e(4,{progress:0})]);
+  assert.equal(out.get(1),null);
+  assert.match(out.get(2)!,/委托读数.*sample travel 2\/3.*走到第三处后复核/u);
+  for(const n of [3,4])assert.match(out.get(n)!,/MC_MARKET_STATUS/u);
+  const data={nodes:{a:{id:'a',displayName:'示例能力',cost:1}},allocated:{example:[]},talentPoints:0,
+    summary:'天赋点 0；a 示例能力(1点)。查看条件：/mycli skills info <ID>'};
+  const pack=(patch={})=>projectedSystemPacket('[MC 系统] MC_RPG '+JSON.stringify({...data,...patch})).systemProjection;
+  assert.match(pack()!.text,/0点 已配 无。未配 a 示例能力/u);
+  assert.equal(pack({error:'denied'}),undefined);
+  assert.equal(pack({extra:true}),undefined);
+  assert.equal(pack({allocated:{example:['unknown']}}),undefined);
+});

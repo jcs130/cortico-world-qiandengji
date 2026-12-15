@@ -24,7 +24,7 @@ const row = (v: unknown): Row => v && typeof v === 'object' ? v as Row : {};
 const id = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 256 ? v : undefined;
 const key = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 type Status = 'done'|'partial'|'failed'|'blocked'|'cancelled';
-type Facts = { taskId: string; terminalStatus: Status; reason: string | null; skill?: string; durationMs?: number };
+type Facts = { taskId: string; terminalStatus: Status; reason: string | null; skill?: string; durationMs?: number; goalMilestoneAdvanced?: boolean };
 
 function companionId(run: string, target: string, operation: string) {
   return 'companion:' + key(run, target, operation);
@@ -80,7 +80,14 @@ export function executionOutcome(native: Reply['execution'], projected?:unknown)
     native.evidence?.code, native.evidence?.reason]
     .find((v):v is string => typeof v === 'string' && v!==native.phase && /^[\w.:-]{1,96}$/u.test(v))
     ?? (approved && typeof shown.detail==='string' && shown.detail.trim() ? shown.detail : undefined);
+  const milestone=row(native.evidence?.goalMilestone);
+  // A verified subgoal can advance on a partial task. A terminal, a judgment
+  // or goalCompleted alone never supplies this label.
+  const witnessed = native.kind==='task' && (milestone.advanced===false || (
+    milestone.advanced===true && ['position','inventory','block'].includes(String(milestone.source)) &&
+    [milestone.slot,milestone.revision,milestone.step].every(v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0)));
   return { taskId:native.id, terminalStatus, ...(skills ? {skill:skills} : {}),
+    ...(witnessed?{goalMilestoneAdvanced:milestone.advanced===true}:{}),
     reason:terminalStatus === 'done' ? null : reason?.slice(0,360) ?? native.phase };
 }
 

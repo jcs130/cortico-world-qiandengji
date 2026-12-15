@@ -1,4 +1,4 @@
-import { nativeStateView, packSceneView, systemStateView, packetView } from '#qiandengji';
+import { nativeStateView, packSceneView, systemStateView, packetView, changedProfession } from '#qiandengji';
 import { SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from './observation.ts';
 
 export interface ProjectableEvent {
@@ -62,9 +62,13 @@ function taskView(text:string, x:Record<string,unknown>):string|undefined {
   const extras=Object.entries(obj).filter(([k])=>!['id','kind','phase','steps'].includes(k));
   for(const [k,v] of extras) {
     const lesson=record(v);
-    if(k==='recoveryLesson'&&lesson.historical===true&&typeof lesson.summary==='string'&&typeof lesson.id==='string'&&
+    if (k==='repeatFailure' && Number.isSafeInteger(lesson.attempts) && typeof lesson.sameTarget==='boolean' &&
+        ['changed','unchanged','unknown'].includes(String(lesson.observation)) &&
+        Object.keys(lesson).every(key=>['attempts','sameTarget','observation'].includes(key))) {
+      lines.push('连续受阻'+lesson.attempts+'次 '+(lesson.sameTarget?'同目标':'目标不同')+' 观测'+lesson.observation);
+    } else if(k==='recoveryLesson'&&lesson.historical===true&&typeof lesson.summary==='string'&&typeof lesson.id==='string'&&
        Object.keys(lesson).every(key=>['id','summary','historical','lessonRef','usage'].includes(key))) {
-      lines.push('[历史经验 '+lesson.id+'] '+lesson.summary);
+      lines.push('[历史经验 '+lesson.id+'] '+compactStep(lesson.summary));
     } else if(k==='obstacle' && typeof v==='string')lines.push(compactStep(v));
     else lines.push(k+'='+JSON.stringify(v));
   }
@@ -81,6 +85,8 @@ function taskView(text:string, x:Record<string,unknown>):string|undefined {
 const mobName=/「Lv\.(\d+) \| (?:[A-Za-z _]+) \| ❤ ([\d./]+)」（(?:协议类型：)?([\u4e00-\u9fff]{1,12})）/gu;
 function localEntities(value:string):string {
   return value
+    .replace(/「(Lv\.\d+ \| [A-Za-z _]+ \| ❤ [\d./]+)」（(?:协议类型：)?([\u4e00-\u9fff]{1,12})）（敌对种类，攻击意图未确认，entityId=(\d+)，名字「\1」，UUID=(?:[a-fA-F0-9-]{36}）|[a-fA-F0-9-]*…$)/gu,
+      (_,name:string,entity:string,id:string)=>'「'+name+'」（'+entity+'）(敌意待核#'+id+')'+(_.endsWith('…')?'…':''))
     .replace(/^周边视线（64 格；近处 8 格内未直视实体另列，来自当前实体同步，不是声音）。\n/u,'')
     .replace(/^看得见的：/u,'视野 ')
     .replace(/外观显示名，不能据此私聊或认定队友，entityId=(\d+)/gu,'外观非身份#$1')
@@ -92,7 +98,9 @@ function localEntities(value:string):string {
     .replace(/（entityId=(\d+)，生命 ([\d./]+)）/gu,'#$1 HP$2')
     .replace(/「([^」\n]+)」（协议类型：([^）\n]+)）（敌对种类，攻击意图未确认，entityId=(\d+)，名字「\1」，UUID=[a-fA-F0-9-]*…$/gu,'「$1」（协议类型：$2）(敌意待核#$3)…')
     .replace(/（敌对种类，攻击意图未确认，entityId=/gu,'（敌意待核#')
-    .replace(/([东西南北])边(上方|下方)? (\d+(?:\.\d+)?) 格有/gu,'$1$2$3格 ');
+    .replace(/([东西南北])边(上方|下方)? (\d+(?:\.\d+)?) 格(?:附近)?有/gu,'$1$2$3格 ')
+    .replace(/外观非身份#/gu,'外观未核#')
+    .replace(/掉落物：/gu,'掉落 ');
 }
 
 function travelHint(value:string) {
@@ -100,12 +108,22 @@ function travelHint(value:string) {
   return value.replace('当前未乘坐；已见船：本次近处未报告（非全域搜索，归属/空座待核）。','未乘，近处未报船。')
     .replace('长段通航水面先在岸上确认可用船，无船先在岸上造 1 条再下水；小水沟不用船。','远航先在岸上备船。')
     .replace('原料≠可合成；附近/存放处的材料与工作台未查询。','合成及储物待查。')
+    .replace('当前位置触水。','触水。').replace('岸边前方有长距离水路。','岸前长水路。')
+    .replace('随身船 ','包内船').replace('已同步随身候选木料：未见标准木料；随身工作台 ','无标准木料，工作台')
+    .replace('当前泡在水中不能放工作台造船；先回已确认干燥岸点 ','水中不能放台造船，已知干岸')
+    .replace('站稳再造船，小水沟/窄流直接游过即可。','站稳造船，窄流可游。')
+    .replace('当前未乘坐；已见船：','未乘。见').replace('（非全域搜索，归属/空座待核）。','（附近，归属及空座待核）。')
+    .replace(/整船 #(\d+) 不能用 pickup 收。核对使用权、空座并靠近后可 \{"skill":"ride","target":"boat","entityId":\1\}，续航加 to。收自己的空船先靠岸站稳、留包位，眼到船体≤3格且脚到船心≤4.5格，单独 \{"skill":"ride","target":"boat","entityId":\1,"recover":true\}，核对入包。最多尝试一次沿岸近身，仍受阻就记下泊位继续行程。/gu,
+      '核权+空位后近身ride boat entityId:$1，收自有空船勿pickup，站稳留包位，眼≤3脚≤4.5，单独ride recover:true核入包，近身一次受阻即停。')
     .replace('goto 只步行/游泳。mc_options {"intent":"water"} 查入口；mc_script 的 boat_trip 可分段驾驶与回收。','goto不驾船，详查mc_options water。');
 }
 function compactPart(key:string,value:string,delta:boolean):string {
-  if(key==='goals')return value.replace(/^登记意图，进度待核对，变化时用 mc_goal 订正。/u,'[意图待核] ')
+  if(key==='goals')return value.replace(/ · #(\d+) v(\d+)阻塞:([^·\n…]+)…，条件变化核实后 resume/gu,(s:string,n:string,_:string,reason:string)=>
+      value.includes('\n暂缓 #'+n+' '+reason) ? '' : s)
+    .replace(/^登记意图，进度待核对，变化时用 mc_goal 订正。/u,'[意图待核] ')
     .replace('已改计划，旧阻塞待核实:','旧阻碍待核:')
-    .replace('，条件变化核实后 resume','，核实后resume');
+    .replace('，条件变化核实后 resume','，核实后resume')
+    .replace('未核实本人在办委托。可接不等于已接。查 mc_query journal ["mine"]，按本人当前委托的完整 ID 和场次登记，勿重复接单。','本人在办待核。查 mc_query journal ["mine"] 核ID和场次，勿重接。');
   if(key==='socialRoster' && value.startsWith('[社交名录（跨世界服务器共享，请勿混淆账号与昵称）]')) {
     // Long, often incomplete diary quotes should not present historical party
     // membership as live presence. Keep observed accounts, aliases and status.
@@ -118,13 +136,16 @@ function compactPart(key:string,value:string,delta:boolean):string {
   if(key==='travelOptions')return travelHint(value);
   if(key==='place')return value.replace(/^生物群系：/u,'').replace('，脚下是',' 脚下').replace('，站在格 ',' @')
     .replace('，主世界，世界 minecraft:overworld。',' 主世界 ')
-    .replace('我站着没动，面朝','静止朝');
+    .replace('我站着没动，面朝','静止朝').replace('我正原地作业，面朝','原地作业朝')
+    .replace(/我正朝([东南西北]{1,2})走着，面朝\1。/gu,'向$1走。');
   if(key==='body')return value.replace(/（生命 ([\d./]+)）/u,' HP$1').replace(/（饥饿 ([\d./]+)）/u,' 饥饿$1');
   if(key==='queue')return value.replace('手上没有在做的事','空闲').replace('后面没有排着的了','无排队')
     .replace('正在做任务#','进行#').replace('后面排着 ','排队 ').replace('整单已跑','整单')
-    .replace('「去水平坐标 ','「水平').replace('「去坐标 ','「到')
+    .replace(/去水平坐标 /gu,'水平').replace(/去坐标 /gu,'到')
+    .replace(/「([^」;]+)」\(第 1\/1 步:\1,已跑 (\d+)s\)/gu,'「$1」$2s')
     .replace('(第 1/1 步,已跑 ','(').replace('(第 1/1 步,整单 ','(').replace(/(\d+s),整单 \1\)/gu,'$1)');
-  if(key==='lastObstacle')return compactStep(value.replace(/^最近一次任务#/u,'上次#'));
+  if(key==='lastObstacle')return compactStep(value.replace(/^最近一次任务#/u,'上次#')
+    .replace(/;探路到 \([\d, .-]+\):\n以下仅为路径试算，未执行；步数是规划路点数，不是实际已走步数。是否移动以身体位置与原生终态为准。/u,'；下列为试算，未执行。'));
   if(key==='explorationPulse') {
     const pulse=value.replace(/本服手册待核实「([^」\n]+)」[^\n]*?（目录见 mc_options \{intent:"explore"\}）；/u,
       delta?'':'手册待核「$1」；')
@@ -139,6 +160,13 @@ function compactPart(key:string,value:string,delta:boolean):string {
 function compactStep(text:string):string {
   return text.replace('本次只满足水平接近条件，高度未作为到达条件','仅水平到达，未核高度')
     .replace('沿现有通路到达，未挖掘或垫脚','未挖未垫')
+    .replace(/本次满足目标 (\([-\d,. ]+\)) 的 (\d+) 格邻域条件，未精确站上目标格；精确站位用 exact:true/gu,'$1的$2格邻域，非精确站位')
+    .replace('目标那一格站不进人:它和四周都被方块占着','目标不可站，周围均被占')
+    .replace(/；这通常是固定了 y 高度落在山体或地下方块内，不代表该方向无路，水平探路请直接改用二维 at:\[x, z\] 重试(?:，勿误判路断掉头|…)/u,'；未证整向不通')
+    .replace('复核原回执与参数后再调整做法。','核对原回执。')
+    .replace(/目标附近有能容身的空位 (\([-\d,. ]+\))，但脚下缺少支撑；没有核实到该高度可站立的落点/u,'$1 缺支撑，未验落脚')
+    .replace('高度未知且只需水平接近时用二维 [x, z]；要精确站上地表，先核对实际脚部高度','水平用[x,z]，精确先核脚部Y')
+    .replace(/;探路到 (\([-\d,. ]+\)):\n以下仅为路径试算，未执行；步数是规划路点数，不是实际已走步数。是否移动以身体位置与原生终态为准。/u,'；试算$1未执行')
     .replace('，一次应只消耗一个；饥饿','；饥饿')
     .replace('先核对当前背包、主手和饥饿读数，不重复使用结果未知的食物','查背包/主手/饥饿，勿盲重吃')
     .replace('先核对当前条件、可见目标或可达入口，避免照原参数再试。','条件不变勿重试。')
@@ -172,6 +200,10 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
     if (bar.kind==='status' && bar.reason==='timer') return one({text:body,omit:true});
     if (bar.reason==='progress' && typeof bar.id==='string')
       return one({key:'hud:'+bar.kind+':'+bar.id,text:body});
+    if(/^\[补给观察 nutrition:\d+:\d+\] /u.test(body))return one({text:body
+      .replace('按已同步物品和当前注册表识别，随身常规口粮 ','随身常规口粮')
+      .replace('原料和未知物品不算现成口粮；没有自动代选危险或特殊食物。请结合当前任务、食物帮助与现场选择进食或补给。原任务仍保留；需要插入短行动时用 afterCheckpoint，不要为了查看状态撤销赶路，也不要把受理当成吃到了。','原料未计，风险/特殊未自动选。保留原任务，插入用afterCheckpoint，受理≠进食。')
+      .replace('个进食未确认，已暂停自动使用；命名变体未扣减时不能仅凭饥饿变化重试。请核对背包，优先换用其他口粮或补给。','个进食未确认已暂停，未扣减勿重试，查包换食物。')});
     if (m.queryNotice===true) {
       const compact=readNotice(body);
       if (compact) return one({text:compact});
@@ -189,6 +221,7 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
     return one({key:'move',text:body.replace(/^往([东西南北]{1,2})走了 ([\d.]+) 格,现在在 /u,'末段$1$2格 @')});
   }
   if (e.type===OBSERVATION && m.idleReadinessCue) return one({text:body
+    .replace(/最近未完成的原生动作 ([a-f0-9]{8})-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:([1-9]\d*)。现场条件没有改善时，避免原样重试。/u,'上次#$2 @$1未完成，条件未变勿重试。')
     .replace(/^当前无执行中或排队的身体任务，距首次空闲采样约 ([^。]+)。若现场仍适合，可以按现有计划和授权继续下一步。/u,'空闲约$1，按当前授权和现场判断。')
     .replace('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。','按最新回执续未完成部分，参数错当轮纠正，尊重停止与等待。')});
   if (e.type===SYSTEM && m.systemState===true && pack) {
@@ -223,7 +256,7 @@ export class DisplayedScene {
     this.details.clear();
   }
   apply(view:View):void {
-    if(!view.header && view.e.type!==EVIDENCE && !view.parts.some(p=>p.key==='nativeRpg:profile')) return;
+    if(!view.header && view.e.type!==EVIDENCE && !(view.e.meta?.idleReadinessCue && view.e.meta?.bodyRun) && !view.parts.some(p=>p.key==='nativeRpg:profile')) return;
     const meta=view.e.meta, at=Date.parse(view.e.ts??'');
     if(!meta?.bodyRun || !meta.world || !meta.contextScope || !Number.isFinite(at)){
       this.reset();
@@ -233,6 +266,8 @@ export class DisplayedScene {
     if(key!==this.scope || at<this.sampled || at-this.sampled>=180_000)this.reset();
     for(const part of view.parts) if(part.expired){
       const keys=/^以下旧信息已失效，本次无读数：([A-Za-z]+(?:、[A-Za-z]+)*)$/u.exec(part.text)?.[1];
+      if(!keys || keys.split('、').includes('nativeRpg'))this.details.clear();
+      if(!keys || keys.split('、').includes('goals'))this.details.delete('idle-goal');
       if(!keys)this.fields.clear();
       else for(const k of keys.split('、'))this.fields.delete(k==='nativeRpg'?'nativeRpg:profile':'state:'+k);
     }
@@ -257,8 +292,26 @@ export class DisplayedScene {
          part.text.startsWith('上次#'+known.number+' blocked：') && part.text.includes(' '+known.reason+' ')) {
         part.text='上次#'+known.number+' 受阻（'+known.reason+'）';
       }
+      if(view.e.meta?.idleReadinessCue) {
+        part.text=part.text.split('\n').map(line=>{
+          const goal=/^当前未完目标 (#\d+ v\d+（\d+\/\d+）)：(.+?)。下一步：(.+)$/u.exec(line);
+          if(!goal)return line;
+          const prior=this.details.get('idle-goal');
+          if(prior && prior.text===line && at-prior.at<120_000)return '未完'+goal[1]+' 下一步 '+goal[3];
+          this.details.set('idle-goal',{text:line,at});
+          return line;
+        }).join('\n');
+      }
       if(part.key==='nativeRpg:profile'){
-        part.text=part.text.split('\n').filter(line=>{
+        const profile=part.text.split('\n');
+        const prev=this.details.get('profession');
+        const line=profile[0]!;
+        if (prev && at-prev.at<150_000) {
+          const delta=changedProfession(line,prev.text);
+          profile[0]=delta;
+          this.details.set('profession',{text:line,at:delta===line ? at : prev.at});
+        } else this.details.set('profession',{text:line,at});
+        part.text=profile.filter(line=>{
           const k=/^(技能 |专用入口 |上次可学候选|天赋点 |\[职业技能现读\] |服务端建议数据)/u.exec(line)?.[1];
           if(!k)return true;
           const old=this.details.get(k);
@@ -272,7 +325,18 @@ export class DisplayedScene {
       if(prior && at-prior.at<300_000 && part.text===prior.text) {
         part.omit=true;
         reduced=true;
-      } else this.fields.set(part.key,{text:part.text,at});
+      } else {
+        const full=part.text;
+        if(prior && at-prior.at<150_000 && part.key==='state:companions' && meta.serverPack==='qiandengji') {
+          const tag='\n[伙伴旧采样]\n';
+          const previous=prior.text.indexOf(tag), current=full.indexOf(tag);
+          if(previous>0 && current>0 && full.slice(current)===prior.text.slice(previous)) {
+            part.text=full.slice(0,current)+'\n旧采样未变，非现况。';
+            reduced=true;
+          }
+        }
+        this.fields.set(part.key,{text:full,at:part.text===full?at:prior!.at});
+      }
     }
     if(reduced && view.header)view.header='[当前现场·变化]';
   }
