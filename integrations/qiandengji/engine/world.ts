@@ -22,14 +22,15 @@ import { OccupiedSiteTracker } from './occupied-sites.ts';
 import { PositionVoiceBindings } from './voice-speaker-binding.ts';
 import { NumenNearbyJoin, type NumenNearbyMessage } from './numen-nearby.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
+import * as extensionApi from 'agent-mc-world/extension';
 import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
 import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
-import { companionFields, companionPayload, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
-import { QIANDENGJI_COMPANIONS_TOOL, MaidState, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
+import { companionFields, companionPayload, companionReadText, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
+import { QIANDENGJI_COMPANIONS_TOOL, MaidState, companionInventoryCorrection, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
-import { createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
+import { commandForCompanion, createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
 import { type MinecraftWorldOptions, type IdentityObservation } from 'agent-mc-world/extension';
 import { join } from 'node:path';
 import type { MinecraftBot as Bot } from 'agent-mc-world/extension';
@@ -467,6 +468,15 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return { generation: this.connectionGeneration, revision: world.revision, recipientUuid,
       worldKey: world.key, worldUuid: world.uuid, position: bot.entity.position };
   });
+  private markCompanionReply(name:string|undefined) {
+    // Older published SDKs have no targeted reply slot. Never broaden that to
+    // a public-chat grant for arbitrary speakers on those hosts.
+    if ('noteNamedReplyOpportunity' in this && typeof this.noteNamedReplyOpportunity==='function')
+      this.noteNamedReplyOpportunity(name);
+  }
+  protected extensionHasVoiceCaption(bot:Bot,speaker:string,channel:string,capturedAt:number):boolean {
+    return this.voiceBindings?.hasCaption(bot,speaker,channel,capturedAt)??false;
+  }
   protected extensionPositionVoiceSpeaker(bot: Bot, channelUuid: string): string | undefined {
     return this.voiceBindings?.resolve(bot,channelUuid);
   }
@@ -851,7 +861,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
                 deliveryWorldKey:world.key, companionSpeech:{kind:'ambient-caption',originalSha256:feedback.originalSha256}}}, dialogue.senderKey);
             return;
           }
-          this.noteDirectChatAddress(maidName, 'public');
+          this.markCompanionReply(maidName);
           super.emit(type, dialogue.text, true, { ...options, trigger: 'flush',
             meta: { ...meta, ...dialogue.meta, deliveryWorld:world, deliveryWorldKey:world.key,
               replyEligibility: 'eligible',
@@ -985,6 +995,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       native = maidArguments(args);
       entry = maidCommand(native);
     } catch(error) {
+      const fix=companionInventoryCorrection(args);
+      if(fix)return {text:fix,failed:true,data:{status:'not_dispatched',reason:'invalid_arguments',goalCompleted:false}};
+      if(error instanceof Error&&error.message==='writes require a retained requestId'&&args.action==='recall'){
+        return {text:'召回是让伙伴移到身边，未提交。只看状态用 context。确需召回请传 companionId 和新的 requestId（1–48 位字母、数字、下划线或短横线）。已提交过请用 receipt 加原 operationId 查询，不要重复召回。',
+          data:{status:'not_dispatched',reason:'invalid_request_id',goalCompleted:false},failed:true};
+      }
       return {text:companionTerminology(String(error)),failed:true};
     }
     const port = this.maidPort, bot = this.bridge?.bot;
@@ -1028,7 +1044,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (entry.action === 'chat') {
       write.submission = 'unknown';
       try {
-        const result = await this.paceConnectedCommand(bot, ctx.signal, () => { bot.chat(entry.command); return null; });
+        const result = await this.paceConnectedCommand(bot, ctx.signal, () => { bot.chat(commandForCompanion(entry,port.companionFields)); return null; });
         if (result?.failed) {
           write.submission = 'not_dispatched';
           write.reason = result.text;
@@ -1044,7 +1060,22 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         return this.maidSubmission(write, { text: `伙伴对话指令发送失败：${String(error)}`, failed: true });
       }
     }
-    const steps:SkillCall[] = [{skill:'chat',text:entry.command}];
+    let step:SkillCall;
+    try {
+      const command=commandForCompanion(entry,port.companionFields);
+      // No extra wire fields or model-provided labels. Published older SDKs
+      // still dispatch the very same command through the normal action queue.
+      step='createServerCommandStep' in extensionApi && typeof extensionApi.createServerCommandStep==='function'
+        ? extensionApi.createServerCommandStep(command,{tool:QIANDENGJI_COMPANIONS_TOOL.name,action:entry.action,operationId:entry.operationId!})
+        : {skill:'chat',text:command};
+    }
+    catch(error) {
+      write.submission='not_dispatched';
+      const length=error instanceof Error&&error.message.includes('256 character limit');
+      write.reason=length?'command_too_long':'invalid_companion_command';
+      return this.maidSubmission(write,{text:length?'伙伴指令超过长度上限，未发送。':'伙伴指令未通过本地校验，未发送。',failed:true});
+    }
+    const steps:SkillCall[] = [step];
     write.submission = 'unknown';
     let result: string | ToolOutcome;
     try {
@@ -1084,7 +1115,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (!reply.ok && reply.error === 'receipt_missing' && original?.reply) {
       const data = {receiptSource:'current_connection_original_reply',operationId:entry.operationId,
         reply:companionFields(original.reply),serverQuery:companionFields(reply),retryAllowed:false,goalCompleted:false};
-      return {text:JSON.stringify(data),data,failed:true};
+      return {text:companionReadText(data),data,failed:true};
     }
     this.observeMaidReply(reply);
     const inventoryAccess = maidInventoryAccess(reply);
@@ -1098,9 +1129,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       const delivery=offline
         ? '伙伴控制器离线，本次对话未送达。召回只能改变位置。先继续自己的事，待伙伴恢复后再决定是否联系，勿换编号反复催问。'
         : '查询成功，但本次对话失败。请按原回执核对原因，不要假定已送达或自动重发。';
-      return {text:JSON.stringify({delivery,operationId:entry.operationId,...data}),data};
+      return {text:companionReadText({delivery,operationId:entry.operationId,...data}),data};
     }
-    return {text:JSON.stringify(data),data,...(!reply.ok ? {failed:true as const} : {})};
+    return {text:companionReadText(data),data,...(!reply.ok ? {failed:true as const} : {})};
   }
 
   private unavailableMaidRead(entry:MaidCommand,reason:string):ToolOutcome {
@@ -1141,7 +1172,7 @@ protected observeMaidReply(reply:MaidReply):void {
           return;
         }
         const maidName = typeof dialogue.meta.from === 'string' ? dialogue.meta.from : undefined;
-        this.noteDirectChatAddress(maidName, 'public');
+        this.markCompanionReply(maidName);
         this.emit('minecraft.chat',dialogue.text,true,{trigger:'flush',meta:{...dialogue.meta,...notice.meta,replyEligibility:'eligible'}},dialogue.senderKey);
       }
     }else if(notice)this.emit('minecraft.event',notice.text,notice.urgent,{...(notice.urgent?{trigger:'flush' as const}:{}),meta:notice.meta});
@@ -1219,6 +1250,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const bot = this.bridge?.bot;
     if (!bot) return false;
     if(isPrivateCaption(insertion))return true;
+    // The normal system subtitle remains the only text event.
+    this.voiceBindings?.noteNpcCaption(text,insertion);
     // This hook is reached only after server provenance and connection checks.
     // Only match the actual login account. A similarly named speaker, a quote
     // or a display-name alias must never be treated as this connection's echo.
@@ -1480,7 +1513,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if(!c.entityObservation&&observedNames.has(c.name)){
         return `${label}: 另一条同名历史登记记录，本次未在现场观察到（勿与在场同名伙伴混淆）。`;
       }
-      return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
+      if(!c.entityObservation)return `${label}: ${c.presenceNote}`;
+      const {identitySource:_verifiedBy,...current}=c.entityObservation;
+      return `${label}: ${c.presenceNote} 当前 ${JSON.stringify(current)}`;
     });
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
       parts=[{key:'rpgProgress',text:[this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),

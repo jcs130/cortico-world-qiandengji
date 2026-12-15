@@ -1054,11 +1054,17 @@ const definition = (hostBody?: HostBody) => ({
               const data = reply.data as Record<string, unknown>;
               if (tool.name === 'mc_chat' && startingEpoch === instance.chatEpoch && !args.to && !args.reply && !args.replyTo
                   && (data.unsolicitedDraft === true || data.code === 'PUBLIC_CHAT_SUPPRESSED')) instance.noteRefusal?.(Date.now());
-              if (tool.name === 'mc_chat' && (data.code === 'PUBLIC_CHAT_SUPPRESSED' || data.code === 'CHAT_DUPLICATE') &&
-                  startingEpoch === instance.chatEpoch && typeof data.unsolicitedQuietUntil === 'number' &&
-                  Number.isSafeInteger(data.unsolicitedQuietUntil)) {
-                instance.publicQuietUntil = Math.max(instance.publicQuietUntil ?? 0,
-                  Math.min(data.unsolicitedQuietUntil, Date.now() + 600_000));
+              if (tool.name === 'mc_chat' && startingEpoch === instance.chatEpoch) {
+                // A disclosure hint is neither an outbound timer nor a blanket send
+                // prohibition. Any real incoming chat or generation change reopens it.
+                const outreach = typeof args.to === 'string' && !args.reply && !args.replyTo && !args.replyToMessageId &&
+                  (data.code === 'CHAT_RATE_LIMITED' || data.code === 'CHAT_DUPLICATE');
+                const until = outreach ? data.outreachQuietUntil
+                  : data.code === 'PUBLIC_CHAT_SUPPRESSED' || data.code === 'CHAT_DUPLICATE' ? data.unsolicitedQuietUntil : undefined;
+                if (typeof until === 'number' && Number.isSafeInteger(until)) {
+                  instance.publicQuietUntil = Math.max(instance.publicQuietUntil ?? 0,
+                    Math.min(until, Date.now() + (outreach ? 120_000 : 600_000)));
+                }
               }
               return { ...outcome, terminalNoRetry: true as const };
             }

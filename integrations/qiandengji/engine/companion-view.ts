@@ -33,6 +33,60 @@ export function companionFields(value:unknown):unknown {
 export const companionPayload = (value:Record<string,unknown>) =>
   companionFields(value) as Record<string,unknown>;
 
+
+// Keep the authenticated payload intact for programmatic consumers. The
+// default text is a decision view, not the protocol or a second session key.
+export function companionTaskLabel(taskId:string):string {
+  if(!taskId.startsWith('touhou_little_maid:'))return taskId;
+  const task=taskId.slice('touhou_little_maid:'.length);
+  return task==='idle'?'空闲':task;
+}
+function commandHints(row:Record<string,unknown>):Record<string,unknown> {
+  const out={...row};
+  // Only bridge-owned command templates. Never filter message/reply, names
+  // or player-supplied material, even if they contain command examples.
+  for(const key of ['ownerWorkCommand','directChatCommand']){
+    const value=out[key];
+    if(typeof value==='string'&&/^\/qd(?:maid|companion) chat /u.test(value))
+      out[key]='mc_companions chat · companionId + requestId + text';
+  }
+  return out;
+}
+function companionStatus(row:Record<string,unknown>):Record<string,unknown> {
+  const {agentBindingKey:_binding,sessionKey:_session,memoryNamespace:_memory,
+    appearance:_render,...status}=row;
+  if(typeof status.taskId==='string'&&status.taskId.startsWith('touhou_little_maid:')){
+    status.currentTaskLabel=companionTaskLabel(status.taskId);
+    delete status.taskId;
+  }
+  if(status.hostKind==='original_touhou_little_maid')status.hostKind='native_companion';
+  if(record(status.conversation)){
+    const chat=commandHints(status.conversation);
+    if(typeof chat.meaning==='string'&&chat.meaning.startsWith('同维度附近交谈'))
+      chat.meaning=chat.meaning.replace(/\/qd(?:maid|companion) follow/gu,'mc_companions follow');
+    status.conversation=chat;
+  }
+  return commandHints(status);
+}
+function decisionView(reply:Record<string,unknown>):Record<string,unknown>{
+  if(reply.protocol!=='qiandengji-maids/v1')return reply;
+  const {protocol:_wire,...view}=reply;
+  if(!record(reply.data))return view;
+  if(reply.action==='context')view.data=companionStatus(reply.data);
+  if((reply.action==='receipt'||reply.action==='chat')&&record(reply.data.observation))
+    view.data={...reply.data,observation:commandHints(reply.data.observation)};
+  if((reply.action==='list'||reply.action==='nearby')&&Array.isArray(reply.data.companions)){
+    view.data={...reply.data,companions:reply.data.companions.map(row=>record(row)?companionStatus(row):row)};
+  }
+  return view;
+}
+export function companionReadText(payload:Record<string,unknown>):string {
+  if(payload.receiptSource==='current_connection_original_reply'&&record(payload.reply)&&record(payload.serverQuery)){
+    return JSON.stringify({...payload,reply:decisionView(payload.reply),serverQuery:decisionView(payload.serverQuery)});
+  }
+  return JSON.stringify(decisionView(payload));
+}
+
 /** Only machine-generated field descriptions and validation errors use this. */
 export function companionTerminology(s:string):string {
   return s.replaceAll('mc_maids','mc_companions').replaceAll('maidId','companionId')
@@ -52,16 +106,22 @@ function census(data:Record<string,unknown>) {
 }
 // Map only the two typed membership rows. Text, account names and v1
 // identity fields in arbitrary user-provided JSON are not a roster.
-function rosterView(data:Record<string,unknown>){
+function rosterView(data:Record<string,unknown>,forText:boolean){
   let out=data;
   for (const key of ['roster','memberDetails'] as const) {
     const rows=data[key];
     if(!Array.isArray(rows))continue;
     let changed=false;
     const view=rows.map((row:unknown)=>{
-      if(!record(row)||!record(row.companion)||!Object.hasOwn(row.companion,'maidId'))return row;
+      if(!record(row)||!record(row.companion))return row;
+      const legacy=Object.hasOwn(row.companion,'maidId');
+      // Rendering metadata stays on the structured path. Never rewrite a model ID.
+      const omitAppearance=forText&&Object.hasOwn(row.companion,'appearance')&&(legacy||Object.hasOwn(row.companion,'companionId'));
+      if(!legacy&&!omitAppearance)return row;
       const {maidId,...companion}=row.companion;
+      if(omitAppearance)delete companion.appearance;
       changed=true;
+      if(!legacy)return {...row,companion};
       if(Object.hasOwn(companion,'companionId')&&companion.companionId!==maidId){
         delete companion.companionId;
         return {...row,companion:{...companion,identityConflict:true}};
@@ -72,22 +132,22 @@ function rosterView(data:Record<string,unknown>){
   }
   return out;
 }
-function displayState(data:Record<string,unknown>) {
-  return rosterView(census(data));
+function displayState(data:Record<string,unknown>,forText=false) {
+  return rosterView(census(data),forText);
 }
 
 /** Only called for the server-message path, after v1 event processing. */
 export function companionNotice(line:string):string {
-  const match=/^(\[MC (?:系统|插件)\] )\[女仆·(恢复|死亡)\] ([^\r\n]{1,96} (?:已再次确认原UUID存活；观察于|已发生本次死亡。位置：)[^\r\n]*)$/u.exec(line);
+  const match=/^(\[MC (?:系统|插件)\] )\[(?:伙伴|女仆)·(恢复|死亡)\] ([^\r\n]{1,96} (?:已再次确认原UUID存活；观察于|已发生本次死亡。位置：)[^\r\n]*)$/u.exec(line);
   if(!match)return line;
   // Refer to the supported tool instead of inventing a server command on old builds.
-  const body=match[3]!.replace(/(当前状态用 |查询 )\/qdmaid context ([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?= 查询|；)/iu,
+  const body=match[3]!.replace(/(当前状态用 |查询 )\/qd(?:companion|maid) context ([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?= 查询|；)/iu,
     '$1mc_companions {"action":"context","companionId":"$2"}');
   return match[1]+'[伙伴·'+match[2]+'] '+body;
 }
 
-export function censusLine(line:string):string {
-  if(!line.includes('presentMaidAgents')&&!line.includes('"maidId"'))return line;
+export function censusLine(line:string,forText=true):string {
+  if(!line.includes('presentMaidAgents')&&!line.includes('"maidId"')&&!(forText&&line.includes('"appearance"')))return line;
   const head=/^(?:\[MC (?:系统|插件)\] )?MC_(?:TRIAL|SITE_DUNGEON|PARTY)_STATE /u.exec(line)?.[0];
   if(!head)return line;
   // Rich-text hover data can follow the packet and is not part of its JSON.
@@ -95,7 +155,7 @@ export function censusLine(line:string):string {
   try {
     const row:unknown=JSON.parse(line.slice(head.length,tail<0?undefined:tail));
     if(!record(row))return line;
-    const shown=displayState(row);
+    const shown=displayState(row,forText);
     return shown===row?line:head+JSON.stringify(shown)+(tail<0?'':line.slice(tail));
   } catch {return line;}
 }
@@ -107,15 +167,15 @@ export function presentCensus(text:string,receipt:Record<string,unknown>){
   if(!['trial.status','dungeon.status','party.status'].includes(String(receipt.query))||
     receipt.phase!=='replied'||!record(reply)||!record(reply.data))return;
   const state=displayState(reply.data);
-  if(state===reply.data)return;
-  const visible={...reply,data:state,...(typeof reply.text==='string'&&!reply.textTruncated?{text:censusLine(reply.text)}:{})};
+  if(state===reply.data&&displayState(state,true)===state)return;
+  const visible={...reply,data:state,...(typeof reply.text==='string'&&!reply.textTruncated?{text:censusLine(reply.text,false)}:{})};
   const data={...receipt,reply:visible};
   const split=text.indexOf('\n');
   if(split<0)return {text,data};
   try {
     const parsed=JSON.parse(text.slice(split+1));
     if(parsed.requestId===receipt.requestId&&parsed.query===receipt.query&&record(parsed.reply)&&record(parsed.reply.data)){
-      parsed.reply.data=displayState(parsed.reply.data);
+      parsed.reply.data=displayState(parsed.reply.data,true);
       if(typeof parsed.reply.text==='string'&&!parsed.reply.textTruncated)parsed.reply.text=censusLine(parsed.reply.text);
       return {text:text.slice(0,split+1)+JSON.stringify(parsed),data};
     }

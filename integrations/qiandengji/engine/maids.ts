@@ -1,7 +1,7 @@
-import { companionTerminology } from './companion-view.ts';
+import { companionTaskLabel, companionTerminology } from './companion-view.ts';
 import type { ToolDef } from 'agent-mc-world/contracts';
 import type { EntityIdentity, IdentityObservation } from 'agent-mc-world/extension';
-import { MAID_TOOL, MAID_CHANNEL, decodeMaidReply, maidCommand, type MaidReply } from './maid-port.mjs';
+import { COMPANION_TOOL, MAID_CHANNEL, decodeMaidReply, maidCommand, type MaidReply } from './maid-port.mjs';
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -9,17 +9,25 @@ const text=(v:unknown,max=160)=>typeof v==='string'?v.replace(/[\r\n\u0000-\u001
 const reads=new Set(['nearby','list','context','inventory','tasks','workshop','receipt','inbox','skins','voices','resources']);
 export const maidReadAction=(action:unknown,args:Record<string,unknown>={})=>typeof action==='string'
   &&(reads.has(action)||action==='brain'&&args.choice===undefined);
-const parameters=structuredClone(MAID_TOOL.parameters) as {properties:Record<string,unknown>};
+const parameters=structuredClone(COMPANION_TOOL.parameters) as {properties:Record<string,unknown>};
+// This host queues writes on its own body. Native spellcasting requires the port's
+// confirmed context spellbook. Never bypass that precondition via the chat queue.
+const actionField=parameters.properties.action as {enum:string[]};
+actionField.enum=actionField.enum.filter(value=>value!=='cast');
+delete parameters.properties.spellId;
 delete parameters.properties.playerSlot;
-parameters.properties.companionId = {...parameters.properties.maidId as object,
+parameters.properties.companionId = {...parameters.properties.companionId as object,
   description:'Exact companion UUID returned by list or nearby. Do not use a player UUID or a display name.'};
-delete parameters.properties.maidId;
 for (const field of Object.values(parameters.properties)) {
   if (object(field) && typeof field.description==='string') field.description=companionTerminology(field.description);
 }
+parameters.properties.direction={...parameters.properties.direction as object,
+  description:'transfer only. Read inventory with companionId alone. Use the observed companion slot and a saved requestId for take/put, never an item name.'};
+parameters.properties.requestId={...parameters.properties.requestId as object,
+  description:'Required for every write (including recall). Save a unique ID, then query receipt with it as operationId. Never resend on uncertainty.'};
 parameters.properties.playerWindowSlot={type:'integer',minimum:9,maximum:44,
   description:'Actual self inventory window slot: 9–35 main inventory, 36–44 hotbar. Read mc_script api:inventory.items, then await bot.inventory.items() for exact slots; mc_bag totals do not identify a slot. Converted to Bukkit 0–35 by this adapter; do not pass a Bukkit slot here. Required for transfer put.'};
-export const QIANDENGJI_COMPANIONS_TOOL:Omit<ToolDef,'handler'>={...MAID_TOOL,name:'mc_companions',parameters,
+export const QIANDENGJI_COMPANIONS_TOOL:Omit<ToolDef,'handler'>={...COMPANION_TOOL,parameters,
   readOnlyCall: args => maidReadAction(args.action,args),
   description:'Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed companionId and choose an available task, including farming at a permitted plot. '
     +'Read results are native observations. Writes require a saved requestId and enter the existing body queue; queue acceptance is not application. '
@@ -31,7 +39,18 @@ export const QIANDENGJI_COMPANIONS_TOOL:Omit<ToolDef,'handler'>={...MAID_TOOL,na
     +'When context.conversation is present, ordinary nearby name-addressed chat uses its observed range and channel. brain without choice only reads configured modes; selecting a returned choice is a separate write. '
     +'Full task, voice, menu and recovery semantics are in mc_guide topic:companions. Mutation commands are not ordinary public chat or mc_cast spells.'};
 
+export function companionInventoryCorrection(args:Record<string,unknown>):string|undefined {
+  if(args.action!=='inventory'&&args.action!=='transfer')return;
+  const id=args.companionId??args.maidId;
+  if(typeof id!=='string'||!uuid.test(id)||(Object.hasOwn(args,'companionId')&&Object.hasOwn(args,'maidId')&&args.companionId!==args.maidId))
+    return '未提交。先用 list 或 nearby 确认唯一的 companionId。';
+  // Always give a read, never invent a slot or a second transfer.
+  const read='查伙伴背包只传 '+JSON.stringify({action:'inventory',companionId:id})+'。';
+  if(args.action==='inventory')return '未提交。'+read+'不加 inventory、direction、item、数量或槽位。要取放物品改用 transfer。';
+  return '未提交。'+read+'取放用 transfer，传 companionId、direction（take 或 put）、伙伴实际 slot、count（1–64）和唯一 requestId。put 还要自己的 playerWindowSlot（9–44）。不按 item 猜槽，已提交的只查原 operationId。';
+}
 export function maidArguments(args:Record<string,unknown>):Record<string,unknown> {
+  if(args.action==='cast')throw Error('This companion tool cannot submit a native spell through the body queue.');
   if(Object.hasOwn(args,'playerSlot'))throw Error('Use playerWindowSlot from your current inventory (9–44); Bukkit playerSlot is internal to this adapter.');
   const {playerWindowSlot,companionId,...native}=args;
   // v1 protocol only. Keep older calls readable without advertising a second tool.
@@ -374,7 +393,7 @@ export class MaidState {
     return '[随行角色的最近服务端记录；身份与归属已确认，后续变化须查询]\n'+[...this.rows.values()].slice(0,4).map(row=>{
       const age=now-Date.parse(row.sampledAt),historical=!Number.isFinite(age)||age<0||age>10_000;
       const state=row.lifeState==='dead'?'已确认死亡，复活未验证':row.lifeState==='alive'?`当时存活，生命${row.health??'未知'}/${row.maxHealth??'未知'}`:'存活状态未知，未加载不等于死亡';
-      return `${row.name} companionId=${row.maidId}，${row.sampledAt}${historical?'（历史采样，当前身体/位置待重读）':''}：${state}，当时工作=${row.taskId??'未知'}，对话=${row.dialogueMode??'未知'}。`
+      return `${row.name} companionId=${row.maidId}，${row.sampledAt}${historical?'（历史采样，当前身体/位置待重读）':''}：${state}，当时工作=${row.taskId?companionTaskLabel(row.taskId):'未知'}，对话=${row.dialogueMode??'未知'}。`
         +` 当时坐下=${row.sitting??'未知'}，可移动=${row.canMove??'未知'}，${historical?'历史采样位置（非当前位置）':'采样位置'}=${row.dimension??'未知'} ${row.position?JSON.stringify(row.position):'未知'}。`
         +(row.conversation?` 交谈契约（${row.conversation.observedAt}）：同世界附近点名“${row.conversation.addressExample}”，范围=${row.conversation.nearbyRange??'未知'}格；这是公开聊天。主人工作仍用 mc_companions chat → receipt，发送不等于回复或完成。`:'')
         +(row.follow?` 跟随采样（${row.follow.observedAt}）：${JSON.stringify(decisionFollow(row.follow,now))}；阈值来自服务端，不是需要等她贴身的任务条件；完整随行/传送条件见 mc_guide companions。`:'')
