@@ -49,6 +49,9 @@ export function trialGoalLimitNote(args: Record<string, unknown>, status: TrialS
       return `服务端回执 maxFloor=${status.maxFloor}${cleared}，当前没有 L${wanted}。改选现有楼层的具体任务，或探索公会、地下城等其他玩法；等服务端扩层后重新查询`;
     }
   }
+  // A historic solo clear says nothing about today's contract, difficulty,
+  // or party. The server floor cap above still applies to those goals.
+  if (/(?:委托|组队|结伴|协作|同行|队友|同队|双人|多人|[两二2](?:人|名)|凭证|考试|难度|party_clear)/iu.test(target)) return null;
   if (clear && status && clear.maxFloor >= status.maxFloor
     && /(?:全通|通关|纪录|记录|破关|冲击|冲\s*L\s*\d+)/i.test(target)
     && !/(?:重刷|刷奖励|重复挑战|再打一遍)/.test(target)) {

@@ -21,6 +21,14 @@ describe('trial status limits', () => {
     expect(trialGoalLimitNote({ add: { target: '地下城第16层' } }, status)).toBeNull();
   });
 
+  it('does not steer a new party or contract away because of an earlier full clear', () => {
+    const clear = { floor: 15, maxFloor: 15, at: '2026-10-02T12:14:59+08:00' };
+    for (const text of ['试炼塔委托：与一名在线真人玩家组队通关第 1 层', '试炼塔通关第 1 层领取凭证', '试炼塔在其他难度全通']) {
+      expect(trialGoalLimitNote({ add: { text } }, status, clear)).toBeNull();
+    }
+    expect(trialGoalLimitNote({ add: { text: '试炼塔组队通关第16层' } }, status, clear)).toContain('当前没有 L16');
+  });
+
   it('retains full clear across a later failed run and permits explicit reward farming', () => {
     const progress = new TrialProgress('server:25565:agent');
     progress.observe('[MC 系统] 第 15/15 层已通关！', '2026-10-02T12:14:59+08:00');

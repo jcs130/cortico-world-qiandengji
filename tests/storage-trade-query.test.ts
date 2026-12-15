@@ -2,7 +2,16 @@ import { expect, it, vi } from 'vitest';
 import { ServerQueryLane } from 'agent-mc-world/extension';
 import { MYMC_DEFAULTS } from '../integrations/qiandengji/config.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
-import { STORAGE_TRADE_QUERIES as defs, stashTakeArrival } from '../integrations/qiandengji/engine/storage-trade-query.ts';
+import { STORAGE_TRADE_QUERIES as defs, stashTakeArrival, stashTakeAdmission, stashTakeCommandIssue } from '../integrations/qiandengji/engine/storage-trade-query.ts';
+
+it('redirects mistaken stash reward requests without executing a paid transfer', () => {
+  const command = '/mycli arena stash reward';
+  expect(stashTakeCommandIssue(command)).toContain('pendingRewardEntries');
+  expect(stashTakeAdmission([{skill:'chat',text:command}])).toContain('stash collect');
+  expect(stashTakeCommandIssue('/mycli arena rewards list')).toBeNull();
+  expect(stashTakeCommandIssue('/mycli arena stash collect')).toBeNull();
+  expect(stashTakeCommandIssue('/mycli arena stash take 403 1')).toBeNull();
+});
 it('matches only the issued stash transfer slot, quantity and exact server reply shape', () => {
   const match = stashTakeArrival('/mycli arena stash take 92 2')!;
   expect(match('MC_STASH_TAKE slot=92 id=minecraft:iron_helmet moved=1')).toEqual({ item: 'iron_helmet', moved: 1 });

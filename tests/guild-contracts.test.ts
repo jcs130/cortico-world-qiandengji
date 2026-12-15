@@ -24,6 +24,33 @@ function fixture(){
   return {r,feed};
 }
 
+it('binds a runless daily party contract for planning, never for credit on a previous run',()=>{
+  const daily={...item,runId:undefined,acceptedAt:undefined,available:undefined,title:'结伴同行',
+    readOnly:true,taskKey:item.itemId,sourceState:'active',phase:'active',remaining:1,
+    submitCommand:'/mycli guild claim',detailsCommand:'/mycli guild status'};
+  const plan={text:'试炼塔委托「结伴同行」：与一名在线真人玩家组队通关第 1 层'};
+  const otherPlan={text:'完成公会委托「结伴同行」：邀请玩家组队并交付'};
+  const {r,feed}=fixture();
+  feed(page([daily]),1500);
+  const key=r.scope(plan,none,1550);
+  expect(key).toMatch(/^contract:/);
+  expect(r.contractAdmission(otherPlan,1600)).toBeNull();
+  expect(r.contractIdentity(otherPlan,1600)).toBe(key);
+  expect(r.facts(none,1600)).toMatchObject([{id:item.sourceId,verified:false,runId:null}]);
+  expect(r.rejection(otherPlan,'done',none,undefined,key,1610)).toBeTruthy();
+  feed(page([daily]),1800);
+  expect(r.contractIdentity(otherPlan,1900)).toBe(key);
+  feed('已放弃「结伴同行」，本次进度清零；可重新接单。',2000);
+  feed(page([daily]),2500);
+  expect(r.contractIdentity(otherPlan,2600)).not.toBe(key);
+  expect(r.contractAdmission({...otherPlan,evidenceScope:key},2600)).toBeTruthy();
+  for (const invalid of [page([daily],{filter:'available'}),page([daily],{subjectUuid:other}),
+    page([{...daily,subjectUuid:other}]),page([{...daily,taskKey:'contract:other'}]),
+    page([{...daily,worldKey:'other'}]),page([{...daily,remaining:0}]),page([daily,daily])]){
+    const test=fixture();test.feed(invalid,2600);
+    expect(test.r.contractAdmission(otherPlan,2700)).toBeTruthy();
+  }
+});
 it('binds the owner journal attempt by ID or title and defers a different trial contract',()=>{
   const {r,feed}=fixture();
   const trial={target:'trial',text:'交付「深谷巡逻」委托：通关试炼塔第3层'};

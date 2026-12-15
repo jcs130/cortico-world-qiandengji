@@ -345,7 +345,7 @@ export class MymcWorld implements World {
   verifiedFacts(): string | null {
     this.guildProgress.bind(this.engine.requestFacts?.()?.world?.key);
     const clear = this.trialProgress.clear;
-    return [clear ? `服务端回执 ${clear.at}：试炼已通关第 ${clear.floor}/${clear.maxFloor} 层。` : '',
+    return [clear ? `历史回执 ${clear.at}：试炼已通关第 ${clear.floor}/${clear.maxFloor} 层。当前委托另验。` : '',
       this.guildProgress.facts()].filter(Boolean).join('\n') || null;
   }
 
@@ -357,7 +357,7 @@ export class MymcWorld implements World {
     this.guildProgress.bind(facts?.world?.key);
     const clear = this.trialProgress.clear;
     const declared = [{ key:'trialHistory',text:clear
-      ? `服务端回执 ${clear.at}：试炼已通关第 ${clear.floor}/${clear.maxFloor} 层。` : '' },
+      ? `历史回执 ${clear.at}：试炼已通关第 ${clear.floor}/${clear.maxFloor} 层。当前委托另验。` : '' },
       { key: 'skillCatalog', text: facts?.options ? this.catalog.discoveryIndex() : this.catalog.compactIndex() },
       { key: 'guildState', text: this.guildProgress.facts() },
       { key: 'messages', text: this.messages.index() }];

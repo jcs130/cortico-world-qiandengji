@@ -12,7 +12,7 @@ const maxAge=30*60_000;
 const active=(g:Goal)=>g.status!=='paused'&&g.status!=='blocked';
 const focus=(g:Goal)=>Math.max(g.at??0,g.resumedAt??0);
 const playerRule=(text:string)=>/试炼/u.test(text)&&/(?:[两二2]人(?:都)?在线|[两二2](?:人|名(?:玩家|队友))|至少[一1]位队友|组队(?:一起|共同)?通关|party_clear)/u.test(text);
-const fromFirst=(text:string)=>/(?:从\s*第?\s*[一1]\s*层开始|通关试炼塔?\s*第\s*[1-6一二三四五六]\s*层)/u.test(text);
+const fromFirst=(text:string)=>/(?:从\s*第?\s*[一1]\s*层开始|通关(?:试炼塔?)?\s*第\s*[1-6一二三四五六]\s*层)/u.test(text);
 const practice=(g:Goal)=>active(g)&&!/(?:委托|守约协作|组队|party_clear)/u.test(g.text)
   &&/(?:单人|单刷|独自).{0,10}试炼|试炼.{0,10}(?:单人练习|单刷)/u.test(g.text);
 

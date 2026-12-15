@@ -6,6 +6,7 @@ import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival, stashTakeCommandIssue } from './storage-trade-query.ts';
 import { PendingPurchases } from './pending-purchases.ts';
+import { TrialEquipment } from './trial-equipment.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL } from './housing.ts';
@@ -85,6 +86,10 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly stations = new StationRecovery();
   private readonly stashMaterials = new StashMaterials();
   private readonly pendingPurchases = new PendingPurchases();
+  private readonly trialEquipment = new TrialEquipment();
+  private trialGearCue(command=''){
+    return this.trialEquipment?.advice(command,this.housingViewer(),this.bridge?.bot?.inventory,()=>this.goalTable().list);
+  }
   private housingViewer(){
     const bot=this.bridge?.bot;
     if(!bot || !this.bridge?.connected || !this.bridge.connectionState?.ready)return;
@@ -207,6 +212,10 @@ protected readonly trialSearch = new TrialSearchState();
     if(args.query==='trial.status' && this.trialSearch?.predatesStart(result.data)){
       return {text:'开场前的缓存回执已失效，服务器已通知开场。勿重发开场或登记进度，待本场状态更新后再查 trial.status。',
         data:{requestId:result.data?.requestId,query:'trial.status',reused:true,stale:true,goal_completed:false}};
+    }
+    if(!result.failed&&result.data?.phase==='replied'&&['trial.status','trade.shop.list','trade.recycle.list','storage.inventory','storage.stash'].includes(String(args.query))){
+      const cue=this.trialGearCue?.();
+      if(cue)return {...result,text:cue+'\n'+result.text};
     }
     if(!result.failed&&result.data?.phase==='replied'&&args.query==='housing.status'){
       const home=this.housing.brief(this.housingViewer());
@@ -496,6 +505,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
   }
   protected extensionCommandSubmitted(command:string){
+    if(/\s(?:recycle|stash|储物)\s/iu.test(command))this.trialEquipment?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command);
     if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|verify|cancel|submit)\b/iu.test(command))this.housing?.engineering?.invalidate();
     const invited=invitationTarget(command);
@@ -593,6 +603,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const gate=this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
+      ?? (/\s(?:sell|buy)\s/iu.test(command)?this.trialGearCue?.(command):null)
       ?? (/^\s*\/mycli +trade +shop +buy\b/i.test(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
     if (!denied) this.stashMaterials?.dispatch(command);
     return denied;
@@ -611,6 +622,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (type === 'minecraft.event' && options?.meta?.serverQuery) {
       const receipt = options.meta.serverQuery;
       const view = this.housingViewer();
+      this.trialEquipment?.terminal(receipt,view,bot?.username);
       if (this.initialPage && record(receipt) && receipt.query === 'storage.stash'
         && (!this.initialPage.id || this.initialPage.id===receipt.requestId)
         && Array.isArray(receipt.arguments) && receipt.arguments[0] === '1') {
@@ -1030,6 +1042,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     return false;
   }
   protected override extensionServerFeedback(text: string): void {
+    if(/^(?:chest 槽|【回收|MC_(?:TRIAL_|DUNGEON_START |STASH_|INVENTORY_))/u.test(text))
+      this.trialEquipment?.feedback(text,this.housingViewer(),this.bridge?.bot?.username);
     if (text.startsWith('MC_TRAVEL ')) this.landings?.observe(text);
     if (text.startsWith('MC_STASH_TAKE ') || text.startsWith('【购买成功】') || text.includes('；购买 /mycli trade shop buy '))
       this.pendingPurchases?.feedback(text,this.housingViewer());
@@ -1154,7 +1168,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote}`+(c.entityObservation?` 当前 ${JSON.stringify(c.entityObservation)}`:'');
     });
     const companionParts=[{key:'companions',text:present.length?'[同伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),
+      parts=[{key:'rpgProgress',text:[this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(currentTrial)},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
@@ -1391,6 +1405,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.initialPage = undefined;
     this.examPage = undefined;
     this.pendingPurchases?.clear();
+    this.trialEquipment?.clear();
     this.stashMaterials?.clear();
     this.contractRelease?.reset();
     this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset();
@@ -1399,6 +1414,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override attachExtension(bot: Bot) {
     this.pendingPurchases?.clear();
+    this.trialEquipment?.clear();
     this.stashMaterials?.clear();
     this.housing?.clear();
     this.voiceBindings?.close();

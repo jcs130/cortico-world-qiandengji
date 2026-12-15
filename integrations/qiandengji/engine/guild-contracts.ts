@@ -20,7 +20,7 @@ function names(title:unknown) {
 export function guildContractGoal(g:ContractGoal){
   const s=[g.kind,g.target,g.text].join(' ');
   if(/村民委托|村庄委托|玩家委托|托管委托|\bcommission\b|\b(?:pc|vq)_/u.test(s))return false;
-  return /\b(?:guild_)?contract\b|公会(?:生活)?委托/u.test(s)||
+  return /\b(?:guild_)?contract\b|公会(?:生活)?委托|试炼塔?委托「/u.test(s)||
     /(?:完成|交付|交掉|接取).{0,32}委托|委托.{0,16}(?:交付|领奖|验收)/u.test(g.text);
 }
 function matches(g:ContractGoal,row:Contract){
@@ -91,7 +91,29 @@ export class GuildContracts {
     if(rows.length>1||counts?.accepted===0&&counts.sourcesPending===0||!rows.length&&fullMine){
       this.latest=at;this.clearActive();return;
     }
-    if(rows.length===1)this.start(rows[0],at);
+    const row=rows[0];
+    if(!row||row.subjectUuid!==undefined&&row.subjectUuid!==v.subjectUuid)return;
+    if(row.runId!==undefined){this.start(row,at);return;}
+    // The daily guild board may attest the owner's contract without a runId.
+    // Only use that shape to bind planning to a short-lived local observation.
+    // It is neither a server run nor evidence of delivery or building rights.
+    if(v.filter!=='mine'||v.scope!=='self'||v.readOnly!==true||!validKey(row.sourceId)||
+      row.itemId!=='contract:'+row.sourceId||row.taskKey!==row.itemId||row.readOnly!==true||
+      row.state!=='active'||row.sourceState!=='active'||row.phase!=='active'||row.journalState!=='in_progress'||
+      row.submitCommand!=='/mycli guild claim'||row.detailsCommand!=='/mycli guild status'||
+      row.expiresAt!=null||row.deadlineAt!=null||row.acceptedAt!=null||row.available===false||
+      !Number.isSafeInteger(row.target)||!Number.isSafeInteger(row.progress)||Number(row.progress)<0||
+      Number(row.target)<=Number(row.progress)||row.remaining!==Number(row.target)-Number(row.progress))return;
+    const prev=this.current(at);
+    if(prev?.id===row.sourceId){
+      // Do not extend a server run's lifetime from a page missing its id.
+      if(prev.run===prev.local&&prev.local?.startsWith('journal-'))this.latest=prev.seen=at;
+      return;
+    }
+    this.clearActive();
+    const local='journal-'+at;
+    this.active={id:row.sourceId,run:local,local,names:names(row.title),seen:at};
+    this.latest=at;
   }
   // A v1 life transition may omit runId. Require the exact self transition
   // immediately after the settlement and a fresh, previously observed run.

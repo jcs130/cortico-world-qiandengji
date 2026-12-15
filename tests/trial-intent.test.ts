@@ -115,6 +115,16 @@ it('does not let an older practice slot override a team commitment, but allows d
   practice.resumedAt=30;
   expect(a.check()).toBeNull();
 });
+it('keeps the specific team floor after a reconnect without a fresh journal',()=>{
+  const a=rig();
+  const goal={slot:1,at:10,text:'试炼塔委托：与一名在线真人玩家组队通关第 1 层'};
+  a.goals.push(goal);
+  a.roster();a.platform([peer]);
+  expect(a.check('/mycli arena rest')).toContain('跳过目标层');
+  expect(a.check(enter)).toBeNull();
+  goal.text='试炼塔委托：组队通关第 11 层';
+  expect(a.check('/mycli arena rest')).toBeNull();
+});
 it('checks both arena names and all checkpoint aliases against the actual required floor',()=>{
   for(const closed of ['已放弃「并肩」，本次进度清零；可重新接单。','委托交付成功！声望 +8，绿宝石 ×3及额外奖励已存入个人试炼箱。']){
     const a=rig();

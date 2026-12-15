@@ -90,7 +90,7 @@ export class PendingPurchases {
     if (!row || !this.unique(row)) return null;
     if (row.paid !== undefined && now >= row.paid && now - row.paid < REPEAT_MS) {
       return 'LOCAL_COMMAND_PENDING_PURCHASE: 本次未发送。刚才购买' + row.name + ' ×' + row.units
-        + ' 已扣 ' + row.price + ' 金币，服务端已记入待入箱队列。先用 /mycli arena stash page 1 打开个人箱，再查 storage.stash 实际槽号。确需追加请明确填写购买份数。';
+        + ' 已扣 ' + row.price + ' 金币，服务端已记入待入箱队列。查 storage.overview，仍待领且有空位再 /mycli arena stash collect。按分类页查 storage.stash 实际槽号。确需追加请明确填写购买份数。';
     }
     this.attempt = { id, at: now };
     return null;
