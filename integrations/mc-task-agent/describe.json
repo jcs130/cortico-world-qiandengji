@@ -6375,7 +6375,7 @@
     },
     {
       "name": "mc_companions",
-      "description": "Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed companionId and choose an available task, including farming at a permitted plot. Read results are native observations. Writes require a saved requestId and enter the existing body queue; queue acceptance is not application.…（完整说明与参数：mc_tool_help {\"name\":\"mc_companions\"}）",
+      "description": "伙伴与玩家分开。list 查自己的伙伴，nearby 找附近伙伴。context、inventory、tasks 读取现状。follow、stay、sit、recall、chat 等写操作要用查到的 companionId 和已保存的唯一 requestId（1–48 位英文字母、数字、下划线或短横线）。已发或结果不明时，只用 receipt 加原 companionId、operationId（原 requestId）核实，勿重发。跟随受理后用 context 核对实际位置。 chat 由伙伴实际回应。排队、pending 或 unknown 不能当作已答复。transfer put 要用本人窗口槽 playerWindowSlot（主包 9–35、快捷栏 36–44），先用 mc_bag {detail:\"slots\"} 核对。先查 workshop 的工位、配方、单次产出和 currentOrder。确认支持后再 make。任务、交谈、背包和恢复说明见 mc_guide topic:companions。…（完整说明与参数：mc_tool_help {\"name\":\"mc_companions\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -6452,7 +6452,8 @@
               "voice-test",
               "mute",
               "resource-pack",
-              "rename"
+              "rename",
+              "cast"
             ]
           },
           "page": {

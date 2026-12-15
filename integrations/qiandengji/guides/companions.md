@@ -20,7 +20,9 @@
 
 每个不同写操作使用独立 requestId（1–48 位字母、数字、下划线或连字符），先保留 ID 再调用。写操作进入已有身体队列，不打断当前动作。队列受理与命令发送都不是成功：发送后用 `{"action":"receipt","companionId":"实际 UUID","operationId":"原 requestId"}` 对账。超时和断线不换 ID 重放，相同 ID 不用于不同参数。applied 是设置或交换生效，不代表工作任务完成。
 
-工作用 tasks 返回的 taskId 与条件决定。follow/stay/sit、task/schedule/pickup、声音和外观入口按工具参数与当次 context.capabilities 选择。只因伙伴在身边，不能假设她有武器、护甲或已切战斗工作；同行前可以核对装备、生命与工作能力，再决定准备、留守或共同出发。
+跟随用 `follow`，原地等待用 `stay`，坐下用 `sit`，召回用 `recall`。四者都要传 `companionId` 和已保存的唯一 `requestId`。队列受理后核对原编号的回执及实际位置。伙伴工具不提供代为施法操作。
+
+工作用 tasks 返回的 taskId 与条件决定。task/schedule/pickup、声音和外观入口按工具参数与当次 context.capabilities 选择。只因伙伴在身边，不能假设她有武器、护甲或已切战斗工作；同行前可以核对装备、生命与工作能力，再决定准备、留守或共同出发。
 
 主人格可根据当前目标安排一次合成、照料已有农地，或让她继续随行。需要合成时用 `workshop` 查已授权工位、`recipes`、`productsPerCraft` 和 `currentOrder`。空目录表示没有可选工位。`unsupported_action` 表示服务端明确不支持，`unavailable` 表示这次查询未取得有效回包。客户端须先确认工位能力才能下单。
 

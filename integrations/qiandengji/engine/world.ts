@@ -1084,8 +1084,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         return {text:evidence+fix,failed:true,data:{status:'not_dispatched',reason:'invalid_arguments',
           goalCompleted:false,...(slot?{lastObservedSlot:slot}:{})}};
       }
-      if(error instanceof Error&&error.message==='writes require a retained requestId'&&args.action==='recall'){
-        return {text:'召回是让伙伴移到身边，未提交。只看状态用 context。确需召回请传 companionId 和新的 requestId（1–48 位字母、数字、下划线或短横线）。已提交过请用 receipt 加原 operationId 查询，不要重复召回。',
+      if(error instanceof Error&&error.message==='writes require a retained requestId'){
+        // The wire validator also rejects a malformed optional ID on reads.
+        // Never silently replace an operation ID, even for movement modes.
+        const detail = maidReadAction(args.action,args)
+          ? '该查询可以省略 requestId。查已发操作用 receipt 加原 companionId 和 operationId。'
+          : (args.action==='recall'?'召回会让伙伴移到身边。':'')+
+            '只看状态用 context。确需执行时传 companionId，并提前保存本次写操作的唯一 requestId（1–48 位英文字母、数字、下划线或短横线）。有过提交或结果不明时，用 receipt 加原 companionId 和 operationId（原 requestId）查询，勿重发。';
+        return {text:'伙伴 '+String(args.action)+' 未提交。'+detail,
           data:{status:'not_dispatched',reason:'invalid_request_id',goalCompleted:false},failed:true};
       }
       return {text:companionTerminology(String(error)),failed:true};
