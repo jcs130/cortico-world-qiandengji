@@ -322,3 +322,50 @@ test('an installed observation policy owns repeat detection when the SDK provide
   assert.equal(g.record(g.epoch,'a',args,{...hit,summaryPoll:undefined},1500),false);
   assert.equal(g.available(1501),true);
 });
+
+test('projects only known inaccessible board offers and preserves the raw event, scope, and advertised rewards',()=>{
+  const row='[MC 系统] tm_amber_road 琥珀之路 · 到指定地点完成委托，须先向公会确认路线。 [another_contract_active] · 声望+18 / 绿宝石×5';
+  const e=(cursor:number,value=row,extra={})=>event(cursor,value,{systemState:true,...extra},SYSTEM);
+  const first=e(1);
+  const next=e(2);
+  const newer=e(3,row.replace('须先','出发前先'));
+  const diff=e(4,row,{world:'area:b'});
+  const skill=e(5,row.replace('another_contract_active','skill_required:survey'));
+  const views=render([first,next,newer,diff,skill]);
+  assert.equal(views.get(1),null);
+  assert.match(views.get(2)!,/tm_amber_road 琥珀之路 .*another_contract_active.*声望\+18 绿宝石×5/u);
+  for(const n of [2,3,4,5]) assert.doesNotMatch(views.get(n)!,/指定地点/u);
+  assert.match(views.get(5)!,/skill_required:survey/u);
+  assert.ok(first.text.endsWith(row));
+  for(const reason of ['in_progress','可接','ready_to_claim','future_rule','completed_once] [额外奖励']) {
+    const x=e(6,row.replace('another_contract_active',reason));
+    assert.equal(render([x]).get(6)??x.text,x.text);
+  }
+  for(const x of [e(7,row,{systemState:false}),e(8,row,{serverPack:'none'}),e(9,row+' 截止今晚'),
+      event(10,row,{systemState:true},'mc-task-agent.chat')]) assert.equal(render([x]).get(x.cursor)??x.text,x.text);
+});
+
+test('retains scoped destination and denial semantics without repeating private link metadata',()=>{
+  const denied={schemaVersion:1,action:'teleport',success:false,status:'denied',reason:'unsafe_landing',
+    errorCode:'UNSAFE_LANDING',errorMessage:'落点不安全或角色没有站稳。',retryable:false,
+    nextAction:'检查落点，不拆私产。',nextCommands:['/mycli waypoint list'],
+    retryPolicy:'先按nextCommands解决条件；不自动重放动作',manaCost:6,spentMana:0,
+    point:{id:'sample',name:'A',worldName:'zone-one',dimension:'area:a',x:1,y:64,z:-8,available:true,landingChecked:false,shareCode:'EXAMPLE'}};
+  const make=(patch={})=>projectedSystemPacket('[MC 系统] MC_WAYPOINT_RESULT '+JSON.stringify({...denied,...patch}));
+  assert.match(make().systemProjection!.text,/denied.*unsafe_landing.*zone-one.*落脚未核.*0\/6.*禁止自动重试。检查落点，不拆私产/u);
+  assert.doesNotMatch(make().systemProjection!.text,/EXAMPLE/u);
+  for (const p of [{retryable:true},{unknown:1},{spentMana:2},{errorCode:'OTHER'},{nextCommands:[]}]) assert.deepEqual(make(p),{});
+  const row=(n:number,a:string)=>event(n,'[MC 系统] MC_'+a,{systemState:true},SYSTEM);
+  const coord='dimension=minecraft:world_new x=-54 y=64 z=88';
+  const sample='GUILD_SHARED id=tools name=工具 world=new '+coord+' scope=public slots=54';
+  const x=render([row(1,sample),row(2,sample),row(3,'GUILD_SHARED_OVERFLOW category=tools group=3 '+coord+' scope=public slots=54'),
+    row(4,'TRAVEL id=home mana=7 '+coord),row(5,'WAYPOINT id=library '+coord)]);
+  assert.equal(x.get(1),null);
+  assert.match(x.get(2)!,/tools 工具 容量54 minecraft:world_new\/new @\(-54,64,88\)/u);
+  assert.match(x.get(3)!,/溢出箱.*组3 容量54/u);
+  assert.match(x.get(4)!,/路线.*home 魔力7/u);
+  assert.match(x.get(5)!,/路标.*library/u);
+  for(const v of [sample+' full=true',sample.replace('public','private'),'WAYPOINT id=library '+coord+' danger=true']) {
+    assert.equal(render([row(1,v)]).size,0);
+  }
+});
