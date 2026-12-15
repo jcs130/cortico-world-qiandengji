@@ -708,7 +708,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       if(together||team.companion&&!pending&&!joined)return null;
       this.readPartyOnce();
       const decision=(this as unknown as GoalPort).goalAdjustment?.(now);
-      return '未开场。'+(decision?.cue??team.label)+'。'+(this.cooperationParty.intent.ruleHint(now)??'女仆对话或跟随不能代替参赛玩家。')+'查 /mycli social party status --json 和 trial.status，核实同一名在线队友也能入场。'
+      const cue=(decision?.cue??team.label).replace(/。$/u,'');
+      if(decision?.phase==='waiting'||decision?.phase==='defer')
+        return '未开场。'+cue+'。'+(this.cooperationParty.intent.ruleHint(now)??'女仆同行不计参赛玩家。')+
+          '不再试开或催促。保留原委托，先选不占委托位的独立目标。队伍或入场条件变化再核对。';
+      return '未开场。'+cue+'。'+(this.cooperationParty.intent.ruleHint(now)??'女仆对话或跟随不能代替参赛玩家。')+'查 mc_query party.status 和 trial.status，核实同一名在线队友也能入场。'
         +'未到先做独立任务，等候后可换人。若改为单人练习，请另列明确的单人试炼目标，不计组队进度。';
     }
     const exam=this.progressHere()?.cooperation(now),retry=exam?undefined:this.retryNeed?.(now);
@@ -854,6 +858,26 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return this.playerQueries.definitions;
   }
   protected override combatHealingUrgent(bot: Bot) { return this.selfHealAvailable && this.combatSpells.wantsHeal(bot.health ?? 0); }
+  private lastEntryDenial?:{scope:string;note:string;at:number};
+  private companionSeatIssue(text:string,to:unknown){
+    if(!/入队|进队|加入.*队伍|队友|玩家/u.test(text))return;
+    const known=this.maids?.summary?.();
+    if(!known?.length)return;
+    const players=Object.keys(this.bridge?.bot?.players??{}).map(name=>name.toLowerCase());
+    const names=known.map(r=>r.name).filter(name=>name&&name.length<=40&&!players.includes(name.toLowerCase()));
+    // Resolve an explicit private recipient or a direct vocative only.
+    // Third-person mentions and ambiguous names must not redirect speech.
+    const phrase=text.trim();
+    const targets=names.filter(name=>{
+      if(typeof to==='string')return to.trim()===name;
+      if(phrase.startsWith(name)&&/^(?:[，,！!。\s]|快|请|先|赶|你|来|入队|进队)/u.test(phrase.slice(name.length)))return true;
+      return phrase.includes('邀请'+name+'一起');
+    });
+    if(targets.length!==1)return;
+    const name=targets[0]!;
+    const addressed=phrase.replace('邀请'+name+'一起','邀请你一起');
+    return this.cooperationParty?.intent.playerSeatIssue(addressed.startsWith(name)?addressed.slice(name.length):addressed,Date.now());
+  }
   override tools(): ToolDef[] {
     return super.tools().map((tool):ToolDef=>{
       if(tool.name==='mc_command')return {...tool,handler:async(args,ctx)=>{
@@ -865,8 +889,22 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           // pacing, connection changes and receipt coalescing with mc_query.
           if(/^\/mycli +social +party +status(?: +--json)?$/iu.test(command))
             return this.queryServer({query:'party.status',arguments:[]},ctx.signal);
-          const note=this.rosterGuard(command);
-          if(note)return {failed:true,text:note,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
+          const entry=trialEntry(command)&&!!this.cooperationIdentity?.();
+          // Always re-evaluate roster and platform evidence. Only shorten
+          // repeated explanations, never cache a denial or grant admission.
+          const note=entry?this.cooperationGate(command):this.rosterGuard(command);
+          if(note){
+            let text=note;
+            const who=entry?this.cooperationIdentity():undefined;
+            if(who){
+              const last=this.lastEntryDenial,now=Date.now();
+              if(last?.scope===who.scope&&last.note===note&&now>=last.at&&now-last.at<60_000)
+                text='未开场。阻碍未变化，不重试开场或反复查询。保留原目标，先另做补给、探索或已接的事，收到队友或入场条件变化再查。';
+              else this.lastEntryDenial={scope:who.scope,note,at:now};
+            }
+            return {failed:true,text,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
+          }
+          if(entry)this.lastEntryDenial=undefined;
         }
         return tool.handler(args,ctx);
       }};
@@ -880,6 +918,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
             &&this.numenPrivate.reply(args,this.privateAudience(bot));
           if(!route||!route.args)return {failed:true,text:route&&route.error||'私聊通道已断开，未发送。勿改发公屏。'};
           args=route.args;
+        }
+        if((tool.name==='mc_chat'||args.action==='speak')&&typeof args.text==='string'){
+          const issue=this.companionSeatIssue(args.text,args.to);
+          if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
         }
         if((tool.name==='mc_chat'||args.action==='speak')&&typeof args.text==='string'&&claimsPartyEntry(args.text)){
           ctx.signal?.throwIfAborted();
@@ -930,6 +972,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     if (previous && (entry.order || (entry.action === 'chat' && previous.submission !== 'not_dispatched'))) return this.maidSubmission(previous,undefined,true);
 
+    if(entry.action==='chat'&&typeof native.text==='string'){
+      const issue=this.cooperationParty?.intent.playerSeatIssue(native.text,Date.now());
+      if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
+    }
     const write: MaidWrite = previous ?? {entry};
     if (!previous) this.maidWrites.set(entry.requestId,write);
     if (entry.order) {

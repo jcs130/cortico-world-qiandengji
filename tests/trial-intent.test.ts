@@ -179,3 +179,54 @@ it('checks both arena names and all checkpoint aliases against the actual requir
     expect(a.check('/mycli 试炼 驿站')).toBeNull();
   }
 });
+
+it('separates verified companions and players before sending in chat, speech and native dialogue',async()=>{
+  const {w,receive,bot}=rig(),send=vi.fn(async()=>({text:'sent'}));
+  const stub=vi.spyOn(Object.getPrototypeOf(QiandengjiEngine.prototype),'tools')
+    .mockReturnValue(['mc_chat','mc_voice'].map(name=>({name,handler:send})));
+  w.maids={summary:()=>[{name:'同伴甲',maidId:peer}]};
+  try{
+    receive('已接公会委托：示例。'+rule);
+    const [chat,voice]=w.tools();
+    for(const [tool,args] of [[chat,{text:'同伴甲快入队！站在平台上我就能开场了'}],
+      [chat,{text:'你入队了我们就可以开场了',to:'同伴甲'}],
+      [voice,{text:'还差一位队友，邀请同伴甲一起来通关试炼第1层',action:'speak'}]] as const){
+      const result=await tool.handler(args,{});
+      expect(result).toMatchObject({failed:true,data:{sent:false,terminal:true,retryable:false}});
+      expect(result.text).toContain('玩家');
+    }
+    const result=await w.invokeMaidTool({action:'chat',maidId:peer,requestId:'test-1',text:'还差一位队友，邀请你一起通关试炼第1层'}, {});
+    expect(result).toMatchObject({failed:true,data:{sent:false,terminal:true}});
+    expect(bot.chat).not.toHaveBeenCalled();expect(send).not.toHaveBeenCalled();
+    expect(w.maidWrites.size).toBe(0);
+    for(const text of ['同伴甲，一起散步吧','同伴甲，玩家才能入队，我们先补给。','同伴甲，你能请朋友入队吗？',
+      '同伴甲乙快入队！','Guest 快入队，同伴甲在旁边等。','同伴甲，来一起参战吧。','同伴甲，别再等我入队了']){
+      expect(await chat.handler({text},{}),text).toEqual({text:'sent'});
+    }
+    expect(await chat.handler({to:'Guest',text:'快入队吧，同伴甲会在旁边等。'},{})).toEqual({text:'sent'});
+    bot.players['同伴甲']={uuid:uuid};
+    await chat.handler({text:'同伴甲快入队！'},{});
+    expect(send).toHaveBeenCalledTimes(9);
+    await w.invokeMaidTool({action:'chat',maidId:peer,requestId:'test-2',text:'同伴甲，一起散步吧。'},{});
+    expect(bot.chat).toHaveBeenCalledTimes(1);
+  }finally{stub.mockRestore();}
+});
+
+it('makes a refused start terminal without dispatch and does not cache a negative decision after new evidence',async()=>{
+  const {w,receive,roster,platform}=rig(),send=vi.fn(async()=>({text:'submitted'}));
+  const stub=vi.spyOn(Object.getPrototypeOf(QiandengjiEngine.prototype),'tools')
+    .mockReturnValue([{name:'mc_command',handler:send}]);
+  try{
+    receive('已接公会委托：示例。'+rule);
+    const [cmd]=w.tools(),call=()=>cmd.handler({action:'run',command:enter},{});
+    const first=await call();
+    expect(first).toMatchObject({failed:true,data:{sent:false,terminal:true,retryable:false}});
+    const second=await call();
+    expect(second.text).toContain('未开场');
+    expect(second.text).toContain('未变化');
+    expect(send).not.toHaveBeenCalled();
+    roster();platform([peer]);
+    expect((await call()).text).toBe('submitted');
+    expect(send).toHaveBeenCalledTimes(1);
+  }finally{stub.mockRestore();}
+});
