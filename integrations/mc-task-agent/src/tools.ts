@@ -71,7 +71,7 @@ const denseCompactNames = new Set([
 // must not touch the storage window or extend its idle timer.
 export function windowActionError(args: Record<string, unknown>) {
   if (args.action === undefined || args.action === 'read') return;
-  return { failed: true, text: 'mc_window 只读，未执行窗口操作。关窗用 mc_do {"steps":[{"skill":"menu_close"}]}，确认已关闭再发命令。点击用 menu_click。' };
+  return { failed: true as const, text: 'mc_window 只读，未执行窗口操作。关窗用 mc_do {"steps":[{"skill":"menu_close"}]}，确认已关闭再发命令。点击用 menu_click。' };
 }
 
 function projectTool(name: string, description: string, parameters: unknown, limits: CompactCatalogOptions) {
