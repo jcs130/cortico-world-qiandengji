@@ -129,6 +129,17 @@ export class TrialIntent {
     }else if(row.state==='active'&&Array.isArray(row.missingConditions)&&row.missingConditions.some(x=>typeof x==='string'&&playerRule(x)))
       this.contract(true,at,false,row.missingConditions.some(x=>typeof x==='string'&&fromFirst(x)));
   }
+  /** Only for a resolved companion addressee. A companion can participate
+   * without being a player. Do not restrict ordinary invitations to play. */
+  playerSeatIssue(text:string,now:number){
+    if(!/入队|进队|加入.*队伍|队友|玩家/u.test(text))return;
+    if(/帮我(?:叫|问|邀|联系)|不用(?:再)?入队|不必(?:再)?入队|无需(?:再)?入队/u.test(text))return;
+    const orders=/(?:^|[，,！!。；;\s])(?:你|请你?|麻烦你?|快点?|赶紧|现在|先|再|可以|能不能|来|赶快){0,3}(?:入队|进队|加入(?:我的?|这个)?队伍)(?:[了吧呀啊呢嘛吗哦啦~～！!，,。？?\s]|$)/u;
+    const wantsSeat=orders.test(text)||/(?:还差|缺|需要|还要)\s*(?:一|1|两|2)\s*(?:名|位|个)?(?:在线)?(?:队友|玩家).{0,16}(?:邀请你|请你|邀你|你来|来补)/u.test(text);
+    if(!wantsSeat)return;
+    return '未发送。该同伴不是玩家账号，不能要求入队补位。'+(this.ruleHint(now)??
+      '按本人委托核对玩家条件。可正常聊天或约同行；无人可组就保留目标，先做不占委托位的事。');
+  }
   maidChat(text:unknown,now:number,companionRoute=false){
     if(typeof text!=='string'||!/试炼|集合平台/u.test(text)||!/等你|一起(?:开场|来|打|去|过|组队)|邀请|组队通关/u.test(text))return;
     const rule=this.ruleHint(now);
