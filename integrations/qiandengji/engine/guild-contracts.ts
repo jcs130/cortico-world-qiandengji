@@ -20,6 +20,10 @@ function names(title:unknown) {
 export function guildContractGoal(g:ContractGoal){
   const s=[g.kind,g.target,g.text].join(' ');
   if(/村民委托|村庄委托|玩家委托|托管委托|\bcommission\b|\b(?:pc|vq)_/u.test(s))return false;
+  // A titled guild offer with explicit guild context is still an offer.
+  // Do not infer a guild slot for a player's errand or a generic reward read.
+  if(/(?:领取|接下|承接)\s*[「《“][^」》”\r\n]{1,64}[」》”]\s*(?:的)?委托/u.test(g.text)&&
+      /公会|试炼塔|晋升.{0,16}履历/u.test(g.text))return true;
   return /\b(?:guild_)?contract\b|公会(?:生活)?委托|试炼塔?委托「/u.test(s)||
     /(?:完成|交付|交掉|接取).{0,32}委托|委托.{0,16}(?:交付|领奖|验收)/u.test(g.text);
 }

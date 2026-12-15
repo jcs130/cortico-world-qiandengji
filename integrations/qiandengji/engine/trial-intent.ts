@@ -17,7 +17,7 @@ function activeTrialContract(row:Row,at:number){
     typeof row.runId==='string'&&/^[-\w.:]{1,96}$/u.test(row.runId)&&row.taskKey===row.itemId+':'+row.runId;
 }
 type Invitation={account:string;at:number;sent:boolean};
-type Intent={accepted?:number;observed?:number;firstFloor?:boolean;maid?:number;invitation?:Invitation};
+type Intent={accepted?:number;observed?:number;firstFloor?:boolean;companionContactAt?:number;invitation?:Invitation};
 const windowMs=180_000;
 const maxAge=30*60_000;
 const active=(g:Goal)=>g.status!=='paused'&&g.status!=='blocked';
@@ -74,7 +74,9 @@ export class TrialIntent {
         this.state.accepted=raw.accepted;this.state.observed=raw.observed;
         this.state.firstFloor=raw.firstFloor===true;
       }
-      if(recent(raw.maid,windowMs))this.state.maid=raw.maid;
+      // The old timestamp key is a read-only migration alias, never evidence of attendance.
+      const contact=Object.hasOwn(raw,'companionContactAt')?raw.companionContactAt:raw.maid;
+      if(recent(contact,windowMs))this.state.companionContactAt=contact;
       const i=raw.invitation;
       if(i&&recent(i.at,windowMs)&&typeof i.account==='string'&&/^[a-z0-9_]{3,16}$/iu.test(i.account))
         this.state.invitation={account:i.account,at:i.at,sent:i.sent===true};
@@ -99,7 +101,7 @@ export class TrialIntent {
     if(!needed&&this.state.accepted===undefined)return;
     this.state.accepted=needed?(newAttempt?at:this.state.accepted??at):undefined;
     this.state.firstFloor=needed&&(firstFloor||!newAttempt&&this.state.firstFloor);
-    if(!needed||newAttempt){this.state.maid=undefined;this.resetRule();}
+    if(!needed||newAttempt){this.state.companionContactAt=undefined;this.resetRule();}
     this.state.observed=needed?at:undefined;
     this.save();
   }
@@ -171,30 +173,36 @@ export class TrialIntent {
     return '未发送。该伙伴不是玩家账号，不能要求入队补位。'+(this.ruleHint(now)??
       '按本人委托核对玩家条件。可正常聊天或约同行；无人可组就保留目标，先做不占委托位的事。');
   }
-  maidChat(text:unknown,now:number,companionRoute=false){
+  companionChat(text:unknown,now:number,companionRoute=false){
     if(typeof text!=='string'||!/试炼|集合平台/u.test(text)||!/等你|一起(?:开场|来|打|去|过|组队)|邀请|组队通关/u.test(text))return;
     const rule=this.ruleHint(now);
     if(rule)return rule;
     if(companionRoute&&!playerRule(text)&&this.state.accepted===undefined)
       return '伙伴路线查 guild.exam.status 核实参战与清层凭证，对话本身不算到场。';
-    this.state.maid=now;this.save();
+    this.state.companionContactAt=now;this.save();
     return '伙伴对话不计入参赛玩家数。需要两名玩家时，另约在线队友并核对同队同平台；等待期间先做独立任务。';
   }
   need(goals:readonly Goal[],now:number){
-    const {accepted,observed,maid}=this.state;
+    const {accepted,observed,companionContactAt}=this.state;
     const contract=accepted!==undefined&&observed!==undefined&&now>=observed&&now-observed<maxAge;
-    const invitation=maid!==undefined&&now>=maid&&now-maid<windowMs;
+    const invitation=companionContactAt!==undefined&&now>=companionContactAt&&now-companionContactAt<windowMs;
     const team=goals.filter(g=>active(g)&&playerRule(g.text)&&!/守约协作/u.test(g.text));
-    const since=Math.max(contract?accepted:0,invitation?maid:0,...team.map(focus));
+    const since=Math.max(contract?accepted:0,invitation?companionContactAt:0,...team.map(focus));
     if(!contract&&!invitation&&!team.length||goals.some(g=>practice(g)&&focus(g)>since))return;
     const rule=contract?this.freshRule(now):undefined;
     const companion=rule?.route==='companion'&&goals.some(g=>active(g)&&g.target==='contract:'+rule.id&&
       /(?:伙伴|女仆).{0,10}(?:参战|协战|共同清层)/u.test(g.text)&&
       !/(?:不|禁|取消|无需|放弃).{0,5}(?:伙伴|女仆)|(?:伙伴|女仆).{0,3}(?:不|未|无法)|玩家组队/u.test(g.text))&&
       !team.some(g=>g.target!=='contract:'+rule.id);
-    return {companion,attempt:'party-trial:'+(contract?accepted:team[0]?.at??maid??0),since,slots:team.map(g=>g.slot),
+    // A verified personal assignment can have a free-form title. Associate
+    // the wait with its exact goal even if no team words occur in that title.
+    // This is a planning filter only: never derive consent, entry or credit
+    // from a goal, or let resume change the actual invitation/assembly clock.
+    const slots=new Set(team.map(g=>g.slot));
+    if(rule)for(const g of goals)if(active(g)&&g.target==='contract:'+rule.id)slots.add(g.slot);
+    return {companion,attempt:'party-trial:'+(contract?accepted:team[0]?.at??companionContactAt??0),since,slots:[...slots],
       firstFloor:contract&&this.state.firstFloor||team.some(g=>fromFirst(g.text)),
-      expiresAt:contract?observed+maxAge:invitation?maid+windowMs:now+maxAge,
+      expiresAt:contract?observed+maxAge:invitation?companionContactAt+windowMs:now+maxAge,
       label:rule?.route==='companion'?'公会试炼·玩家同场或伙伴实际参战':rule?.route==='novice'?'公会试炼·需新人玩家':contract?'公会试炼委托·需两名在线玩家':team.length?'组队试炼·在线玩家':'试炼邀约·伙伴尚未确认'};
   }
 }

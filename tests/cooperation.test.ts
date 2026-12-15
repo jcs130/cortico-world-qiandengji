@@ -464,7 +464,7 @@ function chooseCompanion(){
 it('offers a verified companion route only for the selected personal contract, never an extra player or a win',()=>{
   const {w,c,goals}=chooseCompanion();
   expect(c.intent.ruleHint(Date.now())).toContain('第2层');
-  expect(c.intent.maidChat('我在试炼集合平台等你',Date.now())).toContain('参战');
+  expect(c.intent.companionChat('我在试炼集合平台等你',Date.now())).toContain('参战');
   expect(w.extensionGoalRequirement(Date.now())).toBeUndefined();
   expect(w.cooperationGate(enter)).toBeNull();
   expect(w.cooperationGate('/mycli arena checkpoint')).toContain('跳过');
