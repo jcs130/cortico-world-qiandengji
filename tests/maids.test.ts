@@ -725,8 +725,16 @@ it('publishes one companion tool and reads a legacy packet without leaking imple
   expect(await tool.handler({action:'context',companionId:id,maidId:owner},ctx)).toMatchObject({failed:true});
   expect(request).toHaveBeenCalledTimes(1);
   expect(readServerGuide('companions').text).toContain('companionId');
-  expect(readServerGuide('companions').text).not.toMatch(/mc_maids|maidId|女仆/);
+  expect(readServerGuide('companions').text).not.toMatch(/mc_maids|maidId|女仆|touhou_little_maid/iu);
+  expect(readServerGuide('companions').text).toMatch(/`tasks`.*农场.*`task`.*`taskId`/u);
   expect(readServerGuide('maids')).toEqual(readServerGuide('companions'));
+});
+
+it('keeps the public companion vocabulary in both server-pack changelogs',()=>{
+  for(const root of ['integrations','packages']){
+    const notes=readFileSync(new URL('../'+root+'/qiandengji/CHANGELOG.md',import.meta.url),'utf8');
+    expect(notes).not.toMatch(/\bmaids?\b|mc_maids|maidId|女仆|touhou_little_maid/iu);
+  }
 });
 
 it('projects only verified system notices and binds both original and displayed content',()=>{

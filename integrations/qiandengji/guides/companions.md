@@ -32,7 +32,7 @@
 
 `queued` 表示身体队列受理，`pending` 表示服务端接单。用 `{"action":"receipt","companionId":"实际 UUID","operationId":"原 requestId","operationAction":"make"}` 对账，重连后沿用这条查询。收到 `data.status:"completed"` 和 `goalCompleted:true` 后，核对 `observation.verified`、`itemId`、`count` 和 `inventory` 确认实际交付。已有工单时读 `currentOrder.operationId`，缺材料时先查可用库存。若原结果未知，保留编号并核对对应库存。
 
-确有需要时才安排农场工作。核对有权使用的附近耕地、种子、空位和原生工作时段，再从 `tasks` 读取 `touhou_little_maid:farm` 并用 `task` 选择。以成熟作物收取、地块补种、实物增量确认成果；`applied` 仅是模式生效。要出发时可用 `follow` 结束农场工作。野外同行前查 `context.companion` 和 `inventory`。护卫需要合用的主手武器，远程模式还需相应弹药。
+确有需要时才安排农场工作。核对有权使用的附近耕地、种子、空位和原生工作时段，再用 `tasks` 读取这位伙伴可做的工作。仅当清单中有农场工作时，才把实测编号原样传给 `task` 的 `taskId`，不要猜编号。以成熟作物收取、地块补种、实物增量确认成果；`applied` 仅是模式生效。要出发时可用 `follow` 结束农场工作。野外同行前查 `context.companion` 和 `inventory`。护卫需要合用的主手武器，远程模式还需相应弹药。
 
 跟随、停留、坐下只调整伙伴的模式，不排进本人的行动队列。`dispatching` 表示尚在等候发送，`sent` 仅说明指令已发出。用原编号查 `receipt`，再看 `context` 确认伙伴状态，不要重复下令。
 

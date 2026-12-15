@@ -406,7 +406,7 @@ Consume the shared HUD event admission and unread-event fixes.
 
 ## 0.4.1-rc.71-preview.67
 
-- Queue each maid crafting request ID once per connection. Confirm workshop support before submission and read the original server receipt for verified delivery.
+- Queue each companion crafting request ID once per connection. Confirm workshop support before submission and read the original server receipt for verified delivery.
 
 ## 0.4.1-rc.71-preview.66
 
@@ -572,22 +572,22 @@ Consume the shared HUD event admission and unread-event fixes.
 
 ## 0.4.1-rc.71-preview.25
 
-- Bind server-confirmed maid UUIDs to the shared semantic identity port. Snapshot, proximity, attention and SDK observations consistently name the companion while preserving the raw protocol type. Release identity mappings on reconnect, without overriding players or unrelated entities.
-- Preserve equipment names from the native maid inventory response in compact observations.
+- Bind server-confirmed companion UUIDs to the shared semantic identity port. Snapshot, proximity, attention and SDK observations consistently name the companion while preserving the raw protocol type. Release identity mappings on reconnect, without overriding players or unrelated entities.
+- Preserve equipment names from the native companion inventory response in compact observations.
 
 ## 0.4.1-rc.71-preview.24
 
-- Correlate visible companion UUIDs with the current server-owned maid identity using the shared core observation note. Keep raw entity types, visibility and targeting unchanged; distinguish native maid identity from a compatibility appearance.
+- Correlate visible companion UUIDs with the current server-owned companion identity using the shared core observation note. Keep raw entity types, visibility and targeting unchanged; distinguish native companion identity from a compatibility appearance.
 - Retain native identity and item display names in compact companion observations so a custom weapon is not mistaken for a different registry item.
 
 ## 0.4.1-rc.71-preview.23
 
-- Consume the deployed 0.1.8-life maid contract: retain server-observed survival, persisted recovery and historical deaths in bounded companion summaries, keeping unloaded state unknown.
+- Consume the deployed 0.1.8-life companion contract: retain server-observed survival, persisted recovery and historical deaths in bounded companion summaries, keeping unloaded state unknown.
 - Accept original native death events before the tombstone arrives, preserving episode identity and ownership checks. Update on-demand guidance without new autonomous actions.
 
 ## 0.4.1-rc.71-preview.22
 
-- Declare maid query branches for read-only workers; writes retain the existing body queue and receipt checks.
+- Declare companion query branches for read-only workers; writes retain the existing body queue and receipt checks.
 - Keep life, equipment and operation timestamps separate. Deliver actual life-state changes once; old tombstone episodes cannot override later survival of the same UUID.
 - Include compact sitting, movement and equipment observations in companion summaries; full inventory and task catalog remain on demand.
 
@@ -605,12 +605,12 @@ Consume the shared HUD event admission and unread-event fixes.
 
 - Consume core preview.24: trident/mace melee recognition, explicit weapon choice, persisted weapon preference and equipment/mobility discovery.
 - Consume bounded, result-confirmed enchanting and exact same-name item selection, with on-demand equipment guidance.
-- Retain the previously prepared companion identity and native maid adapter fixes. No production state, model configuration or viewer assets are changed.
+- Retain the previously prepared companion identity and native companion adapter fixes. No production state, model configuration or viewer assets are changed.
 
 ## 0.4.1-rc.71-preview.18
 
 - Consume shared named-entity identity and lifecycle evidence. Unknown NPC button menus no longer masquerade as storage loot.
-- Add optional native maid discovery, dialogue, inventory, equipment and receipt tools on the original authenticated connection. Writes use the existing body queue and retained operation IDs; ownership and tombstone evidence stay separate from ordinary mobs, unavailable chunks and task completion.
+- Add optional native companion discovery, dialogue, inventory, equipment and receipt tools on the original authenticated connection. Writes use the existing body queue and retained operation IDs; ownership and tombstone evidence stay separate from ordinary mobs, unavailable chunks and task completion.
 - Keep bounded companion observations in the supervisor overview and expose full inventory and native task contracts on demand. Preserve the existing delegated execution and source-owned event views.
 
 ## 0.4.1-rc.71-preview.17
