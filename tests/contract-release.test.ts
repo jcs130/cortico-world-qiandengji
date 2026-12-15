@@ -5,6 +5,20 @@ const viewer={ownerUuid:'aaaaaaaa-0000-4444-aaaa-aaaaaaaaaaaa',worldKey:'minecra
 const cmd='/mycli guild abandon tm_example';
 const item={group:'guild',sourceSystem:'contract',sourceId:'tm_example',itemId:'contract:tm_example',state:'active',journalState:'in_progress'};
 const page={filter:'mine',items:[item]};
+it('reserves the one guild slot only for a fresh personal active record and leaves independent activities available',()=>{
+  const g=new ContractRelease(),next='/mycli guild accept db_other';
+  g.journal({...page,filter:'all'},1000,viewer);
+  expect(g.admission(next,viewer,2000)).toBeNull();
+  g.journal(page,3000,viewer);
+  expect(g.admission(next,viewer,3500)).toContain('在办 tm_example');
+  expect(g.admission('/mycli guild accept tm_example',viewer,3500)).toContain('未重复接单');
+  expect(g.admission('/mycli dungeon start elsewhere normal',viewer,3500)).toBeNull();
+  expect(g.admission(next,{...viewer,revision:2},3500)).toBeNull();
+  expect(g.admission(next,viewer,94000)).toBeNull();
+  g.journal(page,95000,viewer);
+  g.notice('已放弃「示例」，本次进度清零；可重新接单。');
+  expect(g.admission(next,viewer,96000)).toBeNull();
+});
 it('keeps blocked work, never schedules abandonment, and accepts an intentional exit after a fresh check',()=>{
   const g=new ContractRelease();
   expect(g.admission('/mycli guild status',viewer,1000)).toBeNull();

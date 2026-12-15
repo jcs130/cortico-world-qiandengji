@@ -24,6 +24,20 @@ export class TrialSearchState {
     guidance?:Record<string,unknown>;terminal?:{status:string;outcome:string;reason:string|null}} | undefined;
   private epoch=0;
   private startedAt?:number;
+  private lastClearProbe?:string;
+  /** A broadcast may prompt one self query before transfer. It never proves
+   * progress. Only a response with the player's own run can do that. */
+  requestClearCheck(text:string,user:string,world:string|null|undefined,now:number){
+    const clear=/^(?:【试炼塔·第(\d+)层】\s*)?第\s*(\d+)\s*\/\s*\d+\s*层已通关[。！!]/u.exec(text);
+    const r=this.room;
+    if(!clear||!r||!user||!world||r.user!==user||r.world&&r.world!==world||
+       r.moved!==undefined||r.cleared||now<r.at||now-r.at>=180000||
+       !r.run||r.floor!==Number(clear[2])||clear[1]&&Number(clear[1])!==r.floor)return false;
+    const marker=JSON.stringify([user,world,r.run,r.floor]);
+    if(marker===this.lastClearProbe)return false;
+    this.lastClearProbe=marker;
+    return true;
+  }
   /** An identical query can legitimately reuse a pre-start receipt. The old
    * request stays readable by ID but cannot describe the new attempt. */
   predatesStart(receipt:Record<string,unknown>|undefined){

@@ -1078,8 +1078,14 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.contractRelease?.notice(text);
     this.combatSpells.noteTargetFeedback(text);
     const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
-    this.trialSearch.observe(text,this.bridge?.bot?.username??'',Date.now(),
-      /^MC_(?:TRIAL_STATE|TRIAL_RESULT|DUNGEON_START) /.test(text)?readWorldIdentity(this.bridge?.bot).key:undefined);
+    const player=this.bridge?.bot,now=Date.now();
+    const probe=!!player&&this.bridge?.connected&&text.includes('层已通关')&&
+      this.trialSearch.requestClearCheck(text,player.username,readWorldIdentity(player).key,now);
+    this.trialSearch.observe(text,player?.username??'',now,
+      /^MC_(?:TRIAL_STATE|TRIAL_RESULT|DUNGEON_START) /.test(text)?readWorldIdentity(player).key:undefined);
+    if(probe)void this.queryServer({query:'trial.status',arguments:[]}).catch(()=>{
+      this.diag.write({lane:'link',event:'trial-clear-probe-unavailable',msg:'Awaiting a personal floor receipt'});
+    });
     this.guildEvidence?.observe(text);
     if(!text.startsWith('MC_')&&/^(?:\{|已接公会委托|已放弃|当前没有在办|正在进行：|阶段已交付|公会生活委托|委托交付成功|\[委托\])/u.test(text)){
       const bot=this.bridge?.bot;

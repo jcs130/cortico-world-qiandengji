@@ -9,15 +9,23 @@ const key=(s:Session)=>JSON.stringify([s.ownerUuid,s.worldKey,s.revision,s.conne
  * delivery. Check the authenticated journal again before an intentional exit. */
 export class ContractRelease {
   private pending?:{id:string;session:string;asked:number;checked?:number;claim?:boolean};
-  reset(){this.pending=undefined;}
+  private active?:{id:string;session:string;at:number};
+  reset(){this.pending=undefined;this.active=undefined;}
   notice(text:string){
     if(guildContractReleased(text)||/^(?:已接公会委托|委托交付成功|阶段已交付)/u.test(text))this.reset();
   }
   // The observer has validated recipient, session, observation time and page.
   journal(page:Record<string,unknown>,at:number,viewer?:Session){
     const p=this.pending;
-    if(!p||!viewer||key(viewer)!==p.session||page.filter!=='mine'||at<=p.asked||!Array.isArray(page.items))return;
+    if(!viewer||page.filter!=='mine'||!Array.isArray(page.items))return;
+    const session=key(viewer);
+    if(this.active?.session===session&&at<this.active.at)return;
     const rows=page.items.filter(x=>x?.group==='guild'&&x.sourceSystem==='contract'&&x.itemId==='contract:'+x.sourceId);
+    const one=rows.length===1?rows[0]:null;
+    this.active=one?.state==='active'&&typeof one.sourceId==='string'&&/^[-\w.:]{1,96}$/u.test(one.sourceId)
+      &&(!one.subjectUuid||one.subjectUuid===viewer.ownerUuid)&&(!one.worldKey||one.worldKey===viewer.worldKey)
+      ?{session,at,id:one.sourceId}:undefined;
+    if(!p||session!==p.session||at<=p.asked)return;
     if(rows.length!==1||rows[0].sourceId!==p.id){p.checked=undefined;return;}
     const r=rows[0];
     if(r.subjectUuid&&r.subjectUuid!==viewer.ownerUuid||r.worldKey&&r.worldKey!==viewer.worldKey)return;
@@ -26,6 +34,10 @@ export class ContractRelease {
   }
   admission(command:string,viewer?:Session,now=Date.now()){
     const raw=command.trim();
+    const live=this.active;
+    if(live&&viewer&&key(viewer)===live.session&&now>=live.at&&now-live.at<90000&&
+      /^\/mycli\s+(?:guild|工会|公会)\s+(?:accept|接取)\s+[-\w.:]+(?:\s+--json)?$/iu.test(raw))
+      return '未重复接单。本人在办 '+live.id+' 占用公会委托位。保留原单；等队友时可补给、整理装备或探索无需接单的遗迹。'+recheck;
     if(!abandon.test(raw))return null;
     const id=raw.replace(abandon,'').trim();
     if(!viewer||!/^[-\w.:]{1,96}$/u.test(id))return '未撤单。不能按默认槽放弃。'+recheck+'确需终止须指定原任务 ID。';
