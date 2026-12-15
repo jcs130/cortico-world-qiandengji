@@ -1,0 +1,159 @@
+import {expect,it} from 'vitest';
+import {RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
+import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
+import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
+import {MYMC_DEFAULTS} from '../integrations/qiandengji/config.ts';
+
+const me='00000000-0000-4000-8000-000000000001',other='00000000-0000-4000-8000-000000000002';
+const world='minecraft:overworld',none=new TrialSearchState().facts();
+const counts={accepted:1,in_progress:1,paused:0,ready_to_turn_in:0,ready_to_claim:0,blocked:0,closed:2,available:3,sourcesPending:0};
+const item={group:'guild',sourceSystem:'contract',itemId:'contract:fixture_lamp',sourceId:'fixture_lamp',state:'active',
+  runId:'first-run-123',title:'灯台检查',acceptedAt:1000,progress:0,target:1,available:true,
+  journalState:'in_progress',nextCommand:'/mycli guild status'};
+const goal={text:'交付公会委托「灯台检查」（fixture_lamp@first-ru）',target:'工地',at:1600};
+const page=(items:object[],more:object={})=>'MC_JOURNAL '+JSON.stringify({
+  schemaVersion:1,type:'journal',scope:'self',readOnly:true,subjectUuid:me,filter:'mine',groups:['guild','skills'],
+  page:1,pages:1,pageSize:7,counts,items,...more});
+const task=(more:object={})=>'MC_TASK_STATE '+JSON.stringify({
+  schemaVersion:1,kind:'task_transition',scope:'self',subjectUuid:me,sourceSystem:'contract',sourceId:item.sourceId,
+  state:'complete',sessionId:'test',sequence:4,observedAt:2000,durableConfirmed:true,readOnly:false,...more});
+const paid='公会生活委托完成！公会声望 +1；绿宝石与小礼物已进入个人试炼箱。生活技艺 见习';
+function fixture(){
+  const r=new RpgProgress();r.bind(world);
+  const feed=(s:string,at:number,who=me)=>r.observe(s,'fixture',who,at);
+  return {r,feed};
+}
+
+it('binds the owner journal attempt by ID or title and defers a different trial contract',()=>{
+  const {r,feed}=fixture();
+  const trial={target:'trial',text:'交付「深谷巡逻」委托：通关试炼塔第3层'};
+  feed(page([item]),1500);
+  const scope=r.scope(goal,none,1600);
+  expect(scope).toMatch(/^contract:/);
+  expect(r.contractIdentity({text:'完成灯台检查委托'},1601)).toBe(scope);
+  expect(r.contractIdentity({text:'公会委托',target:'contract:fixture_lamp'},1601)).toBe(scope);
+  for(const text of [trial.text,'试炼塔清到第3层交付深谷巡逻委托']){
+    expect(r.contractAdmission({...trial,text},1700)).toContain('contract:fixture_lamp');
+    expect(r.scope({...trial,text},none,1700)).toBeUndefined();
+  }
+  expect(r.contractAdmission({text:'试炼塔清到第3层'},1700)).toBeNull();
+  expect(r.contractAdmission({text:'收集灯台用材料'},1700)).toBeNull();
+  expect(r.contractAdmission({text:'交付玩家委托 pc_abc'},1700)).toBeNull();
+  expect(r.contractAdmission({...goal,text:'公会委托 contract:fixture_lamp@wrong-run'},1700)).toBeTruthy();
+  expect(r.contractAdmission({...goal,at:900},1700)).toBeTruthy();
+  feed(page([],{filter:'ready'}),1800);
+  expect(r.scope(goal,none,1801)).toBe(scope);
+  expect(r.contractAdmission(goal,121501)).toContain('未核实');
+});
+it('separates offers from active work across journal views and never upgrades a history page to settlement',()=>{
+  const {r,feed}=fixture();
+  feed(page([item]),1500);
+  const scope=r.scope(goal,none,1600);
+  feed(page([{...item,itemId:'offer:walk',sourceId:'walk',sourceSystem:'offer',phase:'available',
+    journalState:'available',title:'远足'}],{filter:'available'}),1700);
+  const facts=r.facts(none,1701);
+  expect(r.brief(facts,1701)).toContain('未接单 walk');
+  expect(facts).toMatchObject([{id:item.sourceId,runId:item.runId,phase:'active'}]);
+  expect(r.contractAdmission({text:'交付公会委托 walk'},1701)).toContain(item.sourceId);
+  feed(page([{...item,state:'completed',phase:'completed',journalState:'completed',durableConfirmed:true,
+    progress:1}],{filter:'history'}),1800);
+  expect(r.rejection(goal,'done',none,undefined,scope,1801)).toBeTruthy();
+  feed(page([],{counts:{...counts,accepted:0,in_progress:0}}),1900);
+  expect(r.contractAdmission(goal,1901)).toContain('未核实');
+});
+it('does not transfer a delivery to an older instance with the same name',()=>{
+  const {r,feed}=fixture();
+  feed(page([item]),1500);
+  const same={text:'交付公会委托 fixture_lamp'};
+  const older=r.scope(same,none,1600);
+  feed(page([{...item,runId:'second-run',acceptedAt:1700}]),1800);
+  const newer=r.scope(same,none,1900);
+  expect(newer).not.toBe(older);
+  feed(paid,1999);feed(task(),2000);
+  expect(r.rejection(same,'done',none,undefined,older,2100)).toBeTruthy();
+  expect(r.rejection(same,'done',none,undefined,newer,2100)).toBeNull();
+});
+it('requires live ownership, unique contract, matching world, unexpired deadline and consistent task key',()=>{
+  for(const line of [page([item],{subjectUuid:other}),page([item],{filter:'history'}),page([item],{filter:'available'}),
+    page([{...item,worldKey:'another'}]),page([{...item,journalState:'available'}]),page([{...item,deadlineAt:1400}]),
+    page([{...item,taskKey:'contract:fixture_lamp:different'}]),page([item,{...item,runId:'second'}]),
+    page([{...item,itemId:'offer:fixture_lamp',sourceSystem:'offer',journalState:'available'}])]){
+    const {r,feed}=fixture();feed(line,1500);
+    expect(r.contractAdmission(goal,1600)).toBeTruthy();
+    expect(r.scope(goal,none,1600)).toBeUndefined();
+  }
+});
+it('links runless life settlement to just the previously bound self attempt, preserving reward and time boundaries',()=>{
+  const {r,feed}=fixture();feed(page([item]),1500);
+  const scope=r.scope(goal,none,1600);
+  feed(paid,1999);
+  expect(r.rejection(goal,'done',none,undefined,scope,1999)).toBeTruthy();
+  feed(task(),2000);feed(page([],{counts:{...counts,accepted:0,in_progress:0}}),2050);
+  expect(r.scope(goal,none,2051)).toBeUndefined();
+  expect(r.facts(none,2051)).toMatchObject([{id:item.sourceId,runId:item.runId,verified:true,reward:'deposited'}]);
+  expect(r.rejection(goal,'milestone',none,'委托已交付',scope,2100)).toBeNull();
+  expect(r.rejection(goal,'done',none,undefined,scope,2100)).toBeNull();
+  expect(r.rejection({...goal,text:'交付公会委托 fixture_lamp 并领奖'},'done',none,undefined,scope,2100)).toContain('取出');
+  expect(r.rejection({...goal,text:'完成公会委托 contract:different'},'done',none,undefined,scope,2100)).toBeTruthy();
+  for(const stale of [undefined,'contract:stale'])expect(r.rejection(goal,'done',none,undefined,stale,2100)).toBeTruthy();
+  expect(r.rejection(goal,'done',none,undefined,scope,122001)).toBeTruthy();
+  r.bind('other');expect(r.rejection(goal,'done',none,undefined,scope,2100)).toBeTruthy();
+});
+it('does not infer life completion from partial, stale, replayed or conflicting transitions',()=>{
+  for(const fields of [{subjectUuid:other},{durableConfirmed:false},{sourceId:'other'},{runId:'different'},
+      {state:'active'},{readOnly:true},{blockedBy:'missing'},{sequence:2},{observedAt:1300},{worldKey:'elsewhere'}]){
+    const {r,feed}=fixture();feed(task({sequence:2,state:'active',observedAt:1200}),1200);
+    feed(page([item]),1500);const scope=r.scope(goal,none,1600);
+    feed(paid,1999);feed(task(fields),2000);
+    expect(r.rejection(goal,'done',none,undefined,scope,2100)).toBeTruthy();
+  }
+});
+const check=JSON.stringify({type:'MC_MARKET_CHECK',schemaVersion:1,task:'fixture_trip',ready:true,reason:'ready',
+  phase:'ready_to_submit',command:'/mycli guild claim',progress:2,target:2});
+const success='委托交付成功！声望 +1，绿宝石 ×1及额外奖励已存入个人试炼箱。';
+const deposit=(more:object={})=>'MC_GUILD_DELIVERY '+JSON.stringify({schemaVersion:1,status:'success',item:'minecraft:apple',
+  amount:2,boxes:[{x:0,y:1,z:2}],...more});
+const early={text:'公会委托：采集果实，采完交差',at:2000};
+function trip(){
+  const {r,feed}=fixture();
+  feed('已接公会委托：郊外散步 · 1/2 采集果实。亲手采集。',1500);
+  feed('[委托] 郊外散步（fixture_trip），共2阶段；奖励。',1501);
+  const scope=r.scope(early,none,2000);
+  expect(scope).toMatch(/^contract:/);
+  return {r,feed,scope};
+}
+it('binds the accepted stage title across a stage handoff without fabricating a server run or crediting a box alone',()=>{
+  const {r,feed,scope}=trip();
+  feed(check,2500);feed('阶段已交付，继续：郊外散步 · 2/2 送水果。按要求交。',2600);
+  expect(r.rejection(early,'done',none,undefined,scope,2700)).toBeTruthy();
+  feed('正在进行：郊外散步 · 2/2 送水果 [0/2]',2800);
+  feed(check,3000);feed(success,3001);feed(deposit(),3002);feed('当前没有在办的委托。',3050);
+  expect(r.facts(none,3100)).toMatchObject([{id:'fixture_trip',runId:null,verified:true}]);
+  expect(r.rejection(early,'done',none,undefined,scope,3100)).toBeNull();
+  expect(r.rejection(early,'done',none,undefined,undefined,3100)).toBeTruthy();
+  expect(r.scope(early,none,3100)).toBeUndefined();
+});
+it('rejects unrelated, stale or incomplete delivery evidence and clears it when the account changes',()=>{
+  for(const messages of [[deposit()],[check,deposit()],[success,deposit()],[check,success],
+    [check,success,deposit({amount:3})],[check,success,deposit({status:'failed'})],[check,success,deposit({subjectUuid:other})],
+    [check,success,deposit({task:'other'})],[check,success,deposit({boxes:[]})],[check,success,'当前没有在办的委托。',deposit()]]){
+    const {r,feed,scope}=trip();messages.forEach((s,i)=>feed(s,3000+i));
+    expect(r.rejection(early,'done',none,undefined,scope,3100)).toBeTruthy();
+  }
+  const {r,feed,scope}=trip();
+  feed(check,3000);feed(success,3001);feed(deposit(),6001);
+  expect(r.rejection(early,'done',none,undefined,scope,6100)).toBeTruthy();
+  feed(check,7000);feed(success,7001);feed(deposit(),7002,other);
+  expect(r.rejection(early,'done',none,undefined,scope,7100)).toBeTruthy();
+});
+it('wires admission and identity to trusted world feedback without using public board text to accept an offer',()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const {r}=fixture();
+  engine.progressHere=()=>r;engine.bridge={bot:{username:'fixture',player:{uuid:me}}};
+  engine.extensionServerFeedback('fixture_lamp 灯台检查 · 测试 [available]');
+  expect(engine.extensionGoalAdmission(goal)).toBeTruthy();
+  engine.extensionServerFeedback(page([item]));
+  expect(engine.extensionGoalAdmission(goal)).toBeNull();
+  expect(engine.extensionGoalIdentity(goal)).toBe(engine.extensionGoalScope(goal));
+  expect(engine.extensionGoalIdentity(goal)).toMatch(/^contract:/);
+});

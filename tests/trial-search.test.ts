@@ -164,3 +164,29 @@ it('projects trusted current travel guidance, expires it and replaces it on new 
   s.observe('MC_TRIAL_STATE '+JSON.stringify(active),'me',62000);
   expect(s.facts(62000)).toMatchObject({guidance:null});
 });
+it('retires trial mode on return without death and accepts only a correlated next room',()=>{
+ const room='minecraft:overworld', s=new TrialSearchState();
+ const entered='【试炼塔·第2层】 已传送 1 位登记参赛者进入第 2/15 层：沙漠遗迹。';
+ const start='MC_DUNGEON_START partySize=1 floor=1 recipient=me run='+trialRun+' revision=1';
+ s.observe(entered,'me',2);expect(s.inRoom(3)).toBe(false);
+ s.observe(start,'me',10,room);expect(s.inRoom(11)).toBe(true);
+ s.observe('【试炼塔·第1层】 第 1/15 层已通关。','me',20);expect(s.inRoom(21)).toBe(false);
+ s.relocate('me',room,11000);expect(s.inRoom(11001)).toBe(false);
+ s.observe(entered,'me',11004);expect(s.inRoom(11005)).toBe(true);
+ s.relocate('me',room,42000);expect(s.inRoom(42001)).toBe(false);
+ s.observe('MC_TRIAL_RESULT '+JSON.stringify({...terminal,run:trialRun,revision:4,status:'cancelled',outcome:'failed',floor:2}),'me',42116,room);
+ s.observe(entered.replaceAll('2','3'),'me',42118);expect(s.inRoom(42119)).toBe(false);
+ expect(s.inRoom(50000)).toBe(false);
+});
+it('rejects stale or unrelated transitions, expires trial mode and honours personal status',()=>{
+ const s=new TrialSearchState();
+ s.observe(nativeParty(),'me',1000);expect(s.inRoom(1001)).toBe(true);
+ s.observe('MC_TRIAL_RESULT '+JSON.stringify({...terminal,run:'other'}),'me',1100);expect(s.inRoom(1101)).toBe(true);
+ s.observe(legacy,'me',1200);expect(s.inRoom(1201)).toBe(false);
+ s.observe(nativeParty(),'me',2000);expect(s.inRoom(182000)).toBe(false);
+ s.relocate('me','minecraft:elsewhere',182010);
+ s.observe('已传送 1 位登记参赛者进入第 3/15 层：下一层。','me',182014);expect(s.inRoom(182015)).toBe(false);
+ s.observe(nativeParty(),'me',183000);expect(s.inRoom(183001)).toBe(true);
+ s.observe('MC_TRIAL_RESULT '+JSON.stringify({...terminal,run:trialRun,revision:4}),'me',183010);
+ expect(s.inRoom(183011)).toBe(false);
+});

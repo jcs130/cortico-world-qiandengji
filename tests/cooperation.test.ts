@@ -1,6 +1,7 @@
 import {it, expect, vi} from 'vitest';
 import { TrialRetry, Cooperation, trialEntry, invitationTarget } from '../integrations/qiandengji/engine/cooperation.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
+import { TrialSearchState } from '../integrations/qiandengji/engine/trial-search.ts';
 const uuid='00000000-0000-4000-8000-000000000001', peer=uuid.replace(/1$/u,'2');
 const self={name:'Tester',uuid,scope:'attempt',world:'minecraft:overworld'};
 const party={schemaVersion:1,action:'status',success:true,inParty:true,roster:[
@@ -58,6 +59,8 @@ it('gates starts and confirmations, never delays unrelated goals or independent 
  fixture.goalAdjustment=()=>({phase:'ready',cue:''});
  expect(check('/mycli arena start confirm abc')).toContain('trial.status');
  c.observe('MC_TRIAL_STATE '+JSON.stringify(preview),self,Date.now());
+ expect(check()).toContain('party status');
+ c.observe('MC_PARTY_STATE '+JSON.stringify(party),self,Date.now());
  expect(check()).toBeNull();
  c.reset(); fixture.goalTable=()=>({list:[{text:'单人练习试炼'}]});
  expect(check()).toBeNull();
@@ -112,4 +115,146 @@ it('uses the shared goal mechanism outside an exam, preserving explicit practice
   expect(w.cooperationGate('/mycli arena status')).toBeNull();
   goal.at=8;expect(w.cooperationGate('/mycli arena start')).toBeNull();
   goal.at=7;goal.text='试炼塔单人练习';expect(w.cooperationGate('/mycli arena start')).toBeNull();
+});
+
+const invite='/mycli guild party invite Guest';
+const sent='[队伍 completed] 已向 Guest 发送邀请，需对方主动 accept，口头答应不算入队。';
+const enter='/mycli arena start';
+const decorated='MC_PARTY_STATE '+JSON.stringify({...party,selfUuid:uuid,location:{world:{key:self.world}}})+
+  ' ⟨点击「https://example.org/」→打开链接 https://example.org/skin"}}}],"readyCount":1⟩';
+function rig(){
+  const goals=[{target:'trial_tower',slot:1,text:'挑战试炼',at:7,status:'active'}];
+  const w=Object.assign(Object.create(QiandengjiEngine.prototype),{
+    bridge:{bot:{username:self.name,players:{Guest:{uuid:peer}}}},
+    cooperationParty:new Cooperation(),trialRetry:new TrialRetry(),trialSearch:new TrialSearchState(),
+    combatSpells:{noteTargetFeedback:vi.fn()},progressHere:()=>undefined,
+    cooperationIdentity:()=>self,goalTable:()=>({list:goals}),readPartyOnce:vi.fn(),
+    noteGoalContact:vi.fn(),goalAdjustment:()=>({phase:'invite',cue:'ask Guest'}),
+  });
+  const receive=(line:string)=>w.extensionServerFeedback(line);
+  const solo=(id:string,missing:string[]=[],practice=false)=>{
+    receive('MC_TRIAL_ASSEMBLY '+JSON.stringify({...preview.assembly,runStarted:true,phase:'result',
+      onboardingPractice:practice,members:[{uuid,status:'entered',missingEquipment:missing}]}));
+    const run=uuid.replace(/1$/u,id);
+    receive(start.replace(peer,run)+' difficulty=apocalypse');
+    receive(result({run}));
+  };
+  const ready=(difficulty:string,missingEquipment:string[]=[])=>receive('MC_TRIAL_STATE '+JSON.stringify({
+    ...preview,selectedDifficulty:difficulty,assembly:{...preview.assembly,admissibleOnConfirmationCount:1,
+      members:[{uuid,canEnterOnConfirmation:true,missingEquipment}]}}));
+  return {w,goals,receive,solo,ready};
+}
+it('keeps a delivered invite through renamed or removed goals, bounds silence without assuming rejection',()=>{
+  vi.useFakeTimers();
+  try{
+    const {w,goals,receive}=rig();
+    w.extensionCommandSubmitted(invite);
+    expect(w.cooperationGate(enter)).toContain('送达待核');
+    receive(sent);
+    vi.advanceTimersByTime(5000);
+    goals.pop();
+    expect(w.cooperationGate(enter)).toContain('已向 Guest 发出邀请');
+    vi.advanceTimersByTime(10_000);
+    goals.push({target:'trial_tower',slot:1,text:'试炼塔单人练习',at:Date.now(),status:'active'});
+    expect(w.cooperationGate(enter+' confirm token')).toContain('超时不代表拒绝');
+    expect(w.cooperationGate(invite)).toContain('勿重复邀请');
+    expect(w.cooperationGate('/mycli arena status')).toBeNull();
+    expect(w.cooperationGate('/mycli dungeon start elsewhere')).toBeNull();
+    vi.advanceTimersByTime(90_000);
+    receive(sent);
+    expect(w.cooperationGate('/mycli arena rest')).toContain('未确认同行');
+    w.cooperationIdentity=()=>({...self,scope:'different-server'});
+    expect(w.cooperationGate(enter)).toBeNull();
+    w.cooperationIdentity=()=>self;
+    vi.advanceTimersByTime(75_000);
+    expect(w.cooperationGate(enter)).toBeNull();
+  }finally{vi.useRealTimers();}
+});
+it('requires the same invited player on the native roster, online and admitted on the platform',()=>{
+  const {w,receive}=rig();
+  w.extensionCommandSubmitted(invite);
+  receive('[队伍 player_offline] 目标不在线或名字不匹配');
+  expect(w.cooperationGate(enter)).toBeNull();
+  receive(sent);
+  receive('MC_TRIAL_STATE '+JSON.stringify(preview));
+  for(const invalid of [decorated.replace('"selfUuid":"'+uuid,'"selfUuid":"'+peer),
+    decorated.replace(self.world,'other'),decorated+' extra','<player> '+decorated]){
+    receive(invalid);
+    expect(w.cooperationGate(enter)).toContain('未确认同行');
+  }
+  receive(decorated);
+  expect(w.cooperationGate(enter)).toBeNull();
+  w.bridge.bot.players={Other:{uuid:peer}};
+  expect(w.cooperationGate(enter)).toContain('未确认同行');
+  w.bridge.bot.players={Guest:{uuid:peer}};
+  receive('MC_PARTY_STATE '+JSON.stringify({...party,roster:party.roster.slice(0,1)}));
+  expect(w.cooperationGate(enter)).toContain('未确认同行');
+});
+it('backs off repeated identical solo defeats even without goals and unlocks on attested changes',()=>{
+  vi.useFakeTimers();
+  try{
+    const {w,goals,receive,solo,ready}=rig();
+    goals[0].text='单人练习试炼';
+    solo('3');
+    expect(w.cooperationGate(enter)).toBeNull();
+    goals.pop();
+    solo('4',['靴子']);
+    solo('4',['靴子']);
+    expect(w.cooperationGate(enter)).toContain('已败 2 场');
+    expect(w.cooperationGate(enter+' confirm')).toContain('靴子');
+    expect(w.cooperationGate('/mycli arena difficulty adventure')).toBeNull();
+    ready('adventure',['靴子']);
+    expect(w.cooperationGate(enter)).toBeNull();
+    receive('MC_TRIAL_ASSEMBLY '+JSON.stringify({...preview.assembly,phase:'confirmation_required',
+      admissibleOnConfirmationCount:1,members:[{uuid,canEnterOnConfirmation:true,missingEquipment:['靴子']}]}));
+    expect(w.cooperationGate(enter+' confirm')).toBeNull();
+    ready('apocalypse',['靴子']);
+    expect(w.cooperationGate(enter)).toContain('15 分钟');
+    ready('apocalypse');
+    expect(w.cooperationGate(enter)).toBeNull();
+    vi.advanceTimersByTime(15_000);
+    expect(w.cooperationGate(enter)).toContain('已败 2 场');
+    receive(decorated); receive('MC_TRIAL_STATE '+JSON.stringify(preview));
+    expect(w.cooperationGate(enter)).toBeNull();
+    vi.advanceTimersByTime(15*60_000);
+    expect(w.cooperationGate(enter)).toBeNull();
+    solo('5');
+    expect(w.cooperationGate(enter)).toContain('30 分钟');
+    vi.advanceTimersByTime(30*60_000);
+    solo('6');
+    expect(w.cooperationGate(enter)).toContain('60 分钟');
+  }finally{vi.useRealTimers();}
+});
+it('excludes native onboarding practice and leaves a witnessed companion exam alone',()=>{
+  const {w,goals,solo}=rig();
+  goals.pop();
+  solo('3',[],true);solo('4');
+  expect(w.cooperationGate(enter)).toBeNull();
+  solo('5');
+  expect(w.cooperationGate(enter)).toContain('已败 2 场');
+  w.progressHere=()=>({cooperation:()=>({stale:false,companionWitness:true})});
+  w.goalAdjustment=()=>undefined;
+  expect(w.cooperationGate(enter)).toBeNull();
+});
+it('counts a pending loss exactly once, only after the matching arrival at the same revision',()=>{
+  const {receive,w,solo,goals}=rig();
+  goals.pop();
+  solo('3');
+  receive(start+' difficulty=apocalypse');
+  const arrival=(changes={})=>'MC_TRIAL_RETURN '+JSON.stringify({
+    ...defeat,endedAt:123456,returnStatus:'arrived',...changes});
+  receive(arrival());
+  receive(result({returnPending:true,endedAt:123456}));
+  for(const invalid of [{endedAt:999},{run:uuid},{recipient:'Other'},{revision:9},{floor:1},{returnStatus:'failed'}])
+    receive(arrival(invalid));
+  expect(w.cooperationGate(enter)).toBeNull();
+  receive(arrival());receive(arrival());receive(result());
+  expect(w.cooperationGate(enter)).toContain('已败 2 场');
+});
+it('does not attribute a later group defeat to the initial solo entry',()=>{
+  const t=new TrialRetry();
+  t.observe(start+' difficulty=normal',self,1,()=>[]);
+  t.joined(self.scope,peer);
+  t.observe(result(),self,2,()=>[1]);
+  expect(t.current(self.scope,3)).toBeUndefined();
 });

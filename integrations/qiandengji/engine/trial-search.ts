@@ -23,7 +23,29 @@ export class TrialSearchState {
     floor:number;remainingMobs:number|null;floorCleared:boolean;observedAtMs:number;
     guidance?:Record<string,unknown>;terminal?:{status:string;outcome:string;reason:string|null}} | undefined;
   private epoch=0;
-  reset(){this.current=undefined;this.progress=undefined;this.epoch++;}
+  private transit?:{sample:NonNullable<TrialSearchState['progress']>; until:number; user:string; world:string};
+  // Keep room policy separate from historical clear evidence. A forced
+  // return can leave the player alive in the same world, even without a result.
+  private room?:{user:string;world?:string;run:string;revision:number;floor:number;at:number;moved?:number;cleared?:boolean};
+  inRoom(now=Date.now()){
+    const r=this.room;
+    return !!r&&r.moved===undefined&&!r.cleared&&now>=r.at&&now-r.at<180000;
+  }
+  reset(){this.room=undefined;this.current=undefined;this.progress=undefined;this.transit=undefined;this.epoch++;}
+  /** Teleports invalidate the room immediately. A return packet may precede
+   * the matching result, so keep a short correlation slot, never a live room. */
+  relocate(user:string,world:string|null|undefined,now=Date.now()){
+    const sample=this.progress;
+    if(this.room){
+      if(!world||user!==this.room.user||this.room.world&&this.room.world!==world||now<this.room.at||now-this.room.at>=180000)this.room=undefined;
+      else this.room.moved??=now;
+    }
+    if(user&&world&&sample?.active&&sample.participant&&sample.run&&sample.revision!==null
+      &&(!sample.worldKey||sample.worldKey===world)&&sample.observedAtMs<=now&&now-sample.observedAtMs<60000)
+      this.transit={sample,until:now+30000,user,world};
+    else if(sample||this.transit?.world!==world||this.transit?.user!==user)this.transit=undefined;
+    this.current=undefined;this.progress=undefined;this.epoch++;
+  }
   read(now=Date.now()){return this.current&&this.current.expiresAtMs>now?{...this.current}:undefined;}
   facts(now=Date.now()){
     if(!this.progress)return {source:'server',fresh:false,status:'unverified',floorCleared:null,query:'trial.status'};
@@ -43,6 +65,22 @@ export class TrialSearchState {
     // This method is only fed trusted server feedback. The server decorates
     // room lifecycle messages; preserve that protocol instead of losing them.
     text=text.replace(/^【试炼塔·第\d+层】\s*/, '');
+    if(text.startsWith('MC_DUNGEON_START ')&&username&&text.split(/\s+/u).includes('recipient='+username)){
+      this.reset();
+      const f=Object.fromEntries(text.split(/\s+/u).slice(1).map(s=>s.split('=')));
+      if(!f.run||!/^\d+$/.test(f.revision)||!Number.isSafeInteger(+f.revision)||!Number.isSafeInteger(+f.floor)||+f.floor<1)return;
+      this.room={user:username,world:worldKey??undefined,run:f.run,revision:+f.revision,floor:+f.floor,at:now};
+      return;
+    }
+    const room=this.room;
+    if(room&&room.user===username){
+      const entered=/^已传送 \d+ 位登记参赛者进入第\s*(\d+)\s*\/\s*\d+\s*层[：:]/u.exec(text);
+      // A public room announcement alone never enrolls a bystander.
+      if(entered&&room.moved!==undefined&&now>=room.moved&&now-room.moved<=3000&&+entered[1]===room.floor+1)
+        this.room={...room,floor:+entered[1],at:now,moved:undefined,cleared:false};
+      const cleared=/^第\s*(\d+)\s*\/\s*\d+\s*层已通关/u.exec(text);
+      if(cleared&&+cleared[1]===room.floor)room.cleared=true;
+    }
     const native=QIANDENGJI_SERVER_QUERIES.find(q=>q.id==='trial.status')!.matchReply(text,[],username)?.data as Record<string,unknown>|undefined;
     if(native){
       this.record({...native,worldKey:native.worldKey??worldKey},'MC_TRIAL_STATE',now);return;
@@ -51,7 +89,15 @@ export class TrialSearchState {
       let result:Record<string,unknown>;
       try {result=JSON.parse(text.slice('MC_TRIAL_RESULT '.length));}catch{return;}
       if(!result||typeof result!=='object'||Array.isArray(result))return;
-      const previous=this.progress;
+      if(room&&room.user===username&&result.schemaVersion===1&&result.activityType==='trial_tower'
+        &&result.recipient===username&&result.run===room.run&&Number.isSafeInteger(result.revision)&&Number(result.revision)>room.revision
+        &&Number.isSafeInteger(result.floor)&&Number(result.floor)>=room.floor
+        &&(!result.worldKey||result.worldKey===(worldKey??room.world))
+        &&(result.status==='completed'||result.status==='cancelled'))this.room=undefined;
+      const pending=this.transit;
+      const previous=this.progress??(pending&&pending.user===username&&pending.world===worldKey
+        &&pending.until>=now&&pending.sample.observedAtMs<=now?pending.sample:undefined);
+      if(result.worldKey!==undefined&&result.worldKey!==(worldKey??previous?.worldKey))return;
       if(!previous||previous.terminal||!previous.active||!previous.participant||!username||result.schemaVersion!==1||result.recipient!==username||result.activityType!=='trial_tower'
         ||typeof result.run!=='string'||result.run!==previous.run
         ||!Number.isSafeInteger(result.revision)||Number(result.revision)<=(previous.revision??-1)
@@ -59,6 +105,7 @@ export class TrialSearchState {
         ||!(result.status==='completed'&&['won','lost','aborted'].includes(String(result.outcome))
           ||result.status==='cancelled'&&result.outcome==='failed'))return;
       this.current=undefined;
+      this.transit=undefined;
       // An explicit run terminal retires active-room facts immediately. It does
       // not prove a route, reward pickup or physical departure from the room.
       this.progress={...previous,floor:Number(result.floor),source:'MC_TRIAL_RESULT',revision:Number(result.revision),
@@ -70,7 +117,7 @@ export class TrialSearchState {
       const fields=Object.fromEntries(text.slice('MC_DUNGEON status '.length).split(/\s+/).map(s=>{const i=s.indexOf('=');return [s.slice(0,i),s.slice(i+1)];}));
       if(!username||fields.recipient!==username||fields.activityType!=='trial_tower'
         ||!['true','false'].includes(fields.participant)||!['true','false'].includes(fields.globalActive))return;
-      this.record({active:fields.globalActive==='true',participant:fields.participant==='true',
+      this.record({recipient:username,active:fields.globalActive==='true',participant:fields.participant==='true',
         floor:Number(fields.selfFloor),globalFloor:Number(fields.globalFloor),remainingMobs:Number(fields.remainingMobs),globalState:fields.globalState,
         run:fields.run,revision:fields.revision},'MC_DUNGEON status',now);return;
     }
@@ -102,7 +149,10 @@ export class TrialSearchState {
     if(cleared&&this.progress?.active&&now>=this.progress.observedAtMs&&now-this.progress.observedAtMs<60000&&this.progress.participant&&this.progress.floor===Number(cleared[1])){
       this.current=undefined;this.progress={...this.progress,source:'server-floor-clear',remainingMobs:0,floorCleared:true,observedAtMs:now,guidance:undefined};return;
     }
-    if(/^(?:进入第|已恢复第|第\s*\d+\s*\/\s*\d+\s*层已通关|本人试炼：)/.test(text))this.reset();
+    if(/^(?:进入第|已恢复第|第\s*\d+\s*\/\s*\d+\s*层已通关|本人试炼：)/.test(text)){
+      const next=this.room?.cleared&&text.startsWith('第')?this.room:undefined;
+      this.reset();this.room=next;
+    }
   }
   private record(native:Record<string,unknown>,source:string,now:number){
     const floor=Number(native.selfFloor??native.floor),remaining=Number(native.remainingMobs);
@@ -132,6 +182,7 @@ export class TrialSearchState {
       &&(native.nextFloor===undefined||native.nextFloor===floor+1)
       &&(native.state===undefined||native.state==='cleared')
       &&(native.globalState===undefined||native.globalState==='cleared');
+    this.transit=undefined;
     this.progress={source,run,revision,participant:native.participant===true,active:native.active===true,
       party:source==='MC_TRIAL_STATE'?floorParty(native,floor):undefined,
       canStart:typeof native.canStart==='boolean'?native.canStart:undefined,
@@ -140,6 +191,12 @@ export class TrialSearchState {
         &&(native.globalFloor===undefined||Number(native.globalFloor)===floor)
         &&(native.globalState==='cleared'||native.state==='cleared'||intermission),observedAtMs:now,
       guidance:this.guidance(native)};
+    if(source==='MC_TRIAL_STATE'||source==='MC_DUNGEON status'){
+      if(!native.active||!native.participant)this.room=undefined;
+      else if(run&&revision!==null&&floor>0&&typeof native.recipient==='string')
+        this.room={user:native.recipient,world:this.progress.worldKey??(this.room?.run===run?this.room.world:undefined),
+          run,revision,floor,at:now,cleared:this.progress.floorCleared};
+    }
     if(native.active&&native.participant&&remaining>0)this.set(floor,remaining,now);
     else this.current=undefined;
   }

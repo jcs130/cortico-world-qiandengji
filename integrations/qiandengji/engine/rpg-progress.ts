@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedShelterStatus } from './server-query.ts';
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
+import { GuildContracts, guildContractGoal, type ContractGoal } from './guild-contracts.ts';
 
 type Goal={kind?:string|null;text:string;target?:string|null;at?:number};
 type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null})[]};
@@ -84,6 +85,9 @@ function awaitingCooperation(r:Row){
 }
 function goalKind(goal:Goal):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
+  // A trial can be a condition of a contract. A floor receipt is never
+  // evidence that the contract was accepted, delivered or rewarded.
+  if(guildContractGoal(goal))return 'contract';
   if(/trial_tower|试炼塔/.test(value))return 'trial';
   // A hyphenated design key is not an assessment. A postmortem without an
   // acceptance claim has its own local completion criteria.
@@ -95,7 +99,6 @@ function goalKind(goal:Goal):Kind|undefined{
   if(/村民委托|村庄委托|\bvq_/.test(value))return 'village';
   if(/玩家委托|托管委托|\bcommission\b|\bpc_[a-z0-9]+\b/.test(value))return 'commission';
   if(/(?:打通|通关|完成|打完).{0,12}副本|副本.{0,24}(?:打通|通关|领奖|领取奖励)|\bdungeon\b/.test(value))return 'dungeon';
-  if(/公会委托|\bcontract\b/.test(value))return 'contract';
   if(/主线任务|主线第|\bmainline\b|\bstory:|\bact\d+_/.test(value))return 'main';
 }
 
@@ -122,9 +125,27 @@ function nextCue(r:Progress,rows:Progress[],focus?:GoalFocus){
  * Do not infer a claim, promotion, construction right or acceptance from a goal string. */
 export class RpgProgress {
   private records=new Map<string,Progress>();
+  private contracts=new GuildContracts();
+  // Cleared floors are historical evidence. Never project a past room as
+  // currently occupied, or infer earlier clears from the current floor.
+  private trialProof?:{scope:string;revision:number;reached:number;at:number;cleared:Map<number,number>};
+  noteTrialFloor(sample:Trial){
+    if(!this.world||!this.subject||!('run' in sample)||!sample.fresh||!sample.active||!sample.participant||
+      !sample.run||sample.revision===null||sample.floor<1||sample.floor>256||
+      sample.worldKey&&sample.worldKey!==this.world||
+      !['MC_TRIAL_STATE','MC_DUNGEON status'].includes(sample.source))return;
+    const scope=attemptScope(this.world,'trial','trial_tower',sample.run);
+    const old=this.trialProof;
+    if(old&&(old.at>sample.observedAtMs||old.scope===scope&&old.revision>sample.revision))return;
+    const cleared=old?.scope===scope?old.cleared:new Map<number,number>();
+    if(sample.floorCleared&&sample.remainingMobs===0)cleared.set(sample.floor,sample.observedAtMs);
+    else if(sample.remainingMobs!==null&&sample.remainingMobs>0)cleared.delete(sample.floor);
+    this.trialProof={scope,revision:sample.revision,reached:sample.floor,at:sample.observedAtMs,cleared};
+  }
+  private subject?:string;
   // v1 has no shared snapshot revision. A page is a view, never a replacement
   // for the domain ledger and never a fragment to append to an earlier page.
-  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string};
+  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string;offers?:string[]};
   /** A journal summary can prompt a read, never stand in for a status receipt. */
   journalShelter(now=Date.now()){
     const page=this.journalPage;
@@ -149,7 +170,7 @@ export class RpgProgress {
   private world='';
   private site?:{checkedAt:number;at:number[];allowed:boolean;reason:string|null};
   private supply?:{at:number;category:string;materials:string[]};
-  reset(){this.records.clear();this.journalPage=undefined;this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
+  reset(){this.trialProof=undefined;this.contracts=new GuildContracts();this.subject=undefined;this.records.clear();this.journalPage=undefined;this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
   bind(world:string){
     if(world!==this.world){this.reset();this.world=world;}
   }
@@ -166,6 +187,7 @@ export class RpgProgress {
     // recompute them across every page and linked quest system.
     if(this.journalPage&&row.observedAt>=this.journalPage.at&&row.kind!=='village'&&row.kind!=='dungeon'){
       this.journalPage.counts=undefined;
+      this.journalPage.offers=undefined;
     }
     this.records.delete(key);
     if(this.records.size>=24)this.records.delete(this.records.keys().next().value!);
@@ -173,6 +195,14 @@ export class RpgProgress {
   }
   observe(text:string,username:string,uuid:string|undefined,now=Date.now()){
     if(!this.world||!uuid||!username||text.length>65536)return;
+    if(this.subject&&this.subject!==uuid){const world=this.world;this.reset();this.bind(world);}
+    this.subject=uuid;
+    if(text.startsWith('MC_DUNGEON_START ')&&text.split(/\s+/u).includes('recipient='+username))this.trialProof=undefined;
+    if(!text.startsWith('MC_')||text.startsWith('MC_GUILD_DELIVERY ')){
+      const delivered=this.contracts.notice(text,now,uuid,this.world);
+      if(delivered)this.recordDelivery(delivered,now);
+      return;
+    }
     const wire=/^MC_(GUILD_EXAM|JOURNAL|TASK_STATE|SITE_DUNGEON_STATE|VILLAGE_GUILD|GUILD_CHEST_EVENT|LAND_ACCESS) (\{[^\r\n]*\})$/u.exec(text);
     if(!wire)return;
     let v:unknown;
@@ -223,7 +253,7 @@ export class RpgProgress {
       const blockedBy=id(r.blockedBy)??(!filed&&reason&&!['ok','observed','completed','passed'].includes(reason)?reason:null);
       const fields=counters(r,kind);
       // A submission flag alone is never evidence of acceptance.
-      const verified=!!(id(r.phase)??id(r.state))&&!!runId&&(!expiresAt||expiresAt>now)&&!blockedBy&&!fields.issuer&&r.durableConfirmed!==false&&
+      const verified=!(page&&kind==='contract')&&!!(id(r.phase)??id(r.state))&&!!runId&&(!expiresAt||expiresAt>now)&&!blockedBy&&!fields.issuer&&r.durableConfirmed!==false&&
         (filed||!r.state||r.state===phase)&&!(fields.progress!==undefined&&fields.target!==undefined&&fields.progress<fields.target)&&
         (kind==='exam'?filed||phase==='passed'&&r.reason!=='timeout'&&!fields.missingProofs?.length&&r.available!==false:
           phase==='completed'&&r.durableConfirmed===true);
@@ -255,6 +285,10 @@ export class RpgProgress {
         !Number.isSafeInteger(v.sequence)||Number(v.sequence)<=(this.sequence.get(session)??-1))return;
       if(!this.sequence.has(session)&&this.sequence.size>=8)this.sequence.delete(this.sequence.keys().next().value!);
       this.sequence.set(session,Number(v.sequence));
+      if(kind==='contract'){
+        const delivered=this.contracts.transition(v,at,now);
+        if(delivered){this.recordDelivery(delivered,now);return;}
+      }
       ingest(v,kind,key,at);return;
     }
     if(wire[1]==='GUILD_EXAM'){
@@ -266,6 +300,7 @@ export class RpgProgress {
       if(!QIANDENGJI_SERVER_QUERIES.find(q=>q.id==='journal')!.matchReply(text,args,username))return;
       const at=v.observedAt===undefined?now:time(v.observedAt);
       if(!at||at>now+5000||now-at>120000||at<(this.journalPage?.at??0))return;
+      this.contracts.journal(v,this.world,at);
       const page=new Map<string,Progress>();
       for(const item of v.items as Row[]){
         const kind=kindOf(item.sourceSystem), key=id(item.sourceId);
@@ -297,8 +332,35 @@ export class RpgProgress {
         &&(one.worldKey===undefined||one.worldKey===this.world)&&one.available!==false
         &&['active','awaiting_structure','in_progress'].includes(String(one.phase??one.state))
         &&(time(one.expiresAt)??time(one.deadlineAt)??Infinity)>now?id(one.runId)??undefined:undefined;
-      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun};
+      const offers=(v.items as Row[]).flatMap(r=>r.sourceSystem==='offer'&&r.group==='guild'&&
+        r.journalState==='available'&&r.phase==='available'&&id(r.sourceId)&&
+        (r.worldKey===undefined||r.worldKey===this.world)?[String(r.sourceId)]:[]);
+      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun,offers:newer?undefined:offers};
     }
+  }
+  private recordDelivery(row:{id:string;run:string;local?:string},now:number){
+    this.store({kind:'contract',id:row.id,runId:row.run===row.local?null:row.run,phase:'completed',
+      observedAt:now,expiresAt:null,verified:true,reward:'deposited',next:null,blockedBy:null});
+  }
+  contractIdentity(goal:ContractGoal,now=Date.now()){
+    if(!guildContractGoal(goal))return;
+    const live=this.contracts.match(goal,now);
+    if(live&&(!goal.evidenceScope||this.belongs(live,goal.evidenceScope)))
+      return attemptScope(this.world,'contract',live.id,live.run);
+    return goal.evidenceScope?.startsWith('contract:')?goal.evidenceScope:undefined;
+  }
+  private belongs(row:{id:string;run:string;local?:string},binding:string){
+    return [row.run,row.local].some(run=>run&&attemptScope(this.world,'contract',row.id,run)===binding);
+  }
+  contractAdmission(goal:ContractGoal,now=Date.now()){
+    if(!guildContractGoal(goal))return null;
+    const live=this.contracts.match(goal,now);
+    if(live&&(!goal.evidenceScope||this.belongs(live,goal.evidenceScope)))return null;
+    const closed=this.contracts.delivery(goal,now);
+    if(closed&&goal.evidenceScope&&this.belongs(closed,goal.evidenceScope))return null;
+    const current=this.contracts.current(now);
+    return (current?'当前在办 contract:'+current.id+'。':'未核实本人在办委托。')+
+      '可接不等于已接。查 mc_query journal ["mine"]，按本人当前委托的完整 ID 和场次登记，勿重复接单。';
   }
   /** The published dungeon query identifies a recipient, not a subject UUID.
    * Its lastOutcome often refers to a prior visit. A win needs live participation
@@ -353,6 +415,13 @@ export class RpgProgress {
       rows.push(row.expiresAt!==null&&now>=row.expiresAt&&!row.verified?
         {...row,...(row.liveExam?{liveExam:false}:{}),phase:'expired',blockedBy:'timeout',verified:false,next:row.kind==='exam'?'guild.exam.status':'journal'}:{...row});
     }
+    const live=this.contracts.current(now);
+    if(live&&live.names.length&&!rows.some(r=>r.kind==='contract'&&r.id===live.id&&r.runId===live.run)){
+      const index=rows.findIndex(r=>r.kind==='contract'&&r.id===live.id&&!r.runId&&!r.verified);
+      if(index>=0)rows.splice(index,1);
+      rows.push({kind:'contract',id:live.id,runId:live.run===live.local?null:live.run,phase:'active',
+        observedAt:live.seen,expiresAt:live.deadline??null,verified:false,reward:'unknown',next:'/mycli guild status',blockedBy:null});
+    }
     return rows;
   }
   taskCounts(now=Date.now()){
@@ -361,11 +430,14 @@ export class RpgProgress {
   }
   brief(rows:Progress[],now=Date.now(),focus?:GoalFocus){
     const c=this.taskCounts(now);
+    const offers=this.journalPage?.offers?.filter(id=>id!==this.contracts.current(now)?.id);
     const totals=c?'[本人任务] '+(c.sourcesPending?'暂见':'')+'已接 '+c.accepted+'（进行中 '+c.in_progress+
       '、暂停 '+c.paused+'、待交付 '+c.ready_to_turn_in+'、待领奖 '+c.ready_to_claim+'、受阻 '+c.blocked+
-      '） 可接 '+c.available+'，已结束 '+c.closed+(c.sourcesPending?'。另有 '+c.sourcesPending+' 项来源待同步，数量未齐':''):'';
+      '） 可接 '+c.available+'，已结束 '+c.closed+(c.sourcesPending?'。另有 '+c.sourcesPending+' 项来源待同步，数量未齐':'')+
+      (offers?.length?'。本页可接，未接单 '+offers.join('、'):''):'';
     if(!rows.length)return totals;
-    const priority=(r:Progress)=>r.issuer||inactive.has(r.phase)?3:r.canSubmit||r.journalState==='ready_to_claim'||r.journalState==='ready_to_turn_in'?0:r.kind==='main'?1:2;
+    const priority=(r:Progress)=>r.issuer||inactive.has(r.phase)?3:r.canSubmit||r.journalState==='ready_to_claim'||r.journalState==='ready_to_turn_in'||
+      r.kind==='contract'&&(r.verified||this.contracts.current(now)?.id===r.id)?0:r.kind==='main'?1:2;
     const details=[...rows].sort((a,b)=>priority(a)-priority(b)).slice(0,4).map(r=>r.kind+':'+r.id+'@'+(r.runId??'场次待查')+
       (r.floor?' 第'+r.floor+'层':'')+' '+r.phase+(r.verified?' 已验':'')+
       (r.issuer?' 本人发布，等接单者交付':'')+(r.progress===undefined?'':' 进度'+r.progress+'/'+(r.target??'?'))+
@@ -427,6 +499,7 @@ export class RpgProgress {
     return undefined;
   }
   scope(goal:Goal,trial:Trial,now=Date.now()){
+    if(guildContractGoal(goal))return this.contractIdentity(goal,now);
     const row=this.match(goal,trial,now);
     if(!row?.runId||inactive.has(row.phase))return;
     // The host also calls this hook when merely reading an old board.
@@ -461,25 +534,53 @@ export class RpgProgress {
         return 'canStart:true 只证明可开场。请将其他验收条件拆为独立步骤，分别核对。';
       }
     }
-    if(action==='milestone'&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text))return null;
+    const floorClaim=kind==='trial'&&/清场|过关|清怪|清空|通关|清完|清第|打通|已过第|击败|击杀|亲手|领奖|奖励/u.test(text);
+    if(action==='milestone'&&!floorClaim&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
+      &&!(kind==='contract'&&/交付|委托完成|guild claim|life claim|整单完成/u.test(text)))return null;
+    if(kind==='contract'){
+      const closed=this.contracts.delivery(goal,now);
+      if(closed&&binding&&this.belongs(closed,binding)){
+        if(/领奖|领取奖励/.test(text))return '公会奖励已入箱，尚未确认本人取出。';
+        return null;
+      }
+    }
     const row=this.match(goal,trial,now);
     const query=kind==='trial'?'trial.status':kind==='exam'?'guild.exam.status':
       kind==='dungeon'&&row?'dungeon.status '+row.id:'journal';
     const reject=(why:string)=>why+'。先查 mc_query '+query+'，按原任务和场次核对，不能把完成一步、历史成绩或已提交当验收。';
+    if(kind==='trial'){
+      const proof=this.trialProof;
+      const claim=checkpoint ? [text,checkpoint.judgment].join(' ') : text;
+      if(/击败|击杀|打败|亲手|补刀|单杀/u.test(claim))return reject('本层回执不证明个人击杀归属。仅清场可按真实条件修订原步骤');
+      if(/领奖|领取奖励|奖励已领取|已领.*奖励/u.test(claim)&&row?.reward!=='claimed')return reject('未确认奖励领取');
+      const requested=[...claim.matchAll(/(?:第|到|至|清)\s*(\d+)\s*层/gu)].map(m=>Number(m[1]));
+      const floor=requested[0],at=proof?.cleared.get(floor);
+      if(binding&&proof&&binding===proof.scope&&at!==undefined&&now>=at&&now-at<600000&&
+        (goal.at===undefined||goal.at<=at)&&requested.every(n=>n===floor)&&
+        (!row?.runId||binding===attemptScope(this.world,'trial','trial_tower',row.runId))&&
+        /清场|过关|清怪|清空|通关|清完|清第|通过|打通/u.test(text)){
+        if(/领奖|奖励|领取|拿到|获得|开箱|掉落|全塔|整塔|全程|全层|最后一层|所有层|全部层|证书|组队|协作|整场|公会|委托/u.test(claim))
+          return reject('本层清场不证明额外条件');
+        const threshold=Number(checkpoint?.judgment?.match(/\bfloor\s*>=\s*(\d+)/iu)?.[1]??0);
+        if(threshold>proof.reached)return reject('本层已清场，尚无下一层本人到场回执');
+        return null;
+      }
+    }
     if(!row?.runId||row.phase==='expired')return reject(kind==='exam'?'未匹配当前考试场次，蓝图名不是考题 ID，旧场次不可续用':'没有该目标的有效场次');
+    if(kind==='contract'&&(row.reward==='deposited'||row.verified&&goal.at!==undefined&&!binding))
+      return reject('交付回执缺少原实例绑定');
     if(guildExamTarget(goal)&&!binding&&row.startedAt&&goal.at!==undefined&&goal.at<row.startedAt)return reject('目标登记早于本场开考');
     // A final result may validate the original binding but must not create a new one.
     if(binding&&!['failed','lost','aborted','interrupted'].includes(row.phase)){
-      const scope=guildExamTarget(goal)&&row.verified?attemptScope(this.world,row.kind,row.id,row.runId):this.scope(goal,trial,now);
+      const scope=(guildExamTarget(goal)||kind==='contract')&&row.verified?attemptScope(this.world,row.kind,row.id,row.runId):this.scope(goal,trial,now);
       if(scope!==binding)return reject('场次已变更');
     }
     if(/领奖|领取奖励/.test(text)&&row.reward!=='claimed')return reject('未确认奖励领取');
     if(kind==='trial'){
       const floor=Math.max(0,...Array.from(text.matchAll(/(?:第|到|至)\s*(\d+)\s*层/g),m=>Number(m[1])));
-      if(/击败|击杀|打败/.test(text))return reject('本层回执不证明指定目标击败归属');
       if(floor){
         if(!row.floor||row.floor<floor)return reject('没有到达目标层的证据');
-        if(!/击败|击杀|打败|通关|清空|打通|清掉|清完|通过|战胜/.test(text)&&['active','floor_clear'].includes(row.phase))return null;
+        if(!floorClaim&&!/通关|清空|打通|清掉|清完|通过|战胜|清场|过关|清怪|清第/.test(text)&&['active','floor_clear'].includes(row.phase))return null;
         if(row.phase==='floor_clear'&&row.floor===floor&&!/击败|击杀|打败/.test(text))return null;
       }
     }
