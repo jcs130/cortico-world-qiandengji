@@ -14,6 +14,7 @@ import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL, housingLessonIssue } from './housing.ts';
 import { Vec3 } from 'vec3';
 import { ContractRelease } from './contract-release.ts';
+import { VillageCommissions } from './village-commissions.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { TravelLandings } from './travel-points.ts';
@@ -24,6 +25,7 @@ import { PositionVoiceBindings } from './voice-speaker-binding.ts';
 import { NumenNearbyJoin, type NumenNearbyMessage } from './numen-nearby.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 import * as extensionApi from 'agent-mc-world/extension';
+import { nativeBodyBlockedReason } from 'agent-mc-world/client';
 import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
 import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
@@ -53,13 +55,23 @@ import { TacticalMinecraftWorld, COMBAT_TACTIC_TOOL, BATTLEFIELD_CHANNEL } from 
 export const SERVER_QUERY_DECLARATION = serverQueryTool(QIANDENGJI_SERVER_QUERIES);
 const isAmbientMaidCaption = (body: unknown) => typeof body === 'string'
   && /^这只[^，。！？?!\r\n]{1,120}倒下了，干得漂亮！$/u.test(body);
+function companionMovementHint(index:number,skill:'follow'|'goto_player') {
+  return '第 '+(index+1)+' 步未受理。目标是伙伴，'+skill+' 不能按伙伴显示名找玩家。'
+    +'让伙伴跟我走用 mc_companions follow，传 companionId 和新 requestId；已提交先查原编号。'
+    +'我要去伙伴身边则查 nearby 或 context，核实同世界的当前位置后再 goto。原任务保留。';
+}
+
+function isCompanionMode(action:string):boolean {
+  return action==='follow'||action==='stay'||action==='sit';
+}
+
 type MaidWrite = {
   entry: MaidCommand;
   reply?: MaidReply;
   check?: ReturnType<typeof setTimeout>;
   checked?: boolean;
   pending?: { at:number; deadline:number; sampledAt:string };
-  submission?: 'checking_capability' | 'queued' | 'not_dispatched' | 'unknown';
+  submission?: 'checking_capability' | 'dispatching' | 'sent' | 'queued' | 'not_dispatched' | 'unknown';
   reason?: string;
 };
 export const SERVER_TOOLS: ReadonlyArray<Omit<ToolDef,'handler'>> = [QIANDENGJI_CAST_TOOL, COMBAT_TACTIC_TOOL, {
@@ -97,6 +109,7 @@ protected readonly trialSearch = new TrialSearchState();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
   private readonly contractRelease = new ContractRelease();
+  private readonly villageOrders = new VillageCommissions();
   private readonly stations = new StationRecovery();
   private readonly stashMaterials = new StashMaterials();
   private readonly pendingPurchases = new PendingPurchases();
@@ -587,8 +600,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     // An online roster does not attest the same player's presence on the
     // platform. Keep the real head count, while deferring the entry step.
     const check=confirmed>=2&&!busy;
-    const participationReady=check?this.cooperationParty.assembled(who.scope,now,online,team?.since??0):undefined;
-    const meeting=check&&!participationReady?this.cooperationParty.assemblyHint(who.scope,now,online)
+    const since=team?.since??0;
+    const participationReady=busy?undefined:check&&this.cooperationParty.assembled(who.scope,now,online,since);
+    const meeting=check&&!participationReady?this.cooperationParty.assemblyHint(who.scope,now,online,since)
       ??'先核实 trial.status 与正式队伍名单，集结通知和准备标记都不算到场。':undefined;
     return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,participationReady,
       waitingUntil:this.cooperationParty.waitingUntil(who.scope,now),
@@ -627,6 +641,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     if(/\s(?:recycle|stash|储物)\s/iu.test(command))this.trialEquipment?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command);
+    this.villageOrders?.submitted(command,this.housingViewer());
     if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|verify|cancel|submit)\b/iu.test(command))this.housing?.engineering?.invalidate();
     const invited=invitationTarget(command);
     if(invited){
@@ -731,8 +746,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const joined=who&&this.cooperationParty&&this.cooperationParty.players(who.scope,now,online)>=2;
     if(!together&&who&&this.cooperationParty&&(team||pending||joined)){
       this.readPlatformOnce();
-      const hint=this.cooperationParty.assemblyHint(who.scope,now,online);
-      if(hint&&joined&&!this.cooperationParty.assembled(who.scope,now,online)){
+      const since=team?.since??pending?.at??0;
+      const hint=this.cooperationParty.assemblyHint(who.scope,now,online,since);
+      if(hint&&joined&&!this.cooperationParty.assembled(who.scope,now,online,since)){
         this.readPartyOnce();
         return '未开场。'+hint+' 核对 trial.status 和 /mycli social party status --json。';
       }
@@ -790,7 +806,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return '未开场。'+why+decision.cue+' 队友到场后查 /mycli social party status --json；独立练习须另列明确的单人试炼目标。';
   }
   protected extensionCommandAdmission(command: string) {
-    const gate=this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
+    const gate=this.villageOrders?.admission(command,this.housingViewer())
+      ??this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
       ?? (/\s(?:sell|buy)\s/iu.test(command)?this.trialGearCue?.(command):null)
@@ -935,7 +952,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   protected override combatHealingUrgent(bot: Bot) { return this.selfHealAvailable && this.combatSpells.wantsHeal(bot.health ?? 0); }
   private lastEntryDenial?:{scope:string;note:string;at:number};
-  private companionAddressIssue(to:unknown){
+  private companionAddressKind(to:unknown): 'companion'|'unknown-uuid'|undefined {
     if(typeof to!=='string'||!to.trim())return;
     const recipient=to.trim().toLowerCase();
     const observations=this.maids?.addresses?.()??this.maids?.summary?.()??[];
@@ -953,7 +970,17 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       return this.extensionPositionVoiceIdentity?.(bot!,p.uuid)===undefined&&
         !observations.some(row=>row.maidId?.toLowerCase()===p.uuid.toLowerCase());
     }))return;
-    if(!isCompanion&&!projection)return '未发送。该 UUID 未核实为在线玩家，画面中的投影编号也不能用于私聊。'
+    return isCompanion||projection?'companion':'unknown-uuid';
+  }
+  private isCompanionTarget(name:unknown):boolean{
+    if(typeof name!=='string'||!name.trim())return false;
+    const types=this.bridge?.bot?.registry?.entitiesByName;
+    return !Object.hasOwn(types??{},name.trim().toLowerCase())&&this.companionAddressKind(name)==='companion';
+  }
+  private companionAddressIssue(to:unknown){
+    const kind=this.companionAddressKind(to);
+    if(!kind)return;
+    if(kind==='unknown-uuid')return '未发送。该 UUID 未核实为在线玩家，画面中的投影编号也不能用于私聊。'
       +'用 /mycli locate list 核对玩家账号；伙伴用 mc_companions list 核实后单独交谈。不要改发公屏。';
     return '未发送。这个名字或编号对应伙伴，玩家私聊和队伍邀请不能用伙伴名。'
       +'找伙伴交谈先核实 mc_companions list，再用 chat 和对应的 companionId、新 requestId。'
@@ -985,6 +1012,21 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   override tools(): ToolDef[] {
     return super.tools().map((tool):ToolDef=>{
+      if(tool.name==='mc_do')return {...tool,handler:async(args,ctx)=>{
+        // A malformed companion step never reaches extensionAdmission. The
+        // generic "supply a player name" correction would create a second miss.
+        if(this.bridge?.connected&&Array.isArray(args.steps)){
+          for(const [index,step] of args.steps.entries()){
+            if((step?.skill!=='follow'&&step?.skill!=='goto_player') || (typeof step.name==='string' && step.name.trim()))continue;
+            const explicitId=step.companionId??step.maidId;
+            if(!(typeof explicitId==='string'&&explicitId.trim())&&!this.isCompanionTarget(step.target))continue;
+            ctx.signal?.throwIfAborted();
+            return {failed:true,text:companionMovementHint(index,step.skill),
+              data:{status:'not_dispatched',code:'COMPANION_NOT_PLAYER',step:index+1,sent:false,terminal:true,retryable:false}};
+          }
+        }
+        return tool.handler(args,ctx);
+      }};
       if(tool.name==='mc_query_receipt')return {...tool,handler:async(args,ctx)=>{
         const out=await tool.handler(args,ctx);
         return typeof out==='string'?out:displayQuery(out);
@@ -1107,7 +1149,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (previous && previous.entry.command !== entry.command) {
       return {text:'requestId 已用于不同操作，请查原 operationId 的回执。',failed:true};
     }
-    if (previous && (entry.order || (entry.action === 'chat' && previous.submission !== 'not_dispatched'))) return this.maidSubmission(previous,undefined,true);
+    const mode = isCompanionMode(entry.action);
+    if (previous && (entry.order || ((mode || entry.action === 'chat') && previous.submission !== 'not_dispatched'))) return this.maidSubmission(previous,undefined,true);
 
     if(entry.action==='chat'&&typeof native.text==='string'){
       const issue=this.cooperationParty?.intent.playerSeatIssue(native.text,Date.now());
@@ -1131,6 +1174,36 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       if (this.maidPort !== port || this.bridge?.bot !== bot || ctx.signal?.aborted) {
         write.submission = 'not_dispatched';
         write.reason = ctx.signal?.aborted ? 'call_cancelled' : 'connection_closed';
+        return this.maidSubmission(write);
+      }
+    }
+
+    // These three native modes direct the companion, not the player's body.
+    // Reserve before the first await. A subsequent player task must not cancel
+    // an unsent change by replacing an unrelated body queue entry.
+    if (mode) {
+      write.submission = 'dispatching';
+      delete write.reason;
+      let attempted = false;
+      try {
+        const command = commandForCompanion(entry,port.companionFields);
+        const result = await this.paceConnectedCommand(bot, ctx.signal, () => {
+          if (ctx.signal?.aborted || this.maidPort !== port || this.maidWrites.get(entry.requestId) !== write) {
+            return {failed:true as const,text:'连接已更换或请求已取消。'};
+          }
+          const blocked = nativeBodyBlockedReason(bot,'chat') ?? this.bodyInhibitReason;
+          if (blocked) return {failed:true as const,text:blocked};
+          attempted = true;
+          bot.chat(command);
+          return null;
+        });
+        write.submission = result?.failed ? 'not_dispatched' : 'sent';
+        if (result?.failed) write.reason = result.text;
+        return this.maidSubmission(write,result ?? undefined);
+      } catch {
+        // A transport error after handing off a packet cannot prove non-delivery.
+        write.submission = attempted ? 'unknown' : 'not_dispatched';
+        write.reason = attempted ? 'transport_result_unknown' : 'dispatch_cancelled';
         return this.maidSubmission(write);
       }
     }
@@ -1252,6 +1325,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           data:{status:'not_dispatched',reason:'request_conflict',goalCompleted:false}};
       }
       entry.operationAction = original.entry.action;
+      if (original.submission === 'dispatching') return this.maidSubmission(original,undefined,true);
       // Don't duplicate a server lookup on every model iteration. Never
       // manufacture a fresh receipt, or satisfy an explicit query ID from cache.
       const known=original.pending, now=Date.now();
@@ -1329,11 +1403,16 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const {entry,submission:status,reason} = write;
     const operation = {companionId:entry.maidId,operationId:entry.operationId,action:entry.action,status,reason,duplicate,goalCompleted:false};
     const chat = entry.action === 'chat';
-    const advice = chat
+    const mode = isCompanionMode(entry.action);
+    const advice = mode
+      ? (duplicate?'同一请求未重发。':'') + (status==='sent'?'已发送指令，未核实伙伴模式生效。':'发送结果待核实。')
+      : chat
       ? (duplicate ? '同一请求未重发。' : '') + '查询成功不等于对话送达，认准 data.status。'
       : '队列受理、发送和制作完成分别核对。';
-    const next = status === 'not_dispatched'
-      ? (chat ? '未提交对话。先核对连接与失败原因。' : '未进入身体队列。请根据原因处理；能力未知时先查 workshop。')
+    const next = status === 'dispatching'
+      ? '原编号正在等候发送，无需重发或查询服务端。'
+      : status === 'not_dispatched'
+      ? (mode ? '伙伴模式未提交，请核对原连接与失败原因。' : chat ? '未提交对话。先核对连接与失败原因。' : '未进入身体队列。请根据原因处理；能力未知时先查 workshop。')
       : `${advice}用 mc_companions {action:"receipt",companionId:"${entry.maidId}",operationId:"${entry.operationId}",operationAction:"${entry.action}"} 查询原结果，保留原 ID。`;
     return {...outcome,text:[outcome?.text,`伙伴 operationId=${entry.operationId} · ${status}。`,next].filter(Boolean).join('\n'),
       data:{...outcome?.data,companionOperation:operation},...(['not_dispatched','unknown'].includes(status ?? '') ? {failed:true as const} : {})};
@@ -1573,6 +1652,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     if (/^(?:已接公会委托|已放弃|公会委托已|委托交付成功|阶段已交付|当前没有在办|MC_MARKET_(?:VERIFY|STATUS|CHECK) )/u.test(text))this.housing?.engineering?.invalidate();
+    if(text.startsWith('MC_VILLAGE_GUILD '))this.villageOrders?.observe(text,this.housingViewer());
     this.contractRelease?.notice(text,text.startsWith('已有在途委托「')?this.housingViewer():undefined);
     this.combatSpells.noteTargetFeedback(text);
     const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
@@ -1627,10 +1707,12 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         if(who&&(text.startsWith('MC_PARTY_STATE ')||text.startsWith('MC_TRIAL_STATE '))){
           const party=this.cooperationParty;
           const online=Object.values(bot?.players??{}).map(p=>p.uuid);
-          const relevant=party.intent.need(this.goalTable().list,now)||party.waiting(who.scope,now)||exam;
+          const currentTeam=party.intent.need(this.goalTable().list,now);
+          const pending=party.waiting(who.scope,now);
+          const relevant=currentTeam||pending||exam;
           if(relevant&&party.players(who.scope,now,online)>=2){
             if(text.startsWith('MC_PARTY_STATE ')&&party.rosterAt(who.scope)===now)this.readPlatformOnce();
-            const line=party.assemblyHint(who.scope,now,online);
+            const line=party.assemblyHint(who.scope,now,online,currentTeam?.since??pending?.at??0);
             if(line&&party.platformAt(who.scope)===now&&bot?._client?.state==='play'&&this.bridge?.connected&&
               (!this.assemblyCue||this.assemblyCue.scope!==who.scope||this.assemblyCue.text!==line||now-this.assemblyCue.at>=60_000)){
               this.assemblyCue={scope:who.scope,text:line,at:now};
@@ -1719,7 +1801,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote} 当前 ${JSON.stringify(current)}`;
     });
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),
+      parts=[{key:'rpgProgress',text:[this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
@@ -1960,6 +2042,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.trialEquipment?.clear();
     this.stashMaterials?.clear();
     this.contractRelease?.reset();
+    this.villageOrders?.reset();
     this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset();
     this.resetChatPolicy(refresh?this.bridge?.bot??undefined:undefined);
     const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null);
@@ -2048,8 +2131,14 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
     for (const [index, step] of steps.entries()) {
+      if(step.skill==='follow'||step.skill==='goto_player'){
+        // Do not turn a display name into a player meeting or interrupt the
+        // active task. A real player or a registered entity type may share it.
+        if(this.isCompanionTarget?.(step.name)) return companionMovementHint(index,step.skill);
+      }
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
       const denied = command && (this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
+        ??this.villageOrders?.admission(command,this.housingViewer())
         ??this.contractRelease?.admission(command,this.housingViewer())??this.checkStore(command));
       if (denied) return `第 ${index + 1} 步${denied}`;
       if (step.skill === 'server_travel') {

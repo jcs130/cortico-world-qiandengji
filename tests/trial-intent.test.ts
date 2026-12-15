@@ -342,7 +342,7 @@ it('ties the planning hold to the exact current personal contract even with a pa
   intent.journal({...mine,subjectUuid:peer},now,world,uuid);
   expect(intent.need(goals,now)).toBeUndefined();
   intent.journal(mine,now,world,uuid);
-  expect(w.extensionGoalRequirement(now)).toMatchObject({slots:[1],required:2,confirmed:1});
+  expect(w.extensionGoalRequirement(now)).toMatchObject({slots:[1],required:2,confirmed:1,participationReady:false});
   expect(JSON.stringify(goals)).toEqual(before);
   goals[0].text='换成不提人数的标题';
   expect(intent.need(goals,now)).toMatchObject({slots:[1],since:now});
@@ -378,4 +378,50 @@ it('reads legacy outreach timestamps once without writing the old key or treatin
   b.w.cooperationParty.intent.companionChat('一起去试炼吗',now);
   expect(JSON.parse(readFileSync(file,'utf8'))).toEqual({companionContactAt:now});
   expect(b.w.cooperationParty.intent.need([],now+180000)).toBeUndefined();
+});
+
+it('distinguishes a registered companion from a player movement target before replacing work',()=>{
+  const {w,bot}=rig();
+  const pet='11111111-1111-4111-8111-111111111111';
+  const records=[{name:'CompanionA',maidId:pet},{name:'wolf',maidId:uuid}];
+  w.maids={addresses:()=>records};
+  w.extensionPositionVoiceIdentity=()=>undefined;
+  w.checkHousing=()=>null;
+  const players=bot.players as Record<string,{uuid:string}>;
+  for(const skill of ['follow','goto_player']){
+    const test=(name:string)=>w.extensionAdmission([{skill:'look',yaw:0},{skill,name}]);
+    const correction=test('companionA');
+    expect(correction).toMatch(/第 2 步未受理.*伙伴.*mc_companions follow.*companionId.*requestId.*同世界.*goto/u);
+    expect(correction).not.toMatch(/不在线|已完成/u);
+    expect(test(pet)).toContain('目标是伙伴');
+    expect(test('CompanionAX')).toBeNull();
+    expect(test('Guest')).toBeNull();
+    expect(test('00000000-0000-4000-8000-000000000099')).toBeNull();
+    Object.assign(bot,{registry:{entitiesByName:{wolf:{id:33}}}});
+    expect(test('wolf')).toBeNull();
+    players.CompanionA={uuid:pet};
+    expect(test('CompanionA')).toContain('目标是伙伴');
+    players.CompanionA={uuid:peer};
+    expect(test('CompanionA')).toBeNull();
+    delete players.CompanionA;
+  }
+  records.splice(0);
+  expect(w.extensionAdmission([{skill:'follow',name:'CompanionA'}])).toBeNull();
+  expect(bot.chat).not.toHaveBeenCalled();
+});
+
+it('never carries a positive platform hint across a changed contract or an expired confirmation',()=>{
+  vi.useFakeTimers();
+  const {w,roster,platform}=rig();
+  w.cooperationIdentity();
+  const now=Date.now();
+  roster();platform([peer]);
+  const party=w.cooperationParty;
+  expect(party.assemblyHint('old',now,[peer],now)).toContain('有同一名可入场队友');
+  expect(party.assemblyHint('old',now+1,[peer],now+1)).toBeUndefined();
+  expect(party.assembled('old',now+5000,[peer])).toBe(false);
+  expect(party.assemblyHint('old',now+5000,[peer])).toContain('未核实');
+  vi.advanceTimersByTime(6000);
+  roster();platform([peer]);
+  expect(party.assembled('old',Date.now(),[peer],now+1)).toBe(true);
 });

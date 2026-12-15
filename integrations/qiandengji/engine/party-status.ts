@@ -55,7 +55,7 @@ export function partyStatusBrief(text:string,recentlyGathered=false){
     (close?'在附近不等于同台，桥上不算。':leader===self?
       '若约好组队试炼且尚未通知，队长可发一次 /mycli social party gather arena --json，别在附近频道反复喊。':'若已约好试炼，按正式集结前往。')+
     '入场前用 mc_query {"query":"trial.status"} 核对本人和同队玩家同台。';
-  return '[队伍] 在线 '+online+'/'+rows.length+'（含本人）'+(leader===self?'，我是队长':'')+'。'+detail+'。'+hint;
+  return '[队伍] 在线 '+online+'/'+rows.length+'（含本人，仅队伍名单，未核同台）'+(leader===self?'，我是队长':'')+'。'+detail+'。'+hint;
 }
 
 // The query lane caps reply.text before reply.data. A player skin can put

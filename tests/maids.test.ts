@@ -758,7 +758,10 @@ it('uses an advertised companion command for both the queued body and immediate 
   await call(args);expect(chat).toHaveBeenCalledTimes(1);
   Object.assign(port,{companionFields:true});
   await call({action:'follow',companionId:id,requestId:'join'});
-  expect(JSON.stringify(enqueue.mock.calls)).toContain('/qdcompanion follow '+id+' join');
+  expect(chat).toHaveBeenCalledWith('/qdcompanion follow '+id+' join');
+  expect(enqueue).not.toHaveBeenCalled();
+  await call({action:'recall',companionId:id,requestId:'recall-01'});
+  expect(JSON.stringify(enqueue.mock.calls)).toContain('/qdcompanion recall '+id+' recall-01');
   expect((await call({action:'cast',companionId:id,requestId:'unsupported',spellId:'example'}))).toMatchObject({failed:true});
   expect(enqueue).toHaveBeenCalledTimes(1);
   const schema=engine.tools().find(t=>t.name==='mc_companions')!.parameters as {properties:Record<string,{enum?:string[]}>};
@@ -961,6 +964,77 @@ it('clarifies companion write IDs before queue admission and does not invent IDs
   expect(invalid.text).toContain('省略 requestId');
   expect(enqueue).not.toHaveBeenCalled();
   expect(port.request).not.toHaveBeenCalled();
-  await call({action:'follow',companionId:id,requestId:'follow-01'});
+  await call({action:'recall',companionId:id,requestId:'recall-01'});
   expect(enqueue).toHaveBeenCalledOnce();
+});
+
+it.each(['follow','stay','sit'])('sends a %s mode once independently of the current player task and retains its request ID',async action=>{
+  const {call,port,engine,enqueue}=workshopEngine(async()=>{throw Error('unexpected read')});
+  const chat=vi.fn();
+  Object.assign(engine,{bridge:{connected:true,bot:{player:{uuid:owner},game:{dimension:'overworld'},chat}}});
+  const args={action,companionId:id,requestId:'mode-01'};
+  const out=await call(args);
+  expect(out).toMatchObject({data:{companionOperation:{action,status:'sent',operationId:'mode-01',goalCompleted:false}}});
+  expect(out.text).toContain('未核实');
+  expect(chat).toHaveBeenCalledWith('/qdmaid '+action+' '+id+' mode-01');
+  expect(await call(args)).toMatchObject({data:{companionOperation:{status:'sent',duplicate:true}}});
+  expect(await call({...args,action:'recall'})).toMatchObject({failed:true});
+  expect(chat).toHaveBeenCalledOnce();
+  expect(port.request).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
+it('reserves a paced mode change and rechecks the connection before writing',async()=>{
+  const {call,port,engine,enqueue}=workshopEngine(async()=>{throw Error('unexpected read')});
+  const chat=vi.fn();
+  const args={action:'stay',companionId:id,requestId:'stay-04'};
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve});
+  Object.assign(engine,{bridge:{connected:true,bot:{player:{uuid:owner},game:{dimension:'overworld'},chat}},
+    paceConnectedCommand:async(_bot:unknown,_signal:unknown,send:()=>unknown)=>{await gate;return send()}});
+  const change=call(args);
+  expect(await call(args)).toMatchObject({data:{companionOperation:{duplicate:true,status:'dispatching'}}});
+  expect(await call({action:'receipt',companionId:id,operationId:'stay-04'}))
+    .toMatchObject({data:{companionOperation:{status:'dispatching'}}});
+  Object.assign(engine,{maidPort:{...port}});
+  release();
+  expect(await change).toMatchObject({failed:true,data:{companionOperation:{status:'not_dispatched'}}});
+  expect(chat).not.toHaveBeenCalled();
+  expect(port.request).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
+it('does not retry ambiguous mode deliveries, and never writes on an inhibited connection',async()=>{
+  const {call,engine,enqueue}=workshopEngine(async()=>undefined);
+  const chat=vi.fn(()=>{throw Error('packet status unknown')});
+  Object.assign(engine,{bridge:{connected:true,bot:{player:{uuid:owner},game:{dimension:'overworld'},chat}},bodyInhibitReason:'暂不可用'});
+  const args={action:'sit',companionId:id,requestId:'sit-04'};
+  expect(await call(args)).toMatchObject({failed:true,data:{companionOperation:{status:'not_dispatched'}}});
+  expect(chat).not.toHaveBeenCalled();
+  Object.assign(engine,{bodyInhibitReason:null});
+  expect(await call(args)).toMatchObject({failed:true,data:{companionOperation:{status:'unknown'}}});
+  expect(await call(args)).toMatchObject({failed:true,data:{companionOperation:{status:'unknown',duplicate:true}}});
+  expect(chat).toHaveBeenCalledOnce();
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
+it('corrects companion identity before a missing-player-name diagnostic, without replacing an active task',async()=>{
+  const {engine,port,enqueue}=workshopEngine(async()=>{throw Error('unexpected read')});
+  const chat=vi.fn(),bot={player:{uuid:owner},game:{dimension:'overworld'},players:{},chat,registry:{entitiesByName:{wolf:{}}}};
+  Object.assign(engine,{bridge:{connected:true,bot},maids:{addresses:()=>[{name:'Ally',maidId:id},{name:'wolf',maidId:'22222222-2222-4222-8222-222222222222'}]},
+    extensionPositionVoiceIdentity:()=>undefined});
+  const tool=engine.tools().find(t=>t.name==='mc_do')!;
+  const call=(step:unknown)=>tool.handler({queue:'afterCheckpoint',steps:[{skill:'look',yaw:0},step]},{role:'test',log:nullLogger()});
+  for(const step of [{skill:'follow',companionId:id},{skill:'follow',target:'Ally',timeoutMs:9000},
+    {skill:'goto_player',target:id},{skill:'goto_player',maidId:id}]){
+    const out=await call(step);
+    expect(out).toMatchObject({failed:true,data:{status:'not_dispatched',code:'COMPANION_NOT_PLAYER',step:2,sent:false,terminal:true}});
+    expect(String((out as {text:string}).text)).toMatch(/第 2 步未受理.*mc_companions follow.*companionId.*requestId.*同世界.*goto/);
+    expect(JSON.stringify(out)).not.toMatch(/maidId|女仆|要 name/u);
+  }
+  expect(chat).not.toHaveBeenCalled();expect(port.request).not.toHaveBeenCalled();expect(enqueue).not.toHaveBeenCalled();
+  for(const step of [{skill:'follow',target:'wolf'},{skill:'follow',target:'Unknown'},{skill:'goto_player',target:{name:'Ally'}}])
+    expect(await call(step)).not.toMatchObject({data:{code:'COMPANION_NOT_PLAYER'}});
+  Object.assign(bot.players,{Ally:{uuid:owner}});
+  expect(await call({skill:'follow',target:'Ally'})).not.toMatchObject({data:{code:'COMPANION_NOT_PLAYER'}});
 });

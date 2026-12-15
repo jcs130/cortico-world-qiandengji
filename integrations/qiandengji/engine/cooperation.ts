@@ -215,11 +215,11 @@ export class Cooperation {
   platformAt(scope:string){
     return this.platform?.scope===scope?this.platform.at:undefined;
   }
-  assemblyHint(scope:string,now:number,online:readonly string[]){
+  assemblyHint(scope:string,now:number,online:readonly string[],after=0){
     const state=this.platform;
-    if(!state||state.scope!==scope||now<state.at||now-state.at>=15_000)return;
+    if(!state||state.scope!==scope||state.at<after||now<state.at||now-state.at>=15_000)return;
     if(state.away)return '本人还没到试炼集合区，桥上不算。用 trial.status 的 entryTravel.step（'+TRIAL_ARENA_TRAVEL.command+'）到平台，复查后再决定，别追着队友传送。';
-    if(!this.assembled(scope,now,online))return '本人在集合区，未核实同一名在线队友也可入场。locate tp 只移动本人，不能带人回来。集结后等队友响应，先推进独立事项，别原地反复查。';
+    if(!this.assembled(scope,now,online,after))return '本人在集合区，未核实同一名在线队友也可入场。locate tp 只移动本人，不能带人回来。集结后等队友响应，先推进独立事项，别原地反复查。';
     return '最新名单与本次平台预检有同一名可入场队友。现在可按约定尝试开场；仍须核实实际入场和同层结算。';
   }
   players(scope:string,now:number,online:readonly string[]){
@@ -235,6 +235,7 @@ export class Cooperation {
   assembled(scope:string,now:number,online:readonly string[],after=0,command=''){
     const a=this.assembly,r=this.roster;
     if(!r||!a||a.at<after||r.at<after||this.players(scope,now,online)<2)return false;
+    if(a.confirmation&&a.expiresAt!==undefined&&now>=a.expiresAt)return false;
     if(/\sconfirm(?:\s|$)/iu.test(command)){
       const token=/\sconfirm\s+(\S+)\s*$/iu.exec(command)?.[1];
       if(!a.confirmation||a.confirmation!==uuid(token)||!a.expiresAt||now>=a.expiresAt)return false;

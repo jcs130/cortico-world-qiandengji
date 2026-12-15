@@ -29,7 +29,7 @@ parameters.properties.playerWindowSlot={type:'integer',minimum:9,maximum:44,
   description:'Actual self inventory window slot: 9–35 main inventory, 36–44 hotbar. Read mc_script api:inventory.items, then await bot.inventory.items() for exact slots; mc_bag totals do not identify a slot. Converted to Bukkit 0–35 by this adapter; do not pass a Bukkit slot here. Required for transfer put.'};
 export const QIANDENGJI_COMPANIONS_TOOL:Omit<ToolDef,'handler'>={...COMPANION_TOOL,parameters,
   readOnlyCall: args => maidReadAction(args.action,args),
-  description:'伙伴与玩家分开。list 查自己的伙伴，nearby 找附近伙伴。context、inventory、tasks 读取现状。follow、stay、sit、recall、chat 等写操作要用查到的 companionId 和已保存的唯一 requestId（1–48 位英文字母、数字、下划线或短横线）。已发或结果不明时，只用 receipt 加原 companionId、operationId（原 requestId）核实，勿重发。跟随受理后用 context 核对实际位置。 '
+  description:'伙伴与玩家分开。list 查自己的伙伴，nearby 找附近伙伴。context、inventory、tasks 读取现状。follow、stay、sit、recall、chat 等写操作要用查到的 companionId 和已保存的唯一 requestId（1–48 位英文字母、数字、下划线或短横线）。已发或结果不明时，只用 receipt 加原 companionId、operationId（原 requestId）核实，勿重发。follow 是让伙伴跟我走。我要去伙伴身边时查 nearby 或 context 核实同世界的当前位置，再用 goto。 '
     +'chat 由伙伴实际回应。排队、pending 或 unknown 不能当作已答复。transfer put 要用本人窗口槽 playerWindowSlot（主包 9–35、快捷栏 36–44），先用 mc_bag {detail:"slots"} 核对。'
     +'先查 workshop 的工位、配方、单次产出和 currentOrder。确认支持后再 make。任务、交谈、背包和恢复说明见 mc_guide topic:companions。'
     +' 农务从 tasks 选有权限的地块。inventoryAccess 区分可用容量与空槽。equip 交换装备后查 inventory。make 每条连接每个 requestId 只排一次，断线后仍以原 operationId 加 operationAction:make 查 receipt，核对 status、goalCompleted、实物数量和库存。'

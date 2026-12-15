@@ -20,7 +20,9 @@
 
 每个不同写操作使用独立 requestId（1–48 位字母、数字、下划线或连字符），先保留 ID 再调用。写操作进入已有身体队列，不打断当前动作。队列受理与命令发送都不是成功：发送后用 `{"action":"receipt","companionId":"实际 UUID","operationId":"原 requestId"}` 对账。超时和断线不换 ID 重放，相同 ID 不用于不同参数。applied 是设置或交换生效，不代表工作任务完成。
 
-跟随用 `follow`，原地等待用 `stay`，坐下用 `sit`，召回用 `recall`。四者都要传 `companionId` 和已保存的唯一 `requestId`。队列受理后核对原编号的回执及实际位置。伙伴工具不提供代为施法操作。
+让伙伴跟我走用 `mc_companions` 的 `follow`。如果是我要去找伙伴，先用 `nearby` 或 `context` 核实当前世界和新鲜位置，再向该位置移动。`mc_do` 的 `follow` 和 `goto_player` 不接收伙伴显示名，不要反向把伙伴叫来。
+
+原地等待用 `stay`，坐下用 `sit`，召回用 `recall`。这些写操作都要传 `companionId` 和已保存的唯一 `requestId`。队列受理后核对原编号的回执及实际位置。伙伴工具不提供代为施法操作。
 
 工作用 tasks 返回的 taskId 与条件决定。task/schedule/pickup、声音和外观入口按工具参数与当次 context.capabilities 选择。只因伙伴在身边，不能假设她有武器、护甲或已切战斗工作；同行前可以核对装备、生命与工作能力，再决定准备、留守或共同出发。
 
@@ -31,6 +33,8 @@
 `queued` 表示身体队列受理，`pending` 表示服务端接单。用 `{"action":"receipt","companionId":"实际 UUID","operationId":"原 requestId","operationAction":"make"}` 对账，重连后沿用这条查询。收到 `data.status:"completed"` 和 `goalCompleted:true` 后，核对 `observation.verified`、`itemId`、`count` 和 `inventory` 确认实际交付。已有工单时读 `currentOrder.operationId`，缺材料时先查可用库存。若原结果未知，保留编号并核对对应库存。
 
 确有需要时才安排农场工作。核对有权使用的附近耕地、种子、空位和原生工作时段，再从 `tasks` 读取 `touhou_little_maid:farm` 并用 `task` 选择。以成熟作物收取、地块补种、实物增量确认成果；`applied` 仅是模式生效。要出发时可用 `follow` 结束农场工作。野外同行前查 `context.companion` 和 `inventory`。护卫需要合用的主手武器，远程模式还需相应弹药。
+
+跟随、停留、坐下只调整伙伴的模式，不排进本人的行动队列。`dispatching` 表示尚在等候发送，`sent` 仅说明指令已发出。用原编号查 `receipt`，再看 `context` 确认伙伴状态，不要重复下令。
 
 自动同行按 `context.follow` 的实际 `walkBeyond`、`stopWithin`、`recoveryBeyond` 与 `ownerDistance` 判断。`within_follow_distance` 表示处于允许自由活动的范围，不是掉队；`walk_requested` 只表示原生导航已请求。不要把固定贴身距离、对方先走或反复发送 follow 当作前进前置。32／16／64 格是部分实体的自定义配置，其他实体和旧服务器可不同。`follow_profile_invalid`、停留、工作或跨维度暂停应读实际原因；重复设置模式不能替代排查。
 
