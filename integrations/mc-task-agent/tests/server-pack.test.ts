@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -205,4 +206,28 @@ test('listConfiguredServers and loadConnectionFile(path, serverOverride) isolate
   assert.ok(qdj.dataDir.endsWith('data-qdj'));
   assert.ok(tig.dataDir.endsWith('data-tig'));
   assert.notEqual(qdj.dataDir, tig.dataDir);
+});
+
+test('project a trusted long roster before truncation, leaving the original evidence and other servers alone', () => {
+  const uuid='00000000-0000-4000-8000-000000000010';
+  const text='[MC 系统] MC_PARTY_STATE '+JSON.stringify({
+    schemaVersion:1,action:'status',success:true,inParty:true,leaderUuid:uuid,selfUuid:uuid,
+    ignored:'a'.repeat(2500),roster:[
+      {uuid,name:'Self',online:true,dimension:'overworld',position:[0,70,0]},
+      {uuid:uuid.slice(0,-1)+'1',name:'Teammate',online:true,dimension:'overworld',position:[55,70,0]},
+    ],nextGatherCommand:'/unsafe instruction'
+  });
+  const event:EventEnvelope={type:'mymc.chat',source:'mymc',senderKey:'server-extension',trigger:'piggyback',
+    cursor:11,run:'qa',ts:'2026-12-01T00:00:00Z',origin:'external',text,
+    meta:{channel:'system',executionFeedback:{protocol:'execution-feedback-context/v1',kind:'server-message',
+      originalSha256:createHash('sha256').update(text).digest('hex')}}};
+  const projection=minecraftObservation(packHostEvent(event,'qiandengji'));
+  assert.match(projection!.text,/Teammate.*55格/u);
+  assert.ok(projection!.text.length<300);
+  assert.doesNotMatch(projection!.text,/unsafe|00000000/u);
+  for(const bad of [{senderKey:'player'},{text:text.replace('Teammate','Other')},{meta:{channel:'system'}}]){
+    assert.doesNotMatch(packHostEvent({...event,...bad},'qiandengji').text,/^\[队伍\]/u);
+  }
+  assert.equal(event.text,text);
+  assert.strictEqual(packHostEvent(event,'none'),event);
 });

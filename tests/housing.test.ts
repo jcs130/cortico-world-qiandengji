@@ -159,3 +159,21 @@ describe('Qiandengji residential plots',()=>{
     }finally{dispose();}
   });
 });
+
+it('bounds residential demolition before dispatch, preserving mining, dry runs and unrelated worlds',()=>{
+  const h=new Housing();
+  h.observe(grant(),viewer,when);
+  const dig=(x:number,z:number):SkillCall=>({skill:'excavate',shape:'box',anchors:[[x,63,z],[x,63,z]],built:'remove'});
+  const check=(s:SkillCall,t=when+1)=>h.admit([s],viewer,design,t);
+  expect(check(dig(0,0))).toBeNull();
+  expect(check(dig(-1,1))).toContain('公共道路');
+  expect(check({skill:'excavate',shape:'box',anchors:[[-7,61,-4],[4,61,10]],built:'remove'})).toContain('公共道路');
+  expect(check(dig(70,73))).toBeNull();
+  expect(check({skill:'excavate',shape:'box',anchors:[[-1,61,1],[0,61,1]]})).toBeNull();
+  expect(check({skill:'excavate',shape:'box',anchors:[[-1,61,1],[0,61,1]],built:'remove',dryRun:true})).toBeNull();
+  expect(h.admit([dig(-1,0)],{...viewer,worldKey:'minecraft:other'},design,when+3)).toBeNull();
+  expect(check(dig(1,2),when+604000)).toContain('刷新');
+  expect(check(house,when+604000)).toContain('已过期');
+  h.observe(grant(),viewer,when+605000);
+  expect(check(dig(1,2),when+605001)).toBeNull();
+});

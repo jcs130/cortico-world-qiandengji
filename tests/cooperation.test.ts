@@ -1,4 +1,5 @@
 import {it, expect, vi} from 'vitest';
+import {partyStatusBrief} from '../integrations/qiandengji/engine/party-status.ts';
 import { TrialRetry, Cooperation, trialEntry, invitationTarget } from '../integrations/qiandengji/engine/cooperation.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
 import { TrialSearchState } from '../integrations/qiandengji/engine/trial-search.ts';
@@ -257,4 +258,57 @@ it('does not attribute a later group defeat to the initial solo entry',()=>{
   t.joined(self.scope,peer);
   t.observe(result(),self,2,()=>[1]);
   expect(t.current(self.scope,3)).toBeUndefined();
+});
+
+it('projects a long server roster before clipping and never executes returned prose or leaks credentials',()=>{
+  const frame={...party,selfUuid:uuid,leaderUuid:uuid,memberCount:2,nextCommand:'/unsafe',
+    roster:party.roster.map((m,i)=>({...m,dimension:self.world,position:[i*210,63,0],name:i?'Guest':'Tester',ready:i===0}))};
+  const line='[MC 插件] MC_PARTY_STATE '+JSON.stringify({padding:'x'.repeat(1700),...frame});
+  const b=partyStatusBrief(line)!;
+  expect(b).toContain('Guest（相距210格');
+  expect(b).toContain('gather arena');
+  expect(b).not.toContain('/unsafe');
+  expect(b).not.toContain(uuid);
+  expect(b.length).toBeLessThan(400);
+  expect(partyStatusBrief(line.replace('210','2'))).toContain('桥上不算');
+  expect(partyStatusBrief('<Guest> '+line)).toBeUndefined();
+  expect(partyStatusBrief(line.replace('"memberCount":2','"memberCount":1'))).toBeUndefined();
+});
+
+it('checks both receipts for a team contract even if a third invite is still pending',()=>{
+  const {w,goals,receive}=rig();
+  goals[0].text='与两名玩家组队通关试炼塔第1层';
+  receive(decorated);
+  receive('MC_TRIAL_STATE '+JSON.stringify(preview));
+  w.extensionCommandSubmitted('/mycli social party invite Third');
+  expect(w.cooperationGate(enter)).toBeNull();
+  receive('MC_TRIAL_STATE '+JSON.stringify({...preview,reason:'reach_trial_entrance',assembly:undefined}));
+  expect(w.cooperationGate(enter)).toContain('本人还没到');
+  expect(w.cooperationGate(enter)).not.toContain('尚未核实入场。先做独立任务');
+});
+
+it('makes one paired read on a real roster, and never starts, invites or refreshes a stale preview by polling',()=>{
+  vi.useFakeTimers();
+  try{
+    const {w,goals,receive}=rig();
+    goals[0].text='与两名玩家组队通关试炼塔第1层';
+    Object.assign(w.bridge,{connected:true,connectionState:{ready:true}});
+    w.bridge.bot._client={state:'play'};
+    w.canReadAtSpawn=()=>true;
+    w.queryServer=vi.fn(async()=>({}));
+    w.emit=vi.fn();
+    receive(decorated);receive(decorated);
+    expect(w.queryServer).toHaveBeenCalledTimes(1);
+    expect(w.queryServer).toHaveBeenCalledWith({query:'trial.status',arguments:[]});
+    receive('MC_TRIAL_STATE '+JSON.stringify(preview));
+    expect(w.cooperationGate(enter)).toBeNull();
+    vi.advanceTimersByTime(16000);
+    expect(w.queryServer).toHaveBeenCalledTimes(1);
+    expect(w.cooperationGate(enter)).toBeTruthy();
+    expect(w.queryServer).toHaveBeenCalledTimes(2);
+    w.bridge.connectionState.ready=false;
+    vi.advanceTimersByTime(16000);
+    receive(decorated);
+    expect(w.queryServer).toHaveBeenCalledTimes(2);
+  }finally{vi.useRealTimers();}
 });

@@ -1,3 +1,4 @@
+import {cleanPartyLine} from './party-status.ts';
 import {TrialIntent} from './trial-intent.ts';
 /** The native party roster concerns players only. Companions, invites and the
  * head count in a social message cannot satisfy the trial's admission rule. */
@@ -34,6 +35,7 @@ type Preparation={scope:string;at:number;missing?:string[];difficulty?:string;pr
 export class Cooperation {
   private roster?:{scope:string;at:number;others:string[]};
   private assembly?:{scope:string;at:number;others:string[];confirmation?:string;expiresAt?:number};
+  private platform?:{scope:string;at:number;away:boolean};
   private preparation?:Preparation;
   private departure?:Preparation;
   readonly intent=new TrialIntent();
@@ -45,7 +47,7 @@ export class Cooperation {
   }
   reset(){
     this.roster=undefined;this.assembly=undefined;
-    this.preparation=undefined;this.departure=undefined;
+    this.preparation=undefined;this.departure=undefined;this.platform=undefined;
   }
   // A submitted command is not proof of delivery. Keep the local wait even
   // if its goal is dropped, renamed, or replaced while the server replies.
@@ -87,7 +89,7 @@ export class Cooperation {
     if(text.startsWith('MC_DUNGEON_START ')){
       const fields=Object.fromEntries(text.slice(17).trim().split(/\s+/u).map(pair=>pair.split('=')));
       if(fields.recipient!==self.name||!uuid(fields.run))return;
-      this.assembly=undefined;this.preparation=undefined;
+      this.assembly=undefined;this.preparation=undefined;this.platform=undefined;
       if(fields.partySize==='1')return fields.run;
       if(Number(fields.partySize)>=2&&this.intent.invitation)this.intent.invitation=undefined;
       return;
@@ -95,7 +97,7 @@ export class Cooperation {
     // A rendered texture URL can append a click annotation containing JSON
     // fragments. Ignore only this suffix, never search arbitrary text for JSON.
     if(text.startsWith('MC_PARTY_STATE '))
-      text=text.replace(/ ⟨点击(?:「[^」\r\n]{0,30}」)?→打开链接 https?:\/\/[^⟨⟩\r\n]+⟩$/u,'');
+      text=cleanPartyLine(text);
     const wire=/^MC_(PARTY_STATE|TRIAL_ASSEMBLY|TRIAL_STATE) (\{[^\r\n]*\})$/u.exec(text);
     if(!wire)return;
     let r:unknown;
@@ -107,7 +109,12 @@ export class Cooperation {
       if(self.worldUuid&&r.worldUuid!==undefined&&r.worldUuid!==self.worldUuid)return;
       const previous=this.preview(self.scope,now);
       this.assembly=undefined;this.preparation=undefined;
+      this.platform=undefined;
       if(preview&&(r.active!==false||r.participant!==false))return;
+      if(preview&&r.reason==='reach_trial_entrance'){
+        this.platform={scope:self.scope,at:now,away:true};
+        return;
+      }
       const a=preview?r.assembly:r;
       if(!obj(a)||a.schemaVersion!==1||a.groupRule!=='party_on_platform'||!Array.isArray(a.members))return;
       const me=a.members.find(m=>obj(m)&&uuid(m.uuid)===uuid(self.uuid));
@@ -121,11 +128,15 @@ export class Cooperation {
         return;
       }
       if(a.runStarted!==false||a.phase!==(preview?'preview':'confirmation_required'))return;
+      const unique=new Set<string>();
       const allowed=new Set<string>();
       for(const member of a.members){
-        if(obj(member)&&member.canEnterOnConfirmation===true&&uuid(member.uuid))allowed.add(uuid(member.uuid));
+        if(!obj(member)||!uuid(member.uuid)||unique.has(uuid(member.uuid)))return;
+        unique.add(uuid(member.uuid));
+        if(member.canEnterOnConfirmation===true)allowed.add(uuid(member.uuid));
       }
       if(a.admissibleOnConfirmationCount!==allowed.size||!allowed.delete(uuid(self.uuid)))return;
+      this.platform={scope:self.scope,at:now,away:false};
       this.assembly={scope:self.scope,at:now,others:[...allowed],
         confirmation:a.requiresConfirmation===true?uuid(a.confirmationId):undefined,
         expiresAt:Number.isSafeInteger(a.expiresAt)?Number(a.expiresAt):undefined};
@@ -139,14 +150,29 @@ export class Cooperation {
     if(world&&(world.key!==self.world||self.worldUuid&&world.uuid!==self.worldUuid))return;
     if(r.success!==true||r.action!=='status'||typeof r.inParty!=='boolean'||!Array.isArray(r.roster))return;
     const seen=new Set<string>();
+    const listed=new Set<string>();
     for(const member of r.roster){
-      if(!obj(member)||member.online!==true||!uuid(member.uuid))continue;
-      seen.add(uuid(member.uuid));
+      if(!obj(member)||typeof member.online!=='boolean'||!uuid(member.uuid)||listed.has(uuid(member.uuid)))return;
+      listed.add(uuid(member.uuid));
+      if(member.online)seen.add(uuid(member.uuid));
     }
     if(r.inParty&&!seen.has(uuid(self.uuid)))return;
     seen.delete(uuid(self.uuid));
     this.roster={scope:self.scope,at:now,others:r.inParty?[...seen]:[]};
     if(!r.inParty||!this.assembly?.others.some(id=>seen.has(id)))this.assembly=undefined;
+  }
+  rosterAt(scope:string){
+    return this.roster?.scope===scope?this.roster.at:undefined;
+  }
+  platformAt(scope:string){
+    return this.platform?.scope===scope?this.platform.at:undefined;
+  }
+  assemblyHint(scope:string,now:number,online:readonly string[]){
+    const state=this.platform;
+    if(!state||state.scope!==scope||now<state.at||now-state.at>=15_000)return;
+    if(state.away)return '本人还没到试炼集合区，桥上不算。按 trial.status 的 entryTravel.step 到平台，复查后再决定，别追着队友传送。';
+    if(!this.assembled(scope,now,online))return '本人在集合区，未核实同一名在线队友也可入场。检查正式集结和同台资格；无人可同行就先推进独立事项。';
+    return '最新名单与本次平台预检有同一名可入场队友。现在可按约定尝试开场；仍须核实实际入场和同层结算。';
   }
   players(scope:string,now:number,online:readonly string[]){
     const r=this.roster;

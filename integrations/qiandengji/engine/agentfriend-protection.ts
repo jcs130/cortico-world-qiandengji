@@ -1,5 +1,6 @@
 /** 千灯纪 AgentFriend 的单格保护预检。查询只针对实际拟挖/拟放的目标格。 */
 import { Vec3 } from 'vec3';
+import {containsCell,type PublicDenial} from './public-structure.ts';
 export type ProtectAction = 'break' | 'place';
 export type ProtectStatus = 'deny' | 'unknown' | 'allow_likely';
 export interface ProtectCell { x: number; y: number; z: number }
@@ -105,13 +106,17 @@ export function parseProtectReply(raw: unknown, channel?: string): ProtectReply 
   else if (raw instanceof Uint8Array) text = Buffer.from(raw).toString('utf8');
   else if (raw && typeof raw === 'object' && 'toString' in raw) text = String(raw);
   else return null;
-  const start = channel === PROTECTION_CHANNEL ? text.indexOf('{') : text.indexOf(PREFIX);
+  if(text.length>32769||channel!==PROTECTION_CHANNEL&&!text.startsWith(PREFIX+' '))return null;
+  const start = channel === PROTECTION_CHANNEL ? text.indexOf('{') : PREFIX.length;
   if (start < 0) return null;
   const jsonStart = text.indexOf('{', start);
   if (jsonStart < 0) return null;
   let obj: Record<string, unknown>;
   try { obj = JSON.parse(text.slice(jsonStart)) as Record<string, unknown>; }
   catch { return null; }
+  // Live cancellation events must go through the authenticated, world-
+  // scoped path, never this legacy single-cell preflight parser.
+  if(!obj||typeof obj!=='object'||obj.eventId!==undefined&&obj.kind==='building'&&obj.readOnly===false)return null;
   const action = obj.action;
   const status = obj.status;
   const dimension = obj.dimension ?? obj.world;
@@ -152,13 +157,32 @@ export class AgentFriendProtection {
   private nextCommandAt = 0;
 
   constructor(private readonly bot: ProtectBot, private readonly onReply?: (reply: ProtectReply) => void) {
-    bot.on('message', (message: unknown, position: string) => {
-      if (position !== 'system') return;
+    bot.on('message', (message: unknown, position: string, sender?:string) => {
+      if (position !== 'system'||sender&&!/^0{8}-0{4}-0{4}-0{4}-0{12}$/u.test(sender)) return;
       this.accept(parseProtectReply(message));
     });
     bot._client?.on('custom_payload', (packet: { channel?: string; data?: unknown }) => {
       if (packet?.channel === PROTECTION_CHANNEL) this.accept(parseProtectReply(packet.data, PROTECTION_CHANNEL));
     });
+  }
+
+  private readonly incidents = new Map<string,PublicDenial>();
+  learnDenial(d:PublicDenial,now=Date.now()){
+    for(const [key,v] of this.incidents)if(now-v.at>30_000)this.incidents.delete(key);
+    if(this.incidents.has(d.eventId))return false;
+    if(this.incidents.size>=64)this.incidents.delete(this.incidents.keys().next().value!);
+    this.incidents.set(d.eventId,d);
+    this.accept(d.reply);
+    return true;
+  }
+  private areaDenial(action:ProtectAction,dimension:string,cell:ProtectCell):ProtectReply|null{
+    if(action!=='break'||!this.incidents.size)return null;
+    const now=Date.now(),key=normDimension(dimension);
+    for(const info of this.incidents.values()){
+      if(info.reply.dimension===key&&info.area&&now-info.at<=30_000&&containsCell(info.area,cell))
+        return {...info.reply,x:cell.x,y:cell.y,z:cell.z};
+    }
+    return null;
   }
 
   private accept(reply: ProtectReply | null): void {
@@ -176,6 +200,7 @@ export class AgentFriendProtection {
   }
 
   verdict(action: ProtectAction, dimension: string, cell: ProtectCell): ProtectStatus | null {
+    if(this.areaDenial(action,dimension,cell))return 'deny';
     const entry = this.cache.get(keyOf(action, dimension, cell));
     return entry && entry.until > Date.now() ? entry.reply.status : null;
   }
@@ -190,6 +215,8 @@ export class AgentFriendProtection {
   check(action: ProtectAction, dimension: string, cell: ProtectCell, fresh = false): Promise<ProtectReply> {
     const point = { x: Math.floor(cell.x), y: Math.floor(cell.y), z: Math.floor(cell.z) };
     const key = keyOf(action, dimension, point);
+    const denial=this.areaDenial(action,dimension,point);
+    if(denial)return Promise.resolve(denial);
     const cached = this.cache.get(key);
     if (cached && cached.until > Date.now() && (cached.reply.status === 'deny' || !fresh)) {
       return Promise.resolve(cached.reply);
@@ -207,6 +234,8 @@ export class AgentFriendProtection {
   private async ask(action: ProtectAction, dimension: string, cell: ProtectCell): Promise<ProtectReply> {
     const delay = this.nextCommandAt - Date.now();
     if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    const denial=this.areaDenial(action,dimension,cell);
+    if(denial)return denial;
     const pos = this.bot.entity?.position;
     const dist = pos ? Math.hypot(pos.x - cell.x, pos.y - cell.y, pos.z - cell.z) : Infinity;
     if (dist > 16 || this.bot.blockAt?.(new Vec3(cell.x, cell.y, cell.z)) == null) {
