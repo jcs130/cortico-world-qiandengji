@@ -49,7 +49,7 @@ const detailedToolNames = new Set([
 ]);
 
 const discoveryDescriptions: Record<string, string> = {
-  mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}]}, revise:{slot,expectedRevision,text,plan,reason?}, milestone:{slot,step,judgment,evidenceId?}. evidenceId: landmark hex(16) only. Query results go in judgment. '
+  mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}]}, revise:{slot,expectedRevision,text,plan,reason?}, milestone:{slot,step,judgment}, step starts at 1. Put query results in judgment. Omit evidenceId unless copied from this step’s recorded landmark. '
     + 'Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. '
     + 'done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.',
   mc_knowledge: 'source:all searches skills, guides, memories and methods. Details by ID.',

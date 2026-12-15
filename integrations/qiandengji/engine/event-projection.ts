@@ -50,7 +50,42 @@ export function nativeStateView(text:string): {key:string;text:string;at?:number
   return {key:'nativeRpg:profile', text:professionView(text), at:Date.parse(state[2]!)};
 }
 
+// A list entry describes a destination, not arrival, access permission or
+// remaining capacity. Keep both the actual world and its dimension if supplied.
+function destinationIndex(text:string) {
+  if (!text.startsWith('[MC 系统] MC_') || text.length >= 400) return;
+  const row = /^(.+?) (?:world=([a-z0-9_:./-]{1,60}) )?dimension=([a-z0-9_:./-]{1,60}) x=(-?\d{1,8}) y=(-?\d{1,5}) z=(-?\d{1,8})(?: scope=public slots=(\d{1,3}))?$/u
+    .exec(text.slice('[MC 系统] MC_'.length));
+  if (!row) return;
+  const [,head,world,dimension,x,y,z,slots] = row;
+  const at = ' ' + dimension + (world ? '/' + world : '') + ' @(' + [x,y,z].join(',') + ')';
+  if (slots) {
+    const box = /^GUILD_SHARED id=([a-z0-9_-]{1,60}) name=([^\s=]{1,60})$/u.exec(head!);
+    if (box) return '[公会公共箱] ' + box[1] + ' ' + box[2] + ' 容量' + slots + at;
+    const overflow = /^GUILD_SHARED_OVERFLOW category=([a-z0-9_-]{1,60}) group=(\d{1,3})$/u.exec(head!);
+    if (overflow) return '[公会公共溢出箱] ' + overflow[1] + ' 组' + overflow[2] + ' 容量' + slots + at;
+  } else {
+    const waypoint = /^WAYPOINT id=([a-z0-9_:-]{1,60})$/u.exec(head!);
+    if (waypoint) return '[路标] ' + waypoint[1] + at;
+    const travel = /^TRAVEL id=([^\s=]{1,80}) mana=(\d{1,5})$/u.exec(head!);
+    if (travel) return '[路线] ' + travel[1] + ' 魔力' + travel[2] + at;
+  }
+}
+
+// A guild board can deliver dozens of individually locked offers. Keep
+// identifiers, exact lock reasons and advertised rewards. A listing is
+// neither a completion nor a payout. Active and available offers keep all
+// conditions; additional fields and new server formats bypass this rule.
+const lockedOffer = /^\[MC 系统\] (tm_[a-z0-9_]{1,75}) ([^[\]\r\n]{1,45}?) · [^[\]\r\n]{1,512} \[(another_contract_active|completed_once|project_completed|skill_required:[a-z0-9_]{1,64}|profession_required:[a-z0-9_]{1,64}|done_today)\] · 声望\+(\d{1,4}) \/ 绿宝石×(\d{1,4})$/u;
 export function systemStateView(text:string): {key:string;text:string} | null {
+  const lock = text.startsWith('[MC 系统] tm_') && lockedOffer.exec(text);
+  if (lock) {
+    const [,id,title,requirement,rep,emeralds] = lock;
+    return { key:'guildOffer:'+createHash('sha256').update(text).digest('hex'),
+      text:'[委托索引] ' + id + ' ' + title + ' [' + requirement + '] 奖励预览 声望+' + rep + ' 绿宝石×' + emeralds };
+  }
+  const index = destinationIndex(text);
+  if (index) return {key:'guildIndex:'+text, text:index};
   if(text.startsWith('[MC 系统] {"type":"MC_MARKET_STATUS"')) {
     try {
       const r=JSON.parse(text.slice('[MC 系统] '.length));
@@ -215,6 +250,17 @@ export function packetView(text:string):Display | null {
     }
     if(m[1]==='MC_WAYPOINT_RESULT'){
       const r=packet;
+      if (r.action==='teleport' && r.status==='denied' && r.reason==='unsafe_landing' && r.success===false &&
+        r.errorCode==='UNSAFE_LANDING' && r.retryable===false && r.spentMana===0 && listNumbers(r.manaCost) &&
+        r.errorMessage==='落点不安全或角色没有站稳。' && r.retryPolicy==='先按nextCommands解决条件；不自动重放动作' &&
+        Array.isArray(r.nextCommands) && r.nextCommands.length===1 && r.nextCommands[0]==='/mycli waypoint list' &&
+        typeof r.nextAction==='string' && r.nextAction.length>0 && r.nextAction.length<=200 && !/[\r\n]/u.test(r.nextAction) &&
+        Object.keys(r).every(k=>['schemaVersion','action','success','reason','manaCost','spentMana','status',
+          'point','errorMessage','nextAction','nextCommands','errorCode','retryable','retryPolicy'].includes(k))) {
+        const dest=point(r.point);
+        if (dest) return {text:'[传送 denied/unsafe_landing] 目标'+dest+' 耗魔0/'+r.manaCost+'。未传送，'+r.errorMessage+
+          '禁止自动重试。'+r.nextAction+' '+r.nextCommands[0]+'。玩家路标名不证明入口。'};
+      }
       if(r.action!=='teleport'||!(r.status==='success'&&r.reason==='ok'&&r.success===true||
          r.status==='pending'&&r.reason==='loading'&&r.success===false)||!listNumbers(r.manaCost,r.spentMana))return null;
       const dest=point(r.point);
