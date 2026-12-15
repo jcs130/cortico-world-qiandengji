@@ -210,6 +210,35 @@ export class Housing {
     return grant.plot;
   }
 
+  /** The server checks the tilled block, but the destination above a seed bed.
+   * Only preflight an explicit, visible use. A held hoe, a composter click,
+   * looking at hidden terrain or an old plot in another world is not evidence. */
+  cultivationIssue(steps:readonly SkillCall[], viewer:Viewer|undefined, visible:(p:Point)=>string|undefined,
+    now=Date.now()):string|null {
+    const known=this.last;
+    if(!viewer||!known||!same(known.viewer,viewer)||now<known.at)return null;
+    const plot=known.plot;
+    const project=this.engineering.current(viewer,now);
+    for(const [index,s] of steps.entries()){
+      if(s.skill!=='use'||!point(s.at)||!s.item||s.target||s.entityId!==undefined||s.text!==undefined
+        ||s.sleep||s.open!==undefined||s.sit!==undefined)continue;
+      const item=s.item.replace(/^minecraft:/u,'');
+      const hoe=/^(wooden|stone|iron|golden|diamond|netherite)_hoe$/u.test(item);
+      const seed=/^(?:wheat_seeds|beetroot_seeds|melon_seeds|pumpkin_seeds|torchflower_seeds|carrot|potato|pitcher_pod|nether_wart)$/u.test(item);
+      if(!hoe&&(!seed||s.face&&s.face!=='up'))continue;
+      const at:Point=hoe?s.at:[s.at[0],s.at[1]+1,s.at[2]];
+      if(contains(plot,at)||project&&contains(project.plot,at))continue;
+      const soil=visible(s.at);
+      if(hoe?!soil||!/^(grass_block|dirt|dirt_path|rooted_dirt|coarse_dirt)$/u.test(soil)
+        :soil!==(item==='nether_wart'?'soul_sand':'farmland'))continue;
+      const what='第 '+(index+1)+' 步'+(hoe?'锄地的土格':'播种后的作物格')+' ['+at+']';
+      if(!this.current(viewer,now))return '整批未提交。'+what+' 在上次住宅范围外，旧记录已过期，不能据此判定权限。'+refresh;
+      return '整批未提交。'+what+' 越出本人住宅 ['+plot.min+'] 至 ['+plot.max+']（含边界）。'
+        +'这是选址问题，不代表宅地内不能耕作。核对界内空土格及其上方，保留道路和已有作物，改坐标再提交。';
+    }
+    return null;
+  }
+
   grade(viewer:Viewer|undefined,now=Date.now()){
     const plot=this.current(viewer,now);
     if(!plot?.grade)return;

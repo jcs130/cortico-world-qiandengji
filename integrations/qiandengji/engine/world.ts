@@ -12,6 +12,7 @@ import { TrialEquipment } from './trial-equipment.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL, housingLessonIssue } from './housing.ts';
+import { Vec3 } from 'vec3';
 import { ContractRelease } from './contract-release.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
@@ -27,7 +28,7 @@ import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQu
 import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
-import { companionFields, companionPayload, companionReadText, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
+import { companionFields, companionPayload, companionReadText, companionItemReadout, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
 import { QIANDENGJI_COMPANIONS_TOOL, MaidState, companionInventoryCorrection, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
 import { commandForCompanion, createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
@@ -334,6 +335,18 @@ protected readonly trialSearch = new TrialSearchState();
     return d?{size:d.blueprint.size_xyz,anchor:this.blueprints.binding(key)?.anchor}:undefined;
   }
   private checkHousing(steps:readonly SkillCall[],projectChest?:unknown){
+    if(this.housing&&steps.some(s=>s.skill==='use'&&s.item&&s.at)){
+      const trial=this.trialSearch?.facts();
+      const inTrial=trial?.fresh&&'participant' in trial&&trial.participant===true&&trial.active===true;
+      const bot=this.bridge?.bot;
+      if(bot&&!inTrial){
+        const issue=this.housing.cultivationIssue(steps,this.housingViewer(),at=>{
+          const block=bot.blockAt?.(new Vec3(...at));
+          return block&&bot.canSeeBlock?.(block)?block.name:undefined;
+        });
+        if(issue)return issue;
+      }
+    }
     if (!steps.some(s=>(s.skill==='build'||s.skill==='level'||s.skill==='excavate'&&(s.built==='remove'||s.storage==='remove'))&&!s.dryRun))return null;
     return this.housing.admit(steps,this.housingViewer(),key=>this.housingDesign(key),Date.now(),projectChest);
   }
@@ -1837,8 +1850,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.stations?.observe(report,this.housingViewer(),this.bridge?.bot??undefined,Date.now());
     }
   }
+  protected override bagReadout(...args:Parameters<TacticalMinecraftWorld['bagReadout']>):ReturnType<TacticalMinecraftWorld['bagReadout']>{
+    return companionItemReadout(super.bagReadout(...args));
+  }
   protected override windowReadout(): ReturnType<TacticalMinecraftWorld['windowReadout']> {
-    const result=super.windowReadout();
+    const result=companionItemReadout(super.windowReadout());
     const page=stashPage(result.data.title);
     return page ? {...result,text:stashWindowHint(page)+'\n'+result.text} : result;
   }

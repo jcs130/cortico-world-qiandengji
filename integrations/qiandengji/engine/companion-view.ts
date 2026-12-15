@@ -182,3 +182,43 @@ export function presentCensus(text:string,receipt:Record<string,unknown>){
   }catch { /* keep original non-JSON diagnostic */ }
   return {text,data};
 }
+
+// VanillaMaidView projects native items as these five vanilla icons. Require
+// the complete server-generated lore pair and a typed inventory/window row.
+// Never edit arbitrary chat, names, other lore, stack identity or raw evidence.
+const icons=new Set(['amethyst_shard','blaze_rod','white_bed','paper','book']);
+const legacyItem='女仆道具 · 原物品与效果保留';
+const legacyMenu='右键女仆打开原版菜单；/qdmaid help 查看使用方法';
+const companionItem='伙伴道具 · 原物品与效果保留';
+const companionMenu='右键伙伴打开原版菜单；查询伙伴状态可用 mc_companions 的 context';
+function projectedItem(id:unknown,lore:unknown):lore is [string,string] {
+  return typeof id==='string'&&icons.has(id.replace(/^minecraft:/u,''))&&Array.isArray(lore)&&lore.length===2
+    &&(lore[0]===legacyItem||lore[0]===companionItem)&&lore[1]===legacyMenu;
+}
+export function companionItemReadout<T extends {text:string;data?:unknown}>(out:T):T {
+  if(!out.text.includes(legacyMenu)||!record(out.data))return out;
+  const d=out.data;
+  if(d.protocol==='agent-mc/inventory-slots/v1'&&d.scope==='self'&&d.slotSpace==='player-window'&&Array.isArray(d.occupied)){
+    let changed=false;
+    const occupied=d.occupied.map(row=>{
+      if(!record(row)||!projectedItem(row.name,row.lore))return row;
+      changed=true;
+      return {...row,lore:[companionItem,companionMenu]};
+    });
+    if(changed&&out.text===JSON.stringify(d))return {...out,text:JSON.stringify({...d,occupied})};
+  }
+  if(d.schema==='agent-mc/window-read/v1'&&d.state==='tracked'&&Array.isArray(d.slots)){
+    const lines=out.text.split('\n');
+    let changed=false;
+    for(const row of d.slots){
+      if(!record(row)||!Number.isSafeInteger(row.slot)||!projectedItem(row.id,row.lore))continue;
+      const prefix='#'+row.slot+' '+(row.name??row.id)+(row.name?'（'+row.id:'（')+'×'+row.count+'）：'+row.lore.join(' / ');
+      const line=lines.findIndex(s=>s.startsWith(prefix));
+      if(line<0)continue;
+      lines[line]=prefix.slice(0,-row.lore.join(' / ').length)+companionItem+' / '+companionMenu+lines[line].slice(prefix.length);
+      changed=true;
+    }
+    if(changed)return {...out,text:lines.join('\n')};
+  }
+  return out;
+}

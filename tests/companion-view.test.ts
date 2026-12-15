@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {companionReadText,companionFields,companionNotice,censusLine,presentCensus} from '../integrations/qiandengji/engine/companion-view.ts';
+import {companionItemReadout,companionReadText,companionFields,companionNotice,censusLine,presentCensus} from '../integrations/qiandengji/engine/companion-view.ts';
 
 const id='00000000-0000-4000-8000-000000000001';
 const make=(companion:object)=>({type:'party',memberCount:1,roster:[{name:'Example',companion}],
@@ -103,4 +103,42 @@ it('projects command templates without changing speech, source command text or o
   expect(body.data.conversation.ownerWorkCommand).toBe(ownerWorkCommand);
   const receipt={protocol,action:'receipt',data:{observation:{directChatCommand:ownerWorkCommand,reply:message}}};
   expect(JSON.parse(companionReadText(receipt)).data.observation).toEqual({directChatCommand:expect.stringContaining('mc_companions chat'),reply:message});
+});
+
+const lore=['女仆道具 · 原物品与效果保留','右键女仆打开原版菜单；/qdmaid help 查看使用方法'];
+const item={windowSlot:11,inventorySlot:11,name:'book',count:1,displayName:'Example 女仆书',variant:'test',lore};
+const slots=(...occupied:unknown[])=>{
+  const data={protocol:'agent-mc/inventory-slots/v1',scope:'self',slotSpace:'player-window',occupied};
+  return {text:JSON.stringify(data),stamp:'raw-slot-signature',data};
+};
+it('uses companion wording only for the native proxy icon and complete legacy lore pair',()=>{
+  for(const name of ['book','paper','minecraft:white_bed','amethyst_shard','blaze_rod']){
+    const original=slots({...item,name},{...item,name:'written_book'},{...item,lore:[...lore,'personal note']});
+    const before=JSON.stringify(original);
+    const shown=companionItemReadout(original),rows=JSON.parse(shown.text).occupied;
+    expect(shown.data).toBe(original.data);
+    expect(shown.stamp).toBe(original.stamp);
+    expect(rows[0].lore.join(' ')).toContain('伙伴道具');
+    expect(rows[0].lore.join(' ')).toContain('mc_companions');
+    expect(rows[0].lore.join(' ')).not.toMatch(/女仆|qdmaid/u);
+    expect(rows[0]).toMatchObject({name,variant:item.variant,displayName:item.displayName,inventorySlot:11,windowSlot:11,count:1});
+    expect(rows.slice(1)).toEqual(original.data.occupied.slice(1));
+    expect(JSON.stringify(original)).toBe(before);
+  }
+  const reduced={...slots(item),text:'unchanged '+lore[1]};
+  expect(companionItemReadout(reduced)).toBe(reduced);
+  const foreign={text:lore.join(' / '),data:{chat:lore}};
+  expect(companionItemReadout(foreign)).toBe(foreign);
+});
+it('changes only the matching visible window slot, without touching container titles or other lines',()=>{
+  const row={id:'book',name:'Charm',slot:4,count:1,lore};
+  const original={text:[lore[1],'#4 Charm（book×1）：'+lore.join(' / ')+'；组件 custom_name',
+    '#5 Charm（book×1）：'+lore.join(' / ')].join('\n'),data:{schema:'agent-mc/window-read/v1',state:'tracked',slots:[row]}};
+  const shown=companionItemReadout(original),lines=shown.text.split('\n');
+  expect(shown.data).toBe(original.data);
+  expect(lines[0]).toBe(lore[1]);
+  expect(lines[1]).toContain('伙伴道具');
+  expect(lines[1]).toContain('；组件 custom_name');
+  expect(lines[1]).not.toMatch(/女仆|qdmaid/u);
+  expect(lines[2]).toEqual(original.text.split('\n')[2]);
 });
