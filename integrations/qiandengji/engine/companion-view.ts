@@ -170,14 +170,24 @@ export function companionTerminology(s:string):string {
 
 // Translate only an authenticated census field, never substrings of chat,
 // user prose or resource identifiers. Keep a conflicting count unknown.
+// The query lane pages serialized replies. Appending a renamed count after
+// the server's room descriptions separated it from presentPlayers by pages.
+// Keep all counts together in the display copy, including explicit zeroes.
+const censusKeys=['presentCount','presentPlayers','presentCompanions','companionCountConflict','attendance','requiredRooms'] as const;
 function census(data:Record<string,unknown>) {
-  if(!Object.hasOwn(data,'presentMaidAgents'))return data;
+  const old=Object.hasOwn(data,'presentMaidAgents'),current=Object.hasOwn(data,'presentCompanions');
+  if(!old&&!current)return data;
+  const conflict=data.companionCountConflict===true||(old&&current&&data.presentMaidAgents!==data.presentCompanions);
+  const keys=Object.keys(data);
+  const counts=censusKeys.filter(k=>Object.hasOwn(data,k));
+  if(!old&&!conflict&&counts.every((k,i)=>keys[i]===k))return data;
   const {presentMaidAgents:legacy,...next}=data;
-  if(Object.hasOwn(next,'presentCompanions')&&legacy!==next.presentCompanions){
+  if(conflict){
     delete next.presentCompanions;
     next.companionCountConflict=true;
-  } else next.presentCompanions=legacy;
-  return next;
+  } else if(old)next.presentCompanions=legacy;
+  const first=censusKeys.filter(k=>Object.hasOwn(next,k)).map(k=>[k,next[k]]);
+  return {...Object.fromEntries(first),...next};
 }
 // Map only the two typed membership rows. Text, account names and v1
 // identity fields in arbitrary user-provided JSON are not a roster.
@@ -224,7 +234,7 @@ export function companionNotice(line:string):string {
 }
 
 export function censusLine(line:string,forText=true):string {
-  if(!line.includes('presentMaidAgents')&&!line.includes('"maidId"')&&!(forText&&line.includes('"companionId"')))return line;
+  if(!line.includes('presentMaidAgents')&&!line.includes('"presentCompanions"')&&!line.includes('"maidId"')&&!(forText&&line.includes('"companionId"')))return line;
   const head=/^(?:\[MC (?:系统|插件)\] )?MC_(?:TRIAL|SITE_DUNGEON|PARTY)_STATE /u.exec(line)?.[0];
   if(!head)return line;
   // Rich-text hover data can follow the packet and is not part of its JSON.
