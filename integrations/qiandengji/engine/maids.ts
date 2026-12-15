@@ -226,10 +226,10 @@ export class MaidState {
       && currentEntityUuids.has(row.maidId.toLowerCase()));
     if (known.length !== 1) return;
     const { maidId, name } = known[0];
-    return { text: `[MC 伙伴] ${name}: ${body}`, senderKey: `maid:${maidId}`,
+    return { text: `[MC 伙伴] ${name}: ${body}`, senderKey: `companion:${maidId}`,
       meta: { from:name, body, senderDisplayName:name, chatBody:body, senderUuid:maidId, senderKind:'companion', channel:'public',
-        socialScope:'minecraft-server', identityEvidence:'qiandengji-maids/v1',
-        chatChannel:'nearby', chatScope:'same-world-range', chatRoutingSource:'native-maid-scene' } };
+        socialScope:'minecraft-server', identityEvidence:'server-companion',
+        chatChannel:'nearby', chatScope:'same-world-range', chatRoutingSource:'native-companion-scene' } };
   }
   private speechKey(scope:string,dialogue:MaidDialogue):string {
     return JSON.stringify([scope,dialogue.senderKey,dialogue.meta.body]);
@@ -375,11 +375,11 @@ export class MaidState {
     this.notices.add(key);while(this.notices.size>128)this.notices.delete(this.notices.values().next().value!);
     const publicDialogue=!read&&d.status==='replied'&&observation.conversation==='nearby_visitor'
       &&d.operationId===operationId&&observation.maidId===row.maidId
-      ?{text:`[MC 伙伴] ${row.name}: ${spoken}`,senderKey:`maid:${row.maidId}`,
+      ?{text:`[MC 伙伴] ${row.name}: ${spoken}`,senderKey:`companion:${row.maidId}`,
         meta:{from:row.name,body:spoken,senderDisplayName:row.name,chatBody:spoken,senderUuid:row.maidId,senderKind:'companion',channel:'public',
-          socialScope:'minecraft-server',identityEvidence:'qiandengji-maids/v1',
+          socialScope:'minecraft-server',identityEvidence:'server-companion',
           chatChannel:'nearby',chatScope:'same-world-range',chatRadius:8,
-          chatRoutingSource:'native-maid-reply',companionOperationId:operationId}}:undefined;
+          chatRoutingSource:'native-companion-reply',companionOperationId:operationId}}:undefined;
     const status=d.status==='unknown'?'对话结果未知':'伙伴对话失败';
     const reason=observation.reason==='controller_unavailable'?'伙伴暂时离线':text(observation.reason);
     return {text:d.status==='replied'
