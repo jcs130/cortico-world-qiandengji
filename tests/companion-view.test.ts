@@ -98,7 +98,14 @@ it('projects command templates without changing speech, source command text or o
   const presented=JSON.parse(companionReadText(body)).data;
   expect(presented.hostKind).toBe('native_companion');
   expect(presented.conversation.ownerWorkCommand).toContain('mc_companions chat');
-  expect(presented.conversation.meaning).toContain('mc_companions follow');
+  expect(presented.conversation.meaning).toMatch(/mc_companions follow.*companionId.*requestId/u);
+  for(const action of ['follow','stay','sit','recall']){
+    const motion={...body,data:{...body.data,nextCommand:'/qdcompanion '+action+' '+id}};
+    const projected=JSON.parse(companionReadText(motion)).data;
+    expect(projected.nextCommand).toContain('mc_companions '+action);
+    expect(projected.nextCommand).toMatch(/companionId.*requestId/u);
+    expect(motion.data.nextCommand).toBe('/qdcompanion '+action+' '+id);
+  }
   expect(presented.conversation.message).toBe(message);
   expect(body.data.conversation.ownerWorkCommand).toBe(ownerWorkCommand);
   const receipt={protocol,action:'receipt',data:{observation:{directChatCommand:ownerWorkCommand,reply:message}}};
@@ -194,7 +201,7 @@ it('turns only server-authored command hints and resource descriptions into comp
       expect(shown).not.toMatch(/maid|女仆|qdcompanion/i);
       const row=action==='context'?view:view.companions[0];
       expect(row).toMatchObject({companionId:id,brain:{physicalController:'native_companion_ai'},fishing:{currentTaskLabel:'fishing',active:true},
-        companion:{rpg:{nextCommand:expect.stringContaining('mc_companions cast')}},favorability:{value:9}});
+        companion:{rpg:{nextCommand:expect.stringContaining('当前伙伴工具不支持代为施法')}},favorability:{value:9}});
       expect(JSON.stringify(body)).toContain(raw.modelId);
     }
     const data=companionFields({maidId:id,operationId:'op-original',observation:{nextCommand:command+' receipt '+id+' op-original',reply:quoted}});

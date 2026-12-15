@@ -56,7 +56,10 @@ function commandHints(row:Record<string,unknown>):Record<string,unknown> {
       case 'help': out[key]='mc_guide topic:companions';break;
       case 'chat': out[key]='mc_companions chat · companionId + requestId + text';break;
       case 'receipt': out[key]='mc_companions receipt · 沿用本条 companionId + operationId，不重发原动作';break;
-      case 'cast': out[key]='mc_companions cast · companionId + requestId + spellId';break;
+      case 'follow': case 'stay': case 'sit': case 'recall':
+        out[key]='mc_companions '+action+' · companionId + 已保存的唯一 requestId';break;
+      // The host deliberately excludes the native spell operation.
+      case 'cast': out[key]='mc_guide topic:companions · 当前伙伴工具不支持代为施法';break;
       case 'inventory': case 'context': case 'brain':
         out[key]='mc_companions '+action+' · companionId';break;
       default: out[key]='mc_guide topic:companions';
@@ -68,6 +71,9 @@ function commandHints(row:Record<string,unknown>):Record<string,unknown> {
     const hint=out[key];
     if(typeof hint!=='string'||!(/\/qd(?:maid|companion)\b|女仆|<maid(?:Id|Slot)>/u.test(hint)))continue;
     out[key]=hint.replace(/\/qd(?:maid|companion) help\b/gu,'mc_guide topic:companions')
+      .replace(/\/qd(?:maid|companion) (follow|stay|sit|recall)\b(?!-)/gu,(_,action:string)=>
+        'mc_companions '+action+(hint.includes('requestId')?'':'（companionId + 唯一 requestId）'))
+      .replace(/\/qd(?:maid|companion) cast\b/gu,'当前伙伴工具不支持代为施法')
       .replace(/\/qd(?:maid|companion) (?=[a-z-]+\b)/gu,'mc_companions ')
       .replaceAll('<maidId>','<companionId>').replaceAll('<maidSlot>','<slot>')
       .replaceAll('伙伴与女仆','你与伙伴').replaceAll('女仆','伙伴');

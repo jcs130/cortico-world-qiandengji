@@ -944,3 +944,23 @@ it.each(['push','disconnect','changed','terminal','other-action'] as const)('doe
     expect(rig.emit).toHaveBeenCalledTimes(mode==='push'?1:0);
   }finally{vi.useRealTimers();}
 });
+
+it('clarifies companion write IDs before queue admission and does not invent IDs or retry',async()=>{
+  const {engine,call,enqueue,port}=workshopEngine(async()=>{throw Error('unexpected dispatch')});
+  const tool=engine.tools().find(t=>t.name==='mc_companions')!;
+  expect(tool.description.slice(0,220)).toMatch(/follow.*stay.*sit.*recall.*chat.*companionId.*requestId.*receipt.*operationId/u);
+  expect(tool.parameters.properties.action.enum).not.toContain('cast');
+  for(const action of ['follow','stay','sit','recall','chat','task']){
+    const out=await call({action,companionId:id,...(action==='chat'?{text:'你好'}:{})});
+    expect(out).toMatchObject({failed:true,data:{status:'not_dispatched',reason:'invalid_request_id',goalCompleted:false}});
+    expect(out.text).toContain('伙伴 '+action+' 未提交');
+    expect(out.text).toMatch(/context.*companionId.*requestId.*receipt.*operationId/u);
+    expect(out.text).not.toMatch(/maid|女仆|Error:/iu);
+  }
+  const invalid=await call({action:'context',companionId:id,requestId:'bad id'});
+  expect(invalid.text).toContain('省略 requestId');
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(port.request).not.toHaveBeenCalled();
+  await call({action:'follow',companionId:id,requestId:'follow-01'});
+  expect(enqueue).toHaveBeenCalledOnce();
+});

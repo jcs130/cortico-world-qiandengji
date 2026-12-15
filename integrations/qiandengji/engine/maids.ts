@@ -24,20 +24,16 @@ for (const field of Object.values(parameters.properties)) {
 parameters.properties.direction={...parameters.properties.direction as object,
   description:'transfer only. inventory is a separate read action. For take/put use companionId, direction, observed slot, count and a saved requestId. Omit inventory and item.'};
 parameters.properties.requestId={...parameters.properties.requestId as object,
-  description:'Required for every write (including recall). Save a unique ID, then query receipt with it as operationId. Never resend on uncertainty.'};
+  description:'Required for every write (follow, stay, sit, recall, chat, etc.). Save a unique ID, then query receipt with it as operationId. Never resend on uncertainty.'};
 parameters.properties.playerWindowSlot={type:'integer',minimum:9,maximum:44,
   description:'Actual self inventory window slot: 9–35 main inventory, 36–44 hotbar. Read mc_script api:inventory.items, then await bot.inventory.items() for exact slots; mc_bag totals do not identify a slot. Converted to Bukkit 0–35 by this adapter; do not pass a Bukkit slot here. Required for transfer put.'};
 export const QIANDENGJI_COMPANIONS_TOOL:Omit<ToolDef,'handler'>={...COMPANION_TOOL,parameters,
   readOnlyCall: args => maidReadAction(args.action,args),
-  description:'Optional server-owned companion NPC operations, distinct from real players. list finds owned companions; nearby discovers public conversation targets. Read context/inventory/tasks for an observed companionId and choose an available task, including farming at a permitted plot. '
-    +'Read results are native observations. Writes require a saved requestId and enter the existing body queue; queue acceptance is not application. '
-    +'Use receipt with the original operationId after the body command is sent. chat invokes the native companion model; pending/queued/unknown are not replies. '
-    +'workshop lists authorized workstations, recipes, output per craft and currentOrder. make needs confirmed workshop support and queues each requestId once per connection. '
-    +'After dispatch or reconnect, query receipt with the original operationId and operationAction:make. Check status, goalCompleted, and the verified delivered item, count and inventory. '
-    +'transfer put also requires playerWindowSlot (Mineflayer 9–44). Read mc_bag {detail:"slots"} for exact self slots. inventoryAccess distinguishes usable capacity from empty slots. equip swaps an observed companion slot with main/off/head/chest/legs/feet. '
-    +'Observe actual equipment afterwards. Death/unloaded are separate; context gives original tombstone evidence. No automatic recreation or retry. '
-    +'When context.conversation is present, ordinary nearby name-addressed chat uses its observed range and channel. brain without choice only reads configured modes; selecting a returned choice is a separate write. '
-    +'Full task, voice, menu and recovery semantics are in mc_guide topic:companions. Mutation commands are not ordinary public chat or mc_cast spells.'};
+  description:'伙伴与玩家分开。list 查自己的伙伴，nearby 找附近伙伴。context、inventory、tasks 读取现状。follow、stay、sit、recall、chat 等写操作要用查到的 companionId 和已保存的唯一 requestId（1–48 位英文字母、数字、下划线或短横线）。已发或结果不明时，只用 receipt 加原 companionId、operationId（原 requestId）核实，勿重发。跟随受理后用 context 核对实际位置。 '
+    +'chat 由伙伴实际回应。排队、pending 或 unknown 不能当作已答复。transfer put 要用本人窗口槽 playerWindowSlot（主包 9–35、快捷栏 36–44），先用 mc_bag {detail:"slots"} 核对。'
+    +'先查 workshop 的工位、配方、单次产出和 currentOrder。确认支持后再 make。任务、交谈、背包和恢复说明见 mc_guide topic:companions。'
+    +' 农务从 tasks 选有权限的地块。inventoryAccess 区分可用容量与空槽。equip 交换装备后查 inventory。make 每条连接每个 requestId 只排一次，断线后仍以原 operationId 加 operationAction:make 查 receipt，核对 status、goalCompleted、实物数量和库存。'
+    +'未加载不代表死亡，不自动重建。附近直呼名字时按 context.conversation 的范围和频道交谈。brain 无 choice 只读，选择已观测的模式是写操作。伙伴操作不用公屏或 mc_cast 代发。'};
 
 export function companionInventoryCorrection(args:Record<string,unknown>):string|undefined {
   if(args.action!=='inventory'&&args.action!=='transfer')return;
