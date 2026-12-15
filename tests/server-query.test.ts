@@ -332,3 +332,43 @@ it('dispatches only the exact party read on the independent query lane and keeps
   await expect(run('/mycli social party status',AbortSignal.abort())).rejects.toThrow();
   expect(read).toHaveBeenCalledTimes(reads.length);
 });
+
+describe('query display before text pagination',()=>{
+  type Project=(reply:{text:string;textTruncated:boolean;data:unknown;ok:boolean})=>{text:string;data?:unknown}|undefined;
+  const projector=(id:string)=>(query(id) as {presentReply?:Project}).presentReply;
+  it('only opts in the three status queries and never translates arbitrary server data',()=>{
+    expect(QIANDENGJI_SERVER_QUERIES.filter(q=>'presentReply' in q).map(q=>q.id).sort())
+      .toEqual(['dungeon.status','party.status','trial.status']);
+    const d={schemaVersion:1,active:true,recipient:'alice',activityType:'site_dungeon',commandRoot:'/mycli dungeon',
+      id:'crypt',presentPlayers:1,presentMaidAgents:1,presentCount:2,attendance:2,requiredRooms:3,
+      note:'presentMaidAgents is a user note',extra:'雪🌱'.repeat(1080)};
+    const text='MC_SITE_DUNGEON_STATE '+JSON.stringify(d);
+    const def=query('dungeon.status');
+    expect(def.matchReply(text,['other'],'alice')).toBeNull();
+    expect(def.matchReply(text,['crypt'],'bob')).toBeNull();
+    const payload=def.matchReply(text,['crypt'],'alice')!.data;
+    const source={data:payload,text,textTruncated:false,ok:true};
+    const before=JSON.stringify(source);
+    const project=projector('dungeon.status')!;
+    const view=project(source)!;
+    expect(JSON.stringify(source)).toBe(before);
+    const {presentMaidAgents,...retained}=d;
+    expect(view.data).toEqual({...retained,presentCompanions:presentMaidAgents});
+    expect(JSON.parse(view.text.slice('MC_SITE_DUNGEON_STATE '.length))).toEqual(view.data);
+    expect(project({...source,ok:false})).toBeUndefined();
+    expect(project({...source,text:view.text,data:view.data})).toBeUndefined();
+    expect(project({...source,text:text.slice(0,71),textTruncated:true})).toEqual({data:view.data,text:'原文截断，以本次结构化状态为准。'});
+  });
+
+  it('keeps conflicting counts unknown and trims only projection metadata from the party display',()=>{
+    const summary={presentMaidAgents:1,presentCompanions:2,presentPlayers:1};
+    const result=projector('trial.status')!({data:summary,ok:true,textTruncated:false,text:'MC_TRIAL_STATE '+JSON.stringify(summary)})!;
+    expect(result.data).toEqual({presentPlayers:1,companionCountConflict:true});
+    expect(result.text).not.toMatch(/presentMaidAgents|presentCompanions/);
+    const party={roster:[{name:'P',companion:{maidId:'c1',appearance:{layer:'a'.repeat(3650)},projectedEntityId:42}}]};
+    const brief=projector('party.status')!({data:party,ok:true,textTruncated:false,text:'MC_PARTY_STATE '+JSON.stringify(party)})!;
+    expect(brief.data).toEqual({roster:[{name:'P',companion:{companionId:'c1'}}]});
+    expect(brief.text).toBe('MC_PARTY_STATE '+JSON.stringify(brief.data));
+    expect(party.roster[0].companion.projectedEntityId).toBe(42);
+  });
+});

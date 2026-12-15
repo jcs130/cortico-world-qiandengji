@@ -84,6 +84,11 @@ type GoalPort={
   noteGoalContact?:(account:string)=>void;
   noteGoalShortfall?:(run:string)=>void;
 };
+function displayQuery(native:ToolOutcome):ToolOutcome{
+  const display=native.data&&presentCensus(native.text,native.data);
+  return display?{...native,...display}:native;
+}
+
 export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
@@ -219,9 +224,7 @@ protected readonly trialSearch = new TrialSearchState();
   }
 
   protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal):Promise<ToolOutcome>{
-    const native=await super.queryServer(args,signal);
-    const display=native.data&&presentCensus(native.text,native.data);
-    const result:ToolOutcome=display?{...native,...display}:native;
+    const result=displayQuery(await super.queryServer(args,signal));
     if(args.query==='journal'&&!result.failed&&result.data?.phase==='replied'&&!result.data.reused){
       const who=this.cooperationIdentity();
       const note=who&&this.cooperationParty?.intent.journalHint(result.data.reply,who.uuid,Date.now());
@@ -982,6 +985,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   override tools(): ToolDef[] {
     return super.tools().map((tool):ToolDef=>{
+      if(tool.name==='mc_query_receipt')return {...tool,handler:async(args,ctx)=>{
+        const out=await tool.handler(args,ctx);
+        return typeof out==='string'?out:displayQuery(out);
+      }};
       if(tool.name==='mc_memory')return {...tool,handler:async(args,ctx)=>{
         const out=await tool.handler(args,ctx);
         if(args.action!=='search'||typeof out==='string'||out.failed)return out;

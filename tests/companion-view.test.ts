@@ -215,3 +215,52 @@ it('maps native transfer slots, keeping player slots and arbitrary operation IDs
   expect(shown.operationId).toBe('maid-raw');expect(shown.message).toBe('女仆背包');
   expect(old.data.observation).toHaveProperty('maidSlot');
 });
+
+it('fits a large companion context in the text budget without losing recovery, task or reply evidence',()=>{
+  const payload={protocol:'qiandengji-maids/v1',action:'context',ok:true,requestId:'read-47',sampledAt:'t0',data:{
+    companionId:id,ownerId:'owner',name:'Example',worldKey:'world-a',position:[1,2,3],lifeState:'alive',
+    ownerOnboarding:{completed:true,title:'Tutorial',activeContractTitle:'Contract',ownerState:{snapshot:'x'.repeat(780)},scene:{area:'Main'},checklist:['a','b']},
+    recovery:{eventId:'recovery-1',companionId:id},conversation:{sameDimensionRequired:true},
+    speech:{waitingReply:true,requestId:'talk-1',reason:'queued'},brain:{selected:'default',choices:['a','b']},
+    companion:{rpg:{spells:[{id:'support',requirements:'c'.repeat(6720)}]}}
+  }};
+  const raw=JSON.stringify(payload);
+  expect(raw.length).toBeGreaterThan(8000);
+  const text=companionReadText(payload), shown=JSON.parse(text);
+  expect(text.length).toBeLessThanOrEqual(7600);
+  expect(shown).toMatchObject({requestId:'read-47',sampledAt:'t0',data:{lifeState:'alive',ownerId:'owner',companionId:id,
+    ownerOnboarding:{completed:true,activeContractTitle:'Contract'},recovery:payload.data.recovery,conversation:payload.data.conversation,
+    speech:payload.data.speech,companion:payload.data.companion}});
+  expect(shown.data.ownerOnboarding).not.toHaveProperty('ownerState');
+  expect(shown.data).toHaveProperty('detailsInData');
+  expect(JSON.stringify(payload)).toBe(raw);
+  for(const other of [{...payload,ok:false},{...payload,protocol:'different'},{...payload,action:'inventory'}]){
+    expect(JSON.parse(companionReadText(other)).data.ownerOnboarding).toEqual(payload.data.ownerOnboarding);
+  }
+});
+
+it('keeps active onboarding, reply state and safety constraints when context has a large menu',()=>{
+  const ownerOnboarding={completed:false,step:'visit',scene:{area:'Gate'},checklist:['Find guide']};
+  const data={companionId:id,ownerOnboarding,brain:{selected:'native',choices:['menu'.repeat(2100)]},
+    conversation:{nearbyRange:8},speech:{waitingReply:true,requestId:'r-8'},follow:{canTeleport:false}};
+  const context={protocol:'qiandengji-maids/v1',ok:true,action:'context',data};
+  const text=companionReadText(context);
+  expect(text.length).toBeLessThanOrEqual(7600);
+  expect(JSON.parse(text).data).toMatchObject({companionId:id,ownerOnboarding,brain:{selected:'native'},
+    conversation:data.conversation,speech:data.speech,follow:data.follow});
+  expect(JSON.parse(companionReadText({...context,data:{...data,brain:{choices:[1]}}})).data.brain.choices).toEqual([1]);
+});
+
+it.each(['list','nearby'])('keeps every %s identity, page token, active goal and speech on mixed long lists',action=>{
+  const completed={completed:true,activeContractTitle:'Keep me',scene:'s'.repeat(4400),ownerState:{x:20}};
+  const first={companionId:id,ownerOnboarding:completed,speech:{waitingReply:true},recovery:{companionId:id}};
+  const second={companionId:'another',ownerOnboarding:{completed:false,checklist:['pending']},
+    brain:{selected:'native',choices:['e'.repeat(7850)]},companion:{rpg:{participating:true}}};
+  const payload={protocol:'qiandengji-maids/v1',action,ok:true,data:{page:2,hasMore:true,companions:[first,second]}};
+  const before=JSON.stringify(payload);
+  const view=JSON.parse(companionReadText(payload));
+  expect(JSON.stringify(payload)).toEqual(before);
+  expect(view.data).toEqual({page:2,hasMore:true,detailsInData:['companions[].ownerOnboarding.details','companions[].brain.choices'],
+    companions:[{...first,ownerOnboarding:{completed:true,activeContractTitle:'Keep me'}},{...second,brain:{selected:'native'}}]});
+  expect(JSON.parse(companionReadText({...payload,ok:false})).data).toEqual(payload.data);
+});
