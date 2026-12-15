@@ -58,7 +58,7 @@ const discoveryDescriptions: Record<string, string> = {
   mc_help: 'Find skill manuals by name or query. Empty arguments list skills.',
   mc_policy: 'Read/set posture, avoidBlocks/Mobs, noFight, fleeHealth, onHurt immediately.',
   mc_messages: 'List, search or read scoped server/chat history.',
-  mc_window: 'Inspect/use the open GUI or container.',
+  mc_window: 'Read only. Close via mc_do menu_close.',
 };
 
 const denseCompactNames = new Set([
@@ -66,6 +66,13 @@ const denseCompactNames = new Set([
   'mc_blueprint', 'mc_blueprint_submit', 'mc_observe', 'mc_memory',
   'mc_bag', 'mc_map', 'mc_messages', 'mc_window',
 ]);
+
+// Do not turn a snapshot tool into a body action. A rejected pseudo-close
+// must not touch the storage window or extend its idle timer.
+export function windowActionError(args: Record<string, unknown>) {
+  if (args.action === undefined || args.action === 'read') return;
+  return { failed: true as const, text: 'mc_window 只读，未执行窗口操作。关窗用 mc_do {"steps":[{"skill":"menu_close"}]}，确认已关闭再发命令。点击用 menu_click。' };
+}
 
 function projectTool(name: string, description: string, parameters: unknown, limits: CompactCatalogOptions) {
   const tool = { name, description };

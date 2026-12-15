@@ -3330,7 +3330,7 @@
     },
     {
       "name": "mc_window",
-      "description": "Inspect/use the open GUI or container. Help: mc_tool_help {\"name\":\"mc_window\",\"full\":true}.",
+      "description": "Read only. Close via mc_do menu_close. Help: mc_tool_help {\"name\":\"mc_window\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "properties": {
