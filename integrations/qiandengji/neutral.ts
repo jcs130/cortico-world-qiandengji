@@ -29,4 +29,4 @@ export { observedCommandRoot, observedCommandUsage } from './engine/command-usag
 export { trialBodyState, TRIAL_DOWNED_REASON } from './engine/trial-body-state.ts';
 export {partyStatusBrief} from './engine/party-status.ts';
 
-export { nativeStateView, systemStateView, packSceneView } from './engine/event-projection.ts';
+export { nativeStateView, systemStateView, packetView, packSceneView } from './engine/event-projection.ts';

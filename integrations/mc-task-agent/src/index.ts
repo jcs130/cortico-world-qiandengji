@@ -12,7 +12,7 @@ import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, descri
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
 import { requestStateText, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, workerOutcome } from './trace.ts';
-import { projectMinecraftBatch, type ProjectableEvent } from './event-view.ts';
+import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
@@ -215,6 +215,7 @@ const definition = (hostBody?: HostBody) => ({
     disclosureSceneHint(): SceneHint; envPromptRevision(): string; handoffState(): ReturnType<typeof currentHandoff> } {
     const { cfg } = context;
     const sceneParts = hostBody ? bodySceneParts : currentSceneParts;
+    const displayedScene = new DisplayedScene();
     interface ActiveBody {
       reanchorScene(): void;
       notifyBodyPlan?(facts: ReturnType<MinecraftAgentClient['status']>['facts']): void;
@@ -303,6 +304,7 @@ const definition = (hostBody?: HostBody) => ({
       const { options, scope: instanceScope, serverPack, publicServerAddress, activeServerId, configPath } = selectedConnection(context, hostBody, serverOverride);
       const log = worldHost.log;
       const lease = Symbol(context.id);
+      displayedScene.reset();
       const current = () => active?.lease === lease;
       let pendingScene: { key: string; at: number; after: number; transition: boolean } | undefined;
       let lastScene: SceneAnchor | undefined;
@@ -498,7 +500,7 @@ const definition = (hostBody?: HostBody) => ({
               try { applied = recovery.observe(scope,normalized.execution); }
               catch { log.warn('Recovery probe skipped. Primary task receipt retained.'); }
             }
-            const taskOutcome = executionOutcome(normalized.execution) ??
+            const taskOutcome = executionOutcome(normalized.execution,observation.meta) ??
               (serverPack === 'qiandengji' ? dialogueOutcome(normalized.meta?.companionObservation,event.run) : undefined);
             const effectiveTrigger = workerRunning && normalized.type === 'minecraft.event'
               && !transition && !bodyTransition && !isCriticalSurvival && observation.trigger !== 'piggyback'
@@ -516,7 +518,10 @@ const definition = (hostBody?: HostBody) => ({
                 ...(normalized.type === 'minecraft.event' && normalized.meta?.bossBar ? {bossBar:normalized.meta.bossBar} : {}),
                 ...(normalized.type === 'minecraft.event' && normalized.meta?.serverQuery ? {queryNotice:true} : {}),
                 ...(observation.type===SYSTEM && !normalized.meta?.companionSpeech && normalized.meta?.channel==='system'
-                  && (event.senderKey==='minecraft' || event.senderKey==='server-extension') ? {systemState:true} : {}),
+                  && normalized.meta.senderKind!=='companion' && normalized.meta.senderKind!=='npc'
+                  && (event.senderKey==='minecraft' || event.senderKey==='server-extension') ? {systemState:true,
+                    ...(serverPack==='qiandengji' && normalized.text.length>1000 && !applied && !greeting
+                      ? projectedSystemPacket(normalized.text) : {})} : {}),
                 nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
             }, suppressWorkerSubstep ? { trigger: 'piggyback', deliver: false } : { trigger: effectiveTrigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
             return;
@@ -621,6 +626,7 @@ const definition = (hostBody?: HostBody) => ({
             armScene(key, undefined, false, true);
         } : undefined,
         reanchorScene() {
+          displayedScene.reset();
           const key = lastScene?.key ?? observedScope(instanceScope, body.status().facts).world;
           lastScene = undefined;
           if (pendingScene) {
@@ -843,7 +849,7 @@ const definition = (hostBody?: HostBody) => ({
           ? contextScopeKey(observedScope(active.scope,status.facts)) : null };
       },
       projectEventBatch(events) {
-        return projectMinecraftBatch(events);
+        return projectMinecraftBatch(events,displayedScene);
       },
       handoffState() {
         const status = active?.body.status();

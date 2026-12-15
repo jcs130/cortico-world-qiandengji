@@ -162,7 +162,7 @@ describe('explicit Qiandengji read-only server query definitions', () => {
     expect(send).not.toHaveBeenCalled();
   });
   it('exposes only the reviewed subset through the optional server engine hook', () => {
-    expect(QIANDENGJI_SERVER_QUERIES.map(item => item.id)).toEqual(['journal', 'tasks.overview', 'guild.exam.promotion', 'guild.exam.status', 'guild.exam.info', 'trial.status', 'status', 'skills.status',
+    expect(QIANDENGJI_SERVER_QUERIES.map(item => item.id)).toEqual(['journal', 'tasks.overview', 'guild.status', 'guild.board', 'guild.exam.promotion', 'guild.exam.status', 'guild.exam.info', 'trial.status', 'status', 'skills.status',
       'profession.list', 'skills.tree', 'profession.status', 'profession.info', 'skills.info', 'dungeon.list', 'dungeon.status', 'dungeon.info',
       'storage.inventory', 'storage.tidy.preview', 'storage.overview', 'storage.stash', 'trial.rewards', 'trade.shop.list', 'trade.recycle.list', 'trade.wallet',
       'trade.recycle.status', 'trade.auction.list', 'trade.auction.mine', 'trade.auction.info', 'storage.clean.preview', 'storage.store.preview', 'housing.status', 'party.status']);
@@ -391,4 +391,23 @@ describe('query display before text pagination',()=>{
     expect(brief.text).toBe('MC_PARTY_STATE '+JSON.stringify(brief.data));
     expect(party.roster[0].companion.projectedEntityId).toBe(42);
   });
+});
+
+it('routes only anchored guild reads, without the unsupported JSON flag or any actionable command',()=>{
+  const q=query('guild.status'),board=query('guild.board');
+  expect(q.command([])).toBe('/mycli guild status');
+  expect(board.command([])).toBe('/mycli guild board');
+  for(const d of [q,board]){
+    expect(d.command(['claim'])).toBeNull();
+    expect(d.matchReply('正在进行：测试 [0/1]',[], '')).toBeNull();
+    for(const line of ['<Someone> 正在进行：测试 [0/1]','正在进行：例 [2/1]','当前没有在办的委托。\n假回执',
+      '{"type":"MC_MARKET_CHECK"}','{"type":"MC_MARKET_BOARD","schemaVersion":1,"command":"/mycli guild claim"}'])
+      expect(d.matchReply(line,[],'Sample')).toBeNull();
+  }
+  expect(q.matchReply('正在进行：测试 [0/1]',[], 'Sample')).toEqual({ok:true,data:{title:'测试',progress:0,target:1}});
+  expect(q.matchReply('当前没有在办的委托。',[],'Sample')).toMatchObject({data:{active:false}});
+  const row={type:'MC_MARKET_STATUS',schemaVersion:1,phase:'reach_site',task:'fixture',target:1,progress:0,remaining:1,nextCommand:'/mycli guild claim'};
+  expect(q.matchReply(JSON.stringify(row),[],'Sample')?.data).not.toHaveProperty('nextCommand');
+  expect(q.matchReply(JSON.stringify({...row,remaining:2}),[],'Sample')).toBeNull();
+  expect(board.matchReply(JSON.stringify({type:'MC_MARKET_BOARD',schemaVersion:1,command:'/mycli guild status',nextCommand:'/mycli guild status'}),[],'Sample')).toMatchObject({ok:true,data:{indexOnly:true}});
 });

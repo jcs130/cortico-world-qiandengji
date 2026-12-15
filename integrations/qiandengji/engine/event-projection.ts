@@ -1,21 +1,37 @@
+import { createHash } from 'node:crypto';
+
 /** A display projection only. Never infer quest completion, permissions or
  * the receiving player from prose. This module is not mounted on other servers. */
+// Both notification and direct read update a SINGLE native-rpg.profile.
+// Source and sample time stay visible, even when the same timestamp is used.
+const profile = /^\[原生 RPG 最近观测\] (mcagent:state\.profession|MC_RPG status) (\S+?)；/u;
 export function professionView(value:string):string {
-  return value.split('\n').map(line => {
-    if (line.startsWith('[原生 RPG 最近观测] ')) return line.split('。RPG等级与原版经验等级分别记录')[0]!;
-    if (line.startsWith('职业技能最近观测 ')) return line.split('。这是服务器清单')[0]!;
-    if (line.startsWith('[职业技能现读] ')) return line.split('。mc_skills 读完整列表')[0]!;
-    if (line.startsWith('[职业成长] ')) return line.split('学习点与天赋点独立')[0]!;
+  const primary=profile.exec(value);
+  const moment=primary?.[2];
+  return value.split('\n').flatMap(line => {
+    if (line==='[…')return [];
+    if (line.startsWith('已查专用入口（不是 /mycli cast）：')) return line.replace('已查专用入口（不是 /mycli cast）：','专用入口 ').replace(/（20\d\d-\d\d-\d\dT[^）]*…$/u,'…');
+    if (/^职业技能最近观测 [^ ]+：学习候选 \[\]。这是服务器清单/u.test(line))return '上次可学候选[]';
+    if (line.startsWith('[原生 RPG 最近观测] ')) return line.split('。RPG等级与原版经验等级分别记录')[0]!
+      .replace(profile,'[RPG $1 $2] ').replace('RPG战斗等级 ','等级').replace('当前准备技能 ','准备 ').replace('服务端余额 ','余额');
+    if (line.startsWith('职业技能最近观测 ')) {
+      const list=line.split('。这是服务器清单')[0]!;
+      return list.replace(/^职业技能最近观测 (\S+?)：学习候选 /u,'可学候选@$1 ');
+    }
+    if (line.startsWith('[职业技能现读] ')) {
+      const body=line.split('。mc_skills 读完整列表')[0]!.replace('；完整清单的原观察时间读 mc_skills','');
+      return moment && primary && body.startsWith('[职业技能现读] '+primary[1]+' '+moment+'；职业可用：')
+        ? '技能 '+body.slice(body.indexOf('；职业可用：')+6) : body;
+    }
+    if (line.startsWith('[职业成长] ')) return line.split('学习点与天赋点独立')[0]!.replace('[职业成长] ','');
     return line;
   }).join('\n');
 }
 
 export function nativeStateView(text:string): {key:string;text:string;at?:number} | null {
-  const state = /^\[原生 RPG 最近观测\] ([\w:.-]+) (\S+?)；/u.exec(text);
-  if (state && Number.isFinite(Date.parse(state[2]!))) {
-    return {key:'nativeRpg:' + state[1], text:professionView(text), at:Date.parse(state[2]!)};
-  }
-  return null;
+  const state = profile.exec(text);
+  if (!state || !Number.isFinite(Date.parse(state[2]!))) return null;
+  return {key:'nativeRpg:profile', text:professionView(text), at:Date.parse(state[2]!)};
 }
 
 export function systemStateView(text:string): {key:string;text:string} | null {
@@ -52,12 +68,95 @@ export function systemStateView(text:string): {key:string;text:string} | null {
 
 export function packSceneView(key:string, text:string) {
   if (key === 'nativeRpg') return professionView(text);
+  if (key === 'communication' && text.startsWith('[聊天频道服务端观测] ')) return text
+    .replace('[聊天频道服务端观测] ','[频道] ').replace('普通文字：同一实际世界附近 ','同世界近距')
+    .replace('!内容为单次全服喊话（本人已获权限）','!单次全服已授权').replace('私聊：本人已获权限，服务端命令 ','私聊已授权 ')
+    .replace('@名字不扩大范围；传输成功不证明收到、听见或已读。','@不扩圈；发出≠送达。');
+  if (key === 'rpgProgress') return text
+    .replace(/已接 (\d+)（进行中 (\d+)、暂停 0、待交付 0、待领奖 0、受阻 0）/gu,'已接$1/进行$2')
+    .replace('[本服当前实证，未验不算完成] ','[实证] ');
+  if (key === 'guildState' && text==='[公会历史采样已过期] 当前委托与奖励未知，需要时查 mc_query journal。') return '[公会过期，委托奖励待查]';
   if (key === 'messages' && /^\[千灯纪历史消息索引\]/u.test(text))
     return text.split('mc_messages list/search')[0]!;
   if (key === 'companions') return text
+    .replace(/本次未观察到，不证明未传送、掉队或死亡。无需为等伙伴而冻结自身任务；跟随由实际配置和服务端处理。/gu,'未见，状态未知。')
     .replace(/\[伙伴当前观察；旧服务端采样不覆盖此项\]/gu,'[伙伴现况]')
     .replace(/不证明未传送、掉队或死亡。无需为等伙伴而冻结自身任务；跟随由实际配置和服务端处理。/gu,'状态未知。')
     .replace(/\[随行角色的最近服务端记录；身份与归属已确认，后续变化须查询\]/gu,'[伙伴旧采样]')
-    .replace(/ 历史死亡 [^；\n]+；最近确认存活 [^；\n]+；遗物另查。/gu,'（旧死亡后已确认存活）');
+    .replace(/ 历史死亡 [^；\n]+；最近确认存活 [^；\n]+；遗物另查。/gu,'（旧死亡后已确认存活）')
+    .replace(/ 恢复见证 \d{4}-\d\d-\d\dT[^（\n]+（不是实际复活时间；持久保存=true…$/u,'（旧恢复已记录）')
+    .replace(/当时存活，生命/gu,'曾存活HP').replace(/当时工作=/gu,'工作').replace(/当时坐下=false，可移动=true/gu,'当时未坐可移动')
+    .replace(/（历史采样，当前身体\/位置待重读）/gu,'（历史）')
+    .replace(/，历史采样位置（非当前位置）=/gu,'，旧址=');
   return text;
+}
+
+// The low-level chat copy can already be longer than the host's text budget.
+// Extract a view before that bound, after verifying provider and channel. These
+// fields are for reading only. Authority, chat and quest logic use the originals.
+type Display = { key?:string; text:string; at?:number };
+const plainId=(v:unknown):v is string=>typeof v==='string' && /^[a-zA-Z0-9_:.+-]{1,100}$/u.test(v);
+const shortName=(v:unknown):v is string=>typeof v==='string' && v.length>0 && v.length<=48 && !/[\p{Cc}\p{Cf}]/u.test(v);
+const listNumbers=(...values:unknown[])=>values.every(v=>typeof v==='number' && Number.isFinite(v));
+
+export function packetView(text:string):Display | null {
+  if(text.length>64_000)return null;
+  const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT) (\{[^\r\n]+\})$/u
+    .exec(text.replace(/ ⟨点击「[^」\n]+」→打开链接 [^\n⟩]+⟩$/u,''));
+  if(!m)return null;
+  try {
+    const packet=JSON.parse(m[2]!);
+    if(!packet || packet.error || packet.errors || packet.warning || packet.denied)return null;
+    if(m[1]==='MC_COMMUNICATION'){
+      const c=packet.communication, nodes=c?.permissionNodes;
+      if(packet.schemaVersion!==1 || packet.kind!=='communication'||packet.readOnly!==true||packet.scope!=='self'||
+         !Number.isSafeInteger(packet.observedAt)||!plainId(packet.playerUuid)||!plainId(packet.sessionId)||c?.schema!=='agent-mc/chat-policy/v1'||
+         c.defaultChannel!=='nearby'||c.nearby?.scope!=='same-world-range'||!listNumbers(c.nearby.radius)||
+         c.shout?.scope!=='server'||c.shout.prefix!=='!'||c.private?.scope!=='single-recipient'||c.private.command!=='/msg <player> <text>'||
+         c.mentionsExpandScope!==false||c.deliveryAcknowledged!==false||!plainId(c.worldKey)||
+         typeof nodes?.['essentials.chat.shout']!=='boolean'||typeof nodes['essentials.msg']!=='boolean')return null;
+      const allowed=(v:boolean)=>v?'有权限':'无权限';
+      // Only coalesce identical self snapshots. Do not put UUID/session in displayed text.
+      const line='[频道] '+c.worldKey+' 附近'+c.nearby.radius+'格，@不扩圈；全服!'+allowed(nodes['essentials.chat.shout'])+
+        '，/msg'+allowed(nodes['essentials.msg'])+'；无送达证明。';
+      return {key:'channel:'+createHash('sha256').update(JSON.stringify([packet.playerUuid,packet.sessionId,c.worldUuid,line])).digest('hex'),at:packet.observedAt,text:line};
+    }
+    if(m[1]==='MC_RPG'){
+      const r=packet, pos=r.location?.position, rescue=r.rescue;
+      if(r.readOnly!==true||r.queryOnly!==true||r.pending!==false||r.preview!==false||
+         r.backend!=='vortex'||r.authority!=='VortexRPG'||!plainId(r.class)||!plainId(r.location?.world?.key)||
+         !listNumbers(r.level,r.xp,r.health,r.maxHealth,r.food,r.mana,r.maxMana,pos?.x,pos?.y,pos?.z)||
+         rescue?.active!==false||rescue.rescueActive!==false||rescue.downed!==false||rescue.lifeState!=='alive'||
+         !Array.isArray(r.activeEffects)||r.activeEffects.length>4||!plainId(r.campaign?.status))return null;
+      const text='[MC_RPG 查询] '+r.class+' 等级'+r.level+' 经验'+r.xp+' HP'+r.health+'/'+r.maxHealth+' 饥饿'+r.food+
+        ' 魔力'+r.mana+'/'+r.maxMana+' '+r.location.world.key+' @'+[pos.x,pos.y,pos.z].join(',')+
+        ' 主线记录 '+r.campaign.status+'，非新进度凭证。'+
+        (r.economy?.available===true && Number.isFinite(r.economy.balance)?'余额'+r.economy.balance:'余额待查')+
+        (r.activeEffects.length?' 效果'+JSON.stringify(r.activeEffects):'')+'。全文 mc_query status。';
+      return text.length<=480 ? {text} : null;
+    }
+    if(packet.schemaVersion!==1)return null;
+    function point(p:Record<string,unknown>):string|null {
+      if(!shortName(p?.name)||!plainId(p.dimension)||!shortName(p.worldName)||!listNumbers(p.x,p.y,p.z)||
+         typeof p.available!=='boolean'||typeof p.landingChecked!=='boolean')return null;
+      if(p.landingChecked&&!plainId(p.landingStatus))return null;
+      if(!plainId(p.id))return null;
+      return JSON.stringify(p.name)+' '+p.dimension+'/'+p.worldName+' ['+[p.x,p.y,p.z].join(',')+']'+
+        (p.available?'':'不可用')+' 落脚'+(p.landingChecked?p.landingStatus:'未核');
+    }
+    if(m[1]==='MC_WAYPOINT_RESULT'){
+      const r=packet;
+      if(r.action!=='teleport'||!(r.status==='success'&&r.reason==='ok'&&r.success===true||
+         r.status==='pending'&&r.reason==='loading'&&r.success===false)||!listNumbers(r.manaCost,r.spentMana))return null;
+      const dest=point(r.point);
+      // Never collapse a pending transition with a result or infer a new body position.
+      return dest ? {text:'[传送 '+r.status+'/'+r.reason+'] 目标'+dest+' 耗魔'+r.spentMana+'/'+r.manaCost+'，位置看现场。'}:null;
+    }
+    if(packet.scope!=='own'||!Array.isArray(packet.points)||packet.points.length>12||
+       !listNumbers(packet.page,packet.pages,packet.total))return null;
+    const points=packet.points.map(point);
+    if(points.some((v:unknown)=>!v)||new Set(packet.points.map((p:{name:string})=>p.name)).size!==points.length)return null;
+    const list='[个人路标 '+packet.page+'/'+packet.pages+' 共'+packet.total+'] '+points.join('；')+'。详情查 waypoint list。';
+    return list.length<900 ? {text:list}:null;
+  }catch{return null;}
 }

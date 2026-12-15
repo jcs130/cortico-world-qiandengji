@@ -1422,7 +1422,7 @@
     },
     {
       "name": "mc_policy",
-      "description": "Read/set posture, avoidBlocks/Mobs, noFight, fleeHealth, onHurt immediately. Help: mc_tool_help {\"name\":\"mc_policy\",\"full\":true}.",
+      "description": "Set posture, avoidBlocks/Mobs, noFight, fleeHealth 0..20, onHurt:default|fight|flee|report|ignore. No fight key. Help: mc_tool_help {\"name\":\"mc_policy\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1645,7 +1645,7 @@
     },
     {
       "name": "mc_goal",
-      "description": "One op. {} lists slots. add:{text,plan:[{do,verify|judgment}]}, revise:{slot,expectedRevision,text,plan,reason?}, milestone:{slot,step,judgment,evidenceId?}. Verify must directly establish its milestone result. If stuck, try alternatives, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. done:slot needs evidence. Cancel: drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.",
+      "description": "One op. {} lists slots. add:{text,plan:[{do,verify|judgment}]}, revise:{slot,expectedRevision,text,plan,reason?}, milestone:{slot,step,judgment,evidenceId?}. evidenceId: landmark hex(16) only. Query results go in judgment. Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3999,7 +3999,7 @@
     },
     {
       "name": "mc_options",
-      "description": "Read options without acting. intent:inspire draws random server/social/explore ideas; explore finds frontiers; travel shows access.",
+      "description": "Read intent:inspire for varied activities, explore for frontiers, travel for access.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -5277,6 +5277,8 @@
             "enum": [
               "journal",
               "tasks.overview",
+              "guild.status",
+              "guild.board",
               "guild.exam.promotion",
               "guild.exam.status",
               "guild.exam.info",
@@ -5376,6 +5378,8 @@
               "query": {
                 "type": "string",
                 "enum": [
+                  "guild.status",
+                  "guild.board",
                   "guild.exam.promotion",
                   "guild.exam.status",
                   "trial.status",
@@ -5952,7 +5956,7 @@
     },
     {
       "name": "mc_guide",
-      "description": "Read one Qiandengji manual topic when needed. Omit topic for the index. Local guidance records observed mechanisms; current server replies decide rules, locations, costs and availability. Generic Minecraft action parameters are available through mc_help.",
+      "description": "Read one Qiandengji manual topic. Omit topic for the index. Current server replies decide rules, costs and availability. For action parameters see mc_help.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,

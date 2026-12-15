@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { admissionTrace, dialogueOutcome, executionOutcome, workerOutcome } from '../src/trace.ts';
-import { projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
+import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION } from '../src/observation.ts';
 import { ObservationDisclosure } from '../src/travel-poll.ts';
 
@@ -76,4 +76,128 @@ test('hide two hot unchanged reads, restore immediately on a new observation epo
   assert.equal(g.record(g.epoch,'a',{},v,1340),true);
   assert.equal(g.available(1520),false);
   g.reset();assert.equal(g.available(1520),true);
+});
+
+test('failure uses the actual failing step and never includes raw command or authentication text',()=>{
+  const native={kind:'task',phase:'blocked',terminal:true,id:'r:3',
+    evidence:{steps:[{skill:'eat',outcome:'fail',decision:{reason:'food-consumption-unconfirmed'},detail:{text:'private'}},
+      {skill:'goto',outcome:'skipped'}]}} as any;
+  assert.equal(executionOutcome(native)?.reason,'food-consumption-unconfirmed');
+  delete native.evidence.steps[0].decision;
+  const shown={execution:{id:'r:3',phase:'blocked',evidence:{steps:[{skill:'eat',outcome:'fail',detail:'hunger unchanged'}]}}};
+  assert.equal(executionOutcome(native,shown)?.reason,'hunger unchanged');
+  assert.equal(executionOutcome(native,{routeObstacle:{code:'noSupport'}})?.reason,'noSupport');
+  shown.execution.id='r:4';
+  assert.equal(executionOutcome(native,shown)?.reason,'blocked');
+  assert.equal(executionOutcome(native)?.reason,'blocked');
+});
+
+test('native state from both supported transports shares an observation, not another dimension or another NPC',()=>{
+ const packet=event(1,stamp('04')),status=event(2,stamp('06').replace('mcagent:state.profession','MC_RPG status')),
+   old=scene(3,{nativeRpg:stamp('05'),place:'still-here'}),again=event(4,stamp('07'),{world:'area:z'});
+ const view=render([packet,status,old,again]);
+ assert.equal(view.get(1),null);
+ assert.match(view.get(2)!,/MC_RPG status.*00:00:06/);
+ assert.doesNotMatch(view.get(3)!,/职业|00:00:05/);
+ assert.match(view.get(3)!,/still-here/);
+ assert.match(view.get(4)!,/00:00:07/);
+});
+test('preserve precise blocked detail, code, history and guidance when projecting the terminal',()=>{
+ const data={id:'body:69',kind:'task',phase:'blocked',steps:[{skill:'goto',outcome:'fail',detail:'cannot stand (2,4,6)',reason:'noSupport'}],
+   recoveryLesson:{id:'memo',historical:true,summary:'check first',usage:'lookup'}};
+ const e=event(13,JSON.stringify(data)+'\n[恢复方法] keep',{execution:{...data,terminal:true},taskOutcome:{taskId:data.id}},'mc-task-agent.evidence');
+ const compact=render([e]).get(13)!;
+ for(const s of ['body:69','blocked','goto','cannot stand (2,4,6)','noSupport','历史经验 memo','check first','恢复方法'])assert.ok(compact.includes(s));
+ assert.ok(compact.length<e.text.length);
+ assert.equal(render([{...e,meta:{...e.meta,execution:{...data,terminal:true,id:'body:70'}}}]).size,0);
+});
+
+function scoped(cursor:number, parts:Record<string,string>, at=cursor*1000, patch:Record<string,unknown>={}) {
+  const e=scene(cursor,parts);
+  return {...e,ts:new Date(at).toISOString(),meta:{...e.meta,contextScope:'server-a/area:a',...patch}};
+}
+
+function shown(h:DisplayedScene,e:ProjectableEvent) {
+  const patch=render([e],h);
+  return patch.has(e.cursor)?patch.get(e.cursor)??'':e.text;
+}
+
+test('repeated automatic scene refresh is reduced only within a delivered connection',()=>{
+  const h=new DisplayedScene();
+  const first={body:'HP 11',place:'first cell',goals:'goal A'};
+  assert.match(shown(h,scoped(1,first)),/HP 11/u);
+  const again=render([scoped(2,{...first,place:'second cell'})],h);
+  assert.match(again.get(2)!,/变化.*\nsecond cell/u);
+  assert.doesNotMatch(again.get(2)!,/goal A|HP/u);
+  assert.equal(render([scoped(3,first)],h).get(3)?.includes('first cell'),true);
+  assert.equal(render([scoped(4,first)],h).get(4),null);
+  for(const [i,meta] of [{world:'area:b'},{realm:'realmB'},{bodyRun:'another'},{bodyTransition:true},{worldTransition:true}].entries()){
+    assert.match(shown(h,scoped(10+i,first,10000+1000*i,meta)),/goal A/);
+  }
+  h.reset();
+  assert.match(shown(h,scoped(20,first)),/HP/u);
+  assert.match(shown(h,scoped(21,first,321000)),/HP/u);
+  assert.match(shown(h,scoped(22,first,320000)),/HP/u);
+});
+
+test('expired readings explicitly clear their baseline, including when the next value is identical',()=>{
+  const h=new DisplayedScene();
+  render([scoped(1,{queue:'working',lastObstacle:'blocked A'})],h);
+  const expired=shown(h,scoped(2,{expired:'以下旧信息已失效，本次无读数：lastObstacle'}));
+  assert.match(expired,/已失效/u);
+  const after=render([scoped(3,{queue:'working',lastObstacle:'blocked A'})],h);
+  assert.match(after.get(3)??'',/blocked A/);
+  assert.doesNotMatch(after.get(3)??'',/working/);
+  const forged=event(5,'[当前现场]\nworking',{sceneSpans:[['queue',7]]},'mc-task-agent.chat');
+  assert.equal(render([forged],h).size,0);
+});
+
+test('bounded packet views keep loading and settlement apart and distrust unrelated chat, failures and unknown versions',()=>{
+  const data={schemaVersion:1,action:'teleport',success:false,reason:'loading',manaCost:3,spentMana:0,status:'pending',
+    point:{id:'sample',name:'A',worldName:'zone-one',dimension:'area:a',x:1,y:64,z:-8,available:true,landingChecked:false}};
+  const make=(patch:Record<string,unknown>)=>'[MC 系统] MC_WAYPOINT_RESULT '+JSON.stringify({...data,...patch});
+  const first=event(1,make({}),{systemState:true},SYSTEM);
+  const next=event(2,make({success:true,reason:'ok',status:'success',spentMana:3}),{systemState:true},SYSTEM);
+  const view=render([first,next]);
+  assert.match(view.get(1)!,/pending\/loading.+落脚未核.+0\/3/u);
+  assert.match(view.get(2)!,/success\/ok.+3\/3/u);
+  assert.equal(render([event(3,make({}),{},SYSTEM)]).size,0);
+  assert.deepEqual(projectedSystemPacket(make({schemaVersion:2})),{});
+  assert.deepEqual(projectedSystemPacket(make({status:'failed'})),{});
+  assert.deepEqual(projectedSystemPacket(make({})+' and some chat'),{});
+});
+
+test('self channel policy is summarized from the untruncated native message, never from chat-like text',()=>{
+  const channel={schemaVersion:1,kind:'communication',scope:'self',playerUuid:'player-a',sessionId:'session-a',readOnly:true,observedAt:1000,
+    communication:{schema:'agent-mc/chat-policy/v1',defaultChannel:'nearby',nearby:{scope:'same-world-range',radius:48},shout:{scope:'server',prefix:'!'},
+      private:{scope:'single-recipient',command:'/msg <player> <text>'},mentionsExpandScope:false,deliveryAcknowledged:false,worldKey:'area:a',
+      permissionNodes:{'essentials.chat.shout':false,'essentials.msg':true}}};
+  const raw='[MC 系统] MC_COMMUNICATION '+JSON.stringify(channel)+' ⟨点击「label」→打开链接 hidden⟩';
+  const compact=projectedSystemPacket(raw);
+  assert.ok(compact.systemProjection);
+  assert.doesNotMatch(JSON.stringify(compact),/player-a|session-a|hidden/);
+  const clipped=raw.slice(0,88)+'…';
+  const row=event(1,clipped,{...compact,systemState:true},SYSTEM);
+  const shown=render([row]).get(1);
+  assert.match(shown!,/48格.+全服!无权限.+\/msg有权限.+无送达证明/u);
+  assert.equal(render([event(2,clipped,{...compact,systemState:true},'mc-task-agent.chat')]).size,0);
+  assert.deepEqual(projectedSystemPacket(clipped),{});
+  assert.equal(render([event(3,clipped,{...compact,systemState:true,serverPack:'none'},SYSTEM)]).size,0);
+});
+
+test('does not elide a first blocker, change the archived id or turn movement segments into proof of arrival',()=>{
+  const h=new DisplayedScene();
+  const steps=[{skill:'goto',outcome:'fail',reason:'noStand',detail:'target A'}];
+  const data={id:'fixture:3',kind:'task',phase:'blocked',steps};
+  const row=event(1,JSON.stringify(data),{contextScope:'server-a/area:a',execution:{...data,terminal:true,evidence:{steps}}},'mc-task-agent.evidence');
+  row.ts=new Date(1000).toISOString();
+  const unchanged=JSON.stringify(row);
+  const changes=render([row,scoped(2,{lastObstacle:'最近一次任务#3 blocked：goto noStand target A'}),
+    event(3,'往东走了 2 格,现在在 (1, 2, 3)',{nativeType:'minecraft.world'}),
+    event(4,'往北走了 4 格,现在在 (1, 2, 7)',{nativeType:'minecraft.world'})],h);
+  assert.match(changes.get(1)!,/noStand target A/);
+  assert.match(changes.get(2)!,/上次#3 受阻（noStand）/);
+  assert.equal(changes.get(3),null);
+  assert.match(changes.get(4)!,/末段北4格 @\(1, 2, 7\)/);
+  assert.equal(JSON.stringify(row),unchanged);
 });
