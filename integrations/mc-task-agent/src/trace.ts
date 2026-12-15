@@ -59,16 +59,27 @@ export function admissionTrace(name: string, args: Row, reply: Reply, run: strin
   return { ...base, taskId:native.id, ...(submit ? { submitted:true as const, skill:skills || name } : {}) };
 }
 
-export function executionOutcome(native: Reply['execution']): Facts | undefined {
+export function executionOutcome(native: Reply['execution'], projected?:unknown): Facts | undefined {
   if (!native?.terminal || native.kind === 'observation' || !id(native.id)) return;
   const terminalStatus = ({ completed:'done', partial:'partial', blocked:'blocked', rejected:'failed',
     cancelled:'cancelled', superseded:'cancelled' } as Record<string,Status>)[native.phase];
   if (!terminalStatus) return;
   const steps = Array.isArray(native.evidence?.steps) ? native.evidence.steps.map(row) : [];
   const skills = steps.map(s => id(s.skill)).filter(Boolean).slice(0,16).join(',');
-  const last = steps.at(-1);
-  const reason = [native.evidence?.code, native.evidence?.reason, last?.code, last?.reason, last?.detail]
-    .find((v):v is string => typeof v === 'string' && !!v.trim());
+  let at=steps.length-1;
+  for(let i=at;i>=0;i--) {
+    if (['fail','blocked','partial','cancelled'].includes(String(steps[i]?.outcome))) { at=i; break; }
+  }
+  const last=steps[at];
+  const view=row(projected), safe=row(view.execution), seen=row(safe.evidence).steps;
+  // SDK receipts nest the code in decision.reason and the raw text in detail.text.
+  // Only use prose already scrubbed by minecraftObservation for this exact step.
+  const shown = safe.id===native.id && safe.phase===native.phase && Array.isArray(seen)?row(seen[at]):{};
+  const approved=shown.skill===last?.skill&&shown.outcome===last?.outcome;
+  const reason = [row(view.routeObstacle).code, row(last?.decision).reason, last?.code, last?.reason,
+    native.evidence?.code, native.evidence?.reason]
+    .find((v):v is string => typeof v === 'string' && v!==native.phase && /^[\w.:-]{1,96}$/u.test(v))
+    ?? (approved && typeof shown.detail==='string' && shown.detail.trim() ? shown.detail : undefined);
   return { taskId:native.id, terminalStatus, ...(skills ? {skill:skills} : {}),
     reason:terminalStatus === 'done' ? null : reason?.slice(0,360) ?? native.phase };
 }

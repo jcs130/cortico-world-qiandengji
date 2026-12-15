@@ -128,7 +128,7 @@ export const MYMC_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [...MINE
 }, {
   name: 'mymc_guide',
   tags: ['read'],
-  description: 'Read one Qiandengji manual topic when needed. Omit topic for the index. Local guidance records observed mechanisms; current server replies decide rules, locations, costs and availability. Generic Minecraft action parameters are available through mymc_help.',
+  description: 'Read one Qiandengji manual topic. Omit topic for the index. Current server replies decide rules, costs and availability. For action parameters see mymc_help.',
   parameters: { type: 'object', additionalProperties: false, properties: {
     topic: { type: 'string', enum: ['index', ...MYMC_GUIDE_TOPICS.map(({ id }) => id)] },
   }, required: [] },

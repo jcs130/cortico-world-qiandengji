@@ -267,8 +267,56 @@ function journalDefinition(id: 'journal' | 'tasks.overview'): ServerQueryDefinit
   };
 }
 
+/** These legacy guild reads reject a format flag. The signed-in connection is
+ * the only available scope. There is no recipient or nonce, so a matched
+ * progress line/board index never proves enrolment, a reward or completion. */
+function guildRead(kind:'status'|'board'):ServerQueryDefinition {
+  return {
+    id:'guild.'+kind, argumentsSchema:noArguments,
+    description:kind==='status' ? '公会在办进度，不提交或领奖。完整清单查 journal ["mine"]。'
+      : '公会看板索引，候选另见系统消息。精简列表优先 journal ["available"]。',
+    command:args=>args.length===0?'/mycli guild '+kind:null,
+    matchReply(text,args,username) {
+      if(args.length||!username||text.length>4096||/[\n\r]/.test(text))return null;
+      if(kind==='status'){
+        if(text==='当前没有在办的委托。')return {ok:true,data:{active:false}};
+        const progress=/^正在进行：([^\[\]]{1,128}) \[(\d{1,9})\/([1-9]\d{0,8})\]$/u.exec(text);
+        if(progress&&Number(progress[2])<=Number(progress[3]))return {ok:true,data:{
+          title:progress[1],progress:Number(progress[2]),target:Number(progress[3])}};
+      }
+      if(!text.startsWith('{'))return null;
+      let row:unknown;
+      try{row=JSON.parse(text);}catch{return null;}
+      if(!object(row)||row.schemaVersion!==1||'recipient' in row||'playerUuid' in row||
+        'subjectUuid' in row || 'success' in row || 'mutation' in row)return null;
+      if(kind==='board'){
+        if(row.type!=='MC_MARKET_BOARD'||row.command!=='/mycli guild status'||
+          row.nextCommand!==row.command||Object.keys(row).length!==4)return null;
+        return {ok:true,data:{type:row.type,indexOnly:true,itemsInSystemFeed:true}};
+      }
+      if(row.type!=='MC_MARKET_STATUS'||typeof row.task!=='string'||!subjectId.test(row.task)||
+        typeof row.phase!=='string'||!subjectId.test(row.phase)||
+        ![row.target,row.progress,row.remaining].every(v=>Number.isSafeInteger(v)&&Number(v)>=0)||
+        !row.target||Number(row.target)!==Number(row.progress)+Number(row.remaining))return null;
+      const {type,phase,task,progress,target,remaining}=row;
+      return {ok:true,data:{type,phase,task,progress,target,remaining}};
+    }
+  };
+}
+
+// Exact encoder round trip only. Do not let any "preview" operation lose a
+// --dry-run flag or assume that a command merely ending in "status" is safe.
+const optionalFormat=new Set(['journal','guild.exam.promotion','guild.exam.status','guild.exam.info',
+  'trial.status','status','skills.status','profession.list','profession.info','profession.status','skills.tree','skills.info',
+  'dungeon.status','dungeon.info','dungeon.list','storage.overview','party.status','housing.status',
+  'trade.shop.list','trade.recycle.list','trade.recycle.status','trade.wallet']);
+function routeRead(query:ServerQueryDefinition){
+  if(query.id==='tasks.overview')return {...query,commandRoute:false as const};
+  return optionalFormat.has(query.id)?{...query,commandRoute:{optionalFormatFlag:'--json'}}:query;
+}
+
 const sharedQueries: readonly ServerQueryDefinition[] = [
-  journalDefinition('journal'), journalDefinition('tasks.overview'),
+  journalDefinition('journal'), journalDefinition('tasks.overview'), guildRead('status'), guildRead('board'),
   guildExam('promotion'), guildExam('status'), guildExam('info'),
   {
     id: 'trial.status',
@@ -399,6 +447,7 @@ export function qiandengjiServerQueriesForPlayer(uuid?: string,world?:{key?:stri
     }};
   }),
     ...inventoryBatchPreviews(uuid), housingStatus(uuid), partyStatus(uuid,world)]
+    .map(routeRead)
     .map(query=>['trial.status','dungeon.status','party.status'].includes(query.id)
       ? {...query,presentReply:censusReplyView} : query);
 }
