@@ -197,7 +197,8 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
       || event.meta?.senderKind === 'companion' || event.meta?.senderKind === 'npc';
     const urgentPluginEvent = (isCompanionOrNpc || event.senderKey === 'server-extension' || event.text.startsWith('[MC 插件]'))
       && (event.trigger === 'flush' || event.trigger === 'debounce');
-    return { type: SYSTEM, text: bound(event.text, 1000), trigger: urgentPluginEvent ? event.trigger : 'piggyback' as const };
+    const decisionReceipt = event.meta.decisionReceipt === true && event.trigger === 'debounce';
+    return { type: SYSTEM, text: bound(event.text, 1000), trigger: urgentPluginEvent || decisionReceipt ? event.trigger : 'piggyback' as const };
   }
   if (event.type === 'minecraft.analysis' && event.meta?.analysis && typeof event.meta.analysis === 'object') {
     const receipt = event.meta.analysis as Record<string, unknown>;

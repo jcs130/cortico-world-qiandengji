@@ -207,6 +207,17 @@ export function presentPackOutcome(outcome: ToolOutcome, name: string, serverPac
 export function packHostEvent(native: EventEnvelope, serverPack: ServerPack): EventEnvelope {
   if (serverPack === 'none') return native;
   const event = mapWorldEventNamespace(native, 'mymc', 'minecraft');
+  // These private replies end a pending decision. Forward the SDK's debounce
+  // without promoting every row of a price list, roster or stash snapshot.
+  if (native.type === 'mymc.chat' && native.source === 'mymc' && native.senderKey === 'minecraft'
+    && native.meta?.channel === 'system' && native.trigger === 'debounce'
+    && /^\[MC 系统\] (?:【(?:回收报价|回收成功|购买成功)】|\[队伍 (?:completed|player_offline|invalid_argument)\] |MC_STASH_(?:COLLECT |TAKE slot=))/u.test(native.text)) {
+    const proof = native.meta.executionFeedback as Record<string, unknown> | undefined;
+    if (proof?.protocol === 'execution-feedback-context/v1' && proof.kind === 'server-message'
+      && typeof proof.originalSha256 === 'string' && /^[a-f0-9]{64}$/u.test(proof.originalSha256)) {
+      return { ...event, meta: { ...event.meta, decisionReceipt: true } };
+    }
+  }
   if (native.type === 'mymc.skill') return { ...event, type: 'minecraft.event', text: publicGuideText(event.text) };
   const query = native.type === 'mymc.event' && native.meta?.serverQuery;
   if (!query || typeof query !== 'object' || Array.isArray(query)) return event;
