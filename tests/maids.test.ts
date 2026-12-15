@@ -675,7 +675,14 @@ it('publishes one companion tool and reads a legacy packet without leaking imple
   expect(request.mock.calls[0]?.[0]).not.toHaveProperty('companionId');
   expect(outcome.data).toMatchObject({data:{companionId:id,observation:{reply:spoken,companionId:id},equipment:{id:'mod:maid_armor'}}});
   expect(outcome.text).not.toMatch(/"(?:maidId|fullOriginalEntityMaid)":/);
-  expect(JSON.parse(outcome.text)).toEqual(outcome.data);
+  const reading=JSON.parse(outcome.text);
+  expect(reading).toMatchObject({action:'context',ok:true,data:{currentTaskLabel:'空闲',observation:{reply:spoken,companionId:id},equipment:{id:'mod:maid_armor'}}});
+  expect(reading).not.toHaveProperty('protocol');
+  expect(reading.data).not.toHaveProperty('taskId');
+  expect(outcome.data).toMatchObject({protocol:'qiandengji-maids/v1',data:{taskId:'touhou_little_maid:idle'}});
+  const recall=await tool.handler({action:'recall',companionId:id},ctx);
+  expect(recall).toMatchObject({failed:true,data:{status:'not_dispatched',reason:'invalid_request_id'}});
+  expect(recall.text).toMatch(/context.*requestId.*receipt.*operationId/u);
   expect(await tool.handler({action:'context',companionId:id,maidId:owner},ctx)).toMatchObject({failed:true});
   expect(request).toHaveBeenCalledTimes(1);
   expect(readServerGuide('companions').text).toContain('companionId');
@@ -698,4 +705,43 @@ it('projects only verified system notices and binds both original and displayed 
     (f.engine as any).emit('minecraft.chat',raw,false,{meta:{channel:'public',chatBody:raw,executionFeedback:original}});
     expect(f.pushEvent).toHaveBeenLastCalledWith(expect.objectContaining({text:raw}),expect.anything());
   }finally{f.dispose();}
+});
+
+it('uses an advertised companion command for both the queued body and immediate speech without changing the original ID',async()=>{
+  const {call,port,engine,enqueue}=workshopEngine(async()=>undefined);
+  const chat=vi.fn();
+  Object.assign(port,{companionFields:true});
+  Object.assign(engine,{bridge:{connected:true,bot:{player:{uuid:owner},game:{dimension:'overworld'},chat}}});
+  const args={action:'chat',companionId:id,text:'同行吗？',requestId:'ask'};
+  await call(args);
+  expect(chat).toHaveBeenCalledWith('/qdcompanion chat '+id+' ask 同行吗？');
+  Object.assign(port,{companionFields:false});
+  await call(args);expect(chat).toHaveBeenCalledTimes(1);
+  Object.assign(port,{companionFields:true});
+  await call({action:'follow',companionId:id,requestId:'join'});
+  expect(JSON.stringify(enqueue.mock.calls)).toContain('/qdcompanion follow '+id+' join');
+  expect((await call({action:'cast',companionId:id,requestId:'unsupported',spellId:'example'}))).toMatchObject({failed:true});
+  expect(enqueue).toHaveBeenCalledTimes(1);
+  const schema=engine.tools().find(t=>t.name==='mc_companions')!.parameters as {properties:Record<string,{enum?:string[]}>};
+  expect(schema.properties.action!.enum).not.toContain('cast');
+  expect(schema.properties.operationAction!.enum).toContain('cast'); // a verified operation may still be queried
+  expect(JSON.stringify(schema)).not.toMatch(/spellId|maidId|playerSlot"/u);
+});
+
+it('corrects mistaken inventory writes to a read-only call without guessing a slot or dispatching any write',async()=>{
+  const {call,port,enqueue}=workshopEngine(async()=>undefined);
+  const read={action:'inventory',companionId:id};
+  for(const args of [{...read,inventory:'backpack'},{...read,direction:'take',item:'example',count:2},
+    {...read,playerWindowSlot:12},{...read,action:'transfer',direction:'take',count:1,slot:0},
+    {...read,action:'transfer',direction:'take',item:'example',playerWindowSlot:12,count:1,requestId:'write-01'}]){
+    const result=await call(args);
+    expect(result).toMatchObject({failed:true,data:{status:'not_dispatched',goalCompleted:false}});
+    expect(result.text).toContain(JSON.stringify(read));
+    expect(result.text).toContain('transfer');
+    expect(result.text).not.toMatch(/maid|unexpected argument/i);
+    if(args.action==='transfer')expect(result.text).toMatch(/slot.+requestId/u);
+  }
+  const conflict=await call({...read,maidId:owner});
+  expect(conflict.text).not.toContain(id);
+  expect(port.request).not.toHaveBeenCalled();expect(enqueue).not.toHaveBeenCalled();
 });

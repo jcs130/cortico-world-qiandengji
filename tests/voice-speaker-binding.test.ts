@@ -236,3 +236,71 @@ it('binds the canonical companion voice to its current projection only',()=>{
   expect(speaker()).toBeUndefined();
   table.close();
 });
+
+function nearbyCaption(now:number) {
+  const speech='60000000-0000-3000-8000-000000000000';
+  return {schemaVersion:1,type:'npc_spoken_text',transport:'simple_voice_chat_entity',
+    state:'active',scope:'nearby',speakerKind:'villager',speechId:speech,messageId:'qdv:'+speech,
+    actorUuid:binding.speakerUuid,senderUuid:binding.projectedEntityUuid,channelId:binding.channelId,
+    recipientUuid:binding.recipientUuid,worldKey:binding.world,worldUuid:'90000000-0000-4000-8000-000000000001',
+    range:16,occurredAt:now-800,issuedAt:now,expiresAt:now+35000,speakerName:'港口向导',text:'今晚有雾。'};
+}
+it.each([true,false])('matches only a delivered subtitle and the same native sender/channel (subtitle first %s)',first=>{
+  const {table,bot,send,client,live}=given();
+  const now=Date.now(),row=nearbyCaption(now),body=bot as unknown as MinecraftBot;
+  const played=()=>table.noteNpcCaption('§7[港口向导]§r 今晚有雾。',row.messageId);
+  const covered=(sender=row.senderUuid,channel=row.channelId)=>table.hasCaption(body,sender,channel,now);
+  try {
+    if(first)played();else send(row);
+    expect(covered()).toBe(false);
+    if(first)send(row);else played();
+    expect(covered()).toBe(true);
+    expect(covered(row.actorUuid)).toBe(false);
+    expect(covered(row.senderUuid,row.actorUuid)).toBe(false);
+    expect(table.resolve(body,row.channelId)).toBeUndefined();
+    live.revision++;expect(covered()).toBe(false);
+    live.revision--;client.emit('respawn');expect(covered()).toBe(false);
+    table.close();send(row);played();expect(covered()).toBe(false);
+  } finally {table.close();}
+});
+it('rejects stale, malformed, mismatched and untrusted NPC subtitles without hiding a player',()=>{
+  const {table,bot,send}=given(),now=Date.now(),row=nearbyCaption(now);
+  const covered=()=>table.hasCaption(bot as unknown as MinecraftBot,row.senderUuid,row.channelId,now);
+  const line='[港口向导] 今晚有雾。';
+  try {
+    table.noteNpcCaption(line,row.messageId);
+    for(const patch of [{recipientUuid:row.actorUuid},{worldKey:'minecraft:other'},{channelId:row.senderUuid},
+      {speakerKind:'player'},{messageId:'qdv:'+row.actorUuid},{issuedAt:now+15000},
+      {expiresAt:now+35001},{issuedAt:now-1000,occurredAt:now-1000,expiresAt:now-1},
+      {schemaVersion:2},{state:'revoked'},{scope:'global'},{actorUuid:'bad'},{worldUuid:''}]){
+      send({...row,...patch});expect(covered()).toBe(false);
+    }
+    send(row,1,'unrelated');expect(covered()).toBe(false);
+    table.noteNpcCaption('[港口向导] 明天有雾。',row.messageId);
+    send(row);expect(covered()).toBe(false);
+    table.noteNpcCaption(line,undefined);
+    table.noteNpcCaption(line,'qdv:'+row.actorUuid);
+    expect(covered()).toBe(false);
+    table.noteNpcCaption(line,row.messageId);expect(covered()).toBe(true);
+  } finally {table.close();}
+});
+it('keeps receipts for late ASR only for audio captured before revocation, clearing with the connection',()=>{
+  const {table,bot,send,client}=given(),now=Date.now(),row=nearbyCaption(now);
+  const clock=vi.spyOn(Date,'now').mockReturnValue(now);
+  const covered=(at:number)=>table.hasCaption(bot as unknown as MinecraftBot,row.senderUuid,row.channelId,at);
+  try {
+    send(row);table.noteNpcCaption('[港口向导] 今晚有雾。',row.messageId);
+    expect(covered(now-2000)).toBe(false);expect(covered(now)).toBe(true);
+    clock.mockReturnValue(now+500);
+    send({...row,state:'revoked',senderUuid:row.actorUuid,text:undefined,speakerName:undefined});
+    expect(covered(now+500)).toBe(true);
+    send({...row,state:'revoked',text:undefined,speakerName:undefined});
+    send(row);
+    clock.mockReturnValue(now+700);
+    expect(covered(now+500)).toBe(false);
+    expect(covered(now+700)).toBe(false);
+    expect(covered(now)).toBe(true);
+    clock.mockReturnValue(now+60001);expect(covered(now)).toBe(false);
+    client.emit('end');expect(covered(now)).toBe(false);
+  } finally {clock.mockRestore();table.close();}
+});

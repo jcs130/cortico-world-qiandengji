@@ -1166,22 +1166,23 @@ test('operator reads only a bound companion ACK, once, without access to writes 
   }finally{await world.stop();}
 });
 
-for (const rejection of ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE']) test(rejection + ' survives unrelated wakes but fresh incoming chat reopens the tool immediately', async t => {
+for (const rejection of ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE','CHAT_RATE_LIMITED','PRIVATE_DUPLICATE']) test(rejection + ' survives unrelated wakes but fresh incoming chat reopens the tool immediately', async t => {
   t.mock.timers.enable({apis:['Date','setInterval'],now:2_000_000});
   const {world,host}=fixture(t,false,{},'qiandengji');
   const connect=t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready:true,phase:'online'}}));
-  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'not sent',failed:rejection==='PUBLIC_CHAT_SUPPRESSED',
-    data:{status:'noop',code:rejection,terminal:true,retryable:false,sent:false,
-      unsolicitedQuietUntil:Date.now()+25000}}));
+  const direct=rejection==='CHAT_RATE_LIMITED'||rejection==='PRIVATE_DUPLICATE';
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'not sent',failed:direct||rejection==='PUBLIC_CHAT_SUPPRESSED',
+    data:{status:'noop',code:rejection==='PRIVATE_DUPLICATE'?'CHAT_DUPLICATE':rejection,terminal:true,retryable:false,sent:false,
+      [direct?'outreachQuietUntil':'unsolicitedQuietUntil']:Date.now()+25000}}));
   await world.start(host);
   try {
     const body=connect.mock.calls[0].this as unknown as {journal:{run:string};options:MinecraftClientOptions};
     const observe=body.options.eventObservers![0];
     const chat=world.tools().find(x=>x.name==='mc_chat')!;
     const available=()=> (chat as unknown as {availableToModel:()=>boolean}).availableToModel();
-    const submit=()=>chat.handler({text:'hello'},{role:'main',log:host.log});
+    const submit=()=>chat.handler({text:'hello',...(direct?{to:'FixtureUser'}:{})},{role:'main',log:host.log});
     assert.equal(available(),true);
     assert.equal((await submit() as {terminalNoRetry?:boolean}).terminalNoRetry,true);
     assert.equal(available(),false);

@@ -21,6 +21,67 @@ type Binding = {
   world: string; revision: number; expires: number; captioned: boolean; timer: NodeJS.Timeout;
 };
 
+type NpcReceipt = {scope:Scope;channel:string;sender:string;actor:string;worldUuid:string;
+  line:string;start:number;end:number;closed?:number};
+type NativeCaption = {scope:Scope;line:string;at:number};
+const sameScope=(a:Scope,b:Scope)=>a.key===b.key&&a.revision===b.revision;
+const captionLine=(line:string)=>line.replace(/§[0-9a-fk-orx]/giu,'').trim();
+
+/** Match an already rendered, trusted server subtitle to a specific entity
+ * stream. This never creates a player identity or consumes the actual audio. */
+class NpcCaptions {
+  private readonly captions=new Map<string,NativeCaption>();
+  private readonly streams=new Map<string,NpcReceipt>();
+  clear(){this.captions.clear();this.streams.clear();}
+  private put<T>(table:Map<string,T>,key:string,value:T) {
+    if(!table.has(key)&&table.size>=MAX_CHANNELS)table.delete(table.keys().next().value!);
+    table.set(key,value);
+  }
+  observe(scope:Scope,line:string,marker:string|undefined) {
+    if(!scope.key||!marker?.startsWith('qdv:')||!uuid(marker.slice(4))||line.length>1200)return;
+    this.put(this.captions,marker,{scope,line:captionLine(line),at:Date.now()});
+  }
+  bind(scope:Scope,row:Record<string,unknown>,self:string) {
+    const speech=uuid(row.speechId),channel=uuid(row.channelId),actor=uuid(row.actorUuid);
+    const sender=uuid(row.senderUuid),worldUuid=uuid(row.worldUuid);
+    if(!scope.key||row.worldKey!==scope.key||!worldUuid||!speech||!channel||!actor||!sender||
+        row.transport!=='simple_voice_chat_entity'||row.scope!=='nearby'||row.speakerKind!=='villager'||
+        row.messageId!=='qdv:'+speech||uuid(row.recipientUuid)!==self||
+        sender===self||actor===self||channel===sender||channel===actor)return;
+    const now=Date.now(),id=String(row.messageId),old=this.streams.get(id);
+    if(row.state==='revoked'){
+      // A late ASR result still belongs to the original capture interval.
+      // Never silence audio that starts after revocation.
+      if(old&&sameScope(scope,old.scope)&&old.sender===sender&&old.actor===actor&&old.channel===channel&&old.worldUuid===worldUuid)
+        old.closed??=now;
+      return;
+    }
+    if(old&&sameScope(scope,old.scope))return;
+    const {occurredAt,issuedAt,expiresAt,text,range}=row;
+    const name=validName(row.speakerName);
+    if(row.state!=='active'||!name||typeof text!=='string'||!text.trim()||text.length>1024||
+        typeof range!=='number'||!Number.isFinite(range)||range<=0||range>256||
+        typeof issuedAt!=='number'||typeof expiresAt!=='number'||typeof occurredAt!=='number'||
+        ![issuedAt,expiresAt,occurredAt].every(Number.isSafeInteger)||
+        issuedAt>now+2000||occurredAt>issuedAt||issuedAt-occurredAt>MAX_VALID_MS||
+        expiresAt<=now||expiresAt<=issuedAt||expiresAt-issuedAt>MAX_VALID_MS)return;
+    this.put(this.streams,id,{scope,sender,actor,channel,worldUuid,line:captionLine('['+name+'] '+text),
+      start:issuedAt-1000,end:expiresAt});
+  }
+  covers(scope:Scope,speaker:string,channel:string,at:number):boolean {
+    const now=Date.now();
+    if(!scope.key||!Number.isFinite(at)||at>now||now-at>60_000)return false;
+    for(const [id,stream] of this.streams){
+      if(stream.sender!==speaker||stream.channel!==channel||!sameScope(stream.scope,scope)
+          ||at<stream.start||at>=stream.end||stream.closed!==undefined&&at>=stream.closed)continue;
+      const caption=this.captions.get(id);
+      if(caption&&sameScope(caption.scope,scope)&&caption.line===stream.line&&
+          caption.at>=stream.start-MAX_VALID_MS&&caption.at<stream.end)return true;
+    }
+    return false;
+  }
+}
+
 /**
  * Position audio carries a channel ID, not an entity UUID. Only the server can
  * attest its speaker. No name, proximity or channel-as-player fallback.
@@ -28,6 +89,18 @@ type Binding = {
  */
 export class PositionVoiceBindings {
   private readonly channels = new Map<string, Binding>();
+  private readonly npc=new NpcCaptions();
+
+  noteNpcCaption(line:string,marker:string|undefined) {
+    if(!marker||this.closed||!this.registered)return;
+    const scope=this.current();
+    if(scope)this.npc.observe(scope,line,marker);
+  }
+  hasCaption(bot:Bot,speaker:string,channel:string,capturedAt:number):boolean {
+    if(this.closed||bot!==this.bot||!this.registered||bot._client.state!=='play')return false;
+    const scope=this.current();
+    return !!scope&&this.npc.covers(scope,speaker.toLowerCase(),channel.toLowerCase(),capturedAt);
+  }
   private readonly projections = new Map<string, Scope>();
   private readonly names = new Map<string,{scope:Scope; name:string; projection:string; entityId:number; sampledAt:number}>();
   private readonly captions = new Map<string, {at:number; scope:Scope}>();
@@ -62,7 +135,13 @@ export class PositionVoiceBindings {
       packet?.channel !== CHANNEL || !Buffer.isBuffer(packet.data) || packet.data[0] !== 1 || packet.data.length > 4096) return;
     let row: Record<string,unknown>;
     try { row = JSON.parse(decoder.decode(packet.data.subarray(1))); } catch { return; }
-    if (row?.schemaVersion !== 1 || row.type !== 'speaker_binding' || row.transport !== 'simple_voice_chat_position') return;
+    if(row?.schemaVersion!==1)return;
+    if(row.type==='npc_spoken_text'){
+      const self=uuid(this.bot.player?.uuid??this.bot._client.uuid),scope=this.current();
+      if(self&&scope)this.npc.bind(scope,row,self);
+      return;
+    }
+    if (row.type !== 'speaker_binding' || row.transport !== 'simple_voice_chat_position') return;
     const channel = uuid(row.channelId), recipient = uuid(row.recipientUuid);
     const scope = this.current();
     if (!channel || !recipient || recipient !== uuid(this.bot.player?.uuid ?? this.bot._client.uuid) ||
@@ -234,6 +313,7 @@ export class PositionVoiceBindings {
   private readonly reset = () => {
     for (const key of this.channels.keys()) this.forget(key);
     this.captions.clear();
+    this.npc.clear();
     this.projections.clear();
     this.names.clear();
   };

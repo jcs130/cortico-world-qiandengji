@@ -1,7 +1,7 @@
 // Exact optional server client input, not core or host implementation.
 export default {
   "repository": "https://github.com/jcs130/minecraft-ai-friend",
-  "commit": "2284de72fba36e416cd66b599f3a0f458210315e",
+  "commit": "76df36830619f0aa6d794f40e02e225fcc7b9c4f",
   "file": "paper/integrations/touhou-maids/agent/maid-port.mjs",
-  "sha256": "e40fbd608c1f8ae3b2a03200479a09f58703da1226b07bd0896391874c405748"
+  "sha256": "3674cb6ef64b3abe4daaaa317754c30685e4a5eb45459e4e2f7d75199bea66bf"
 };
