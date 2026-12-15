@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import type { WorldContext } from 'cortico/world.ts';
 import { MinecraftAgentClient, MinecraftTaskWorker, nullLogger, type EventEnvelope, type MinecraftClientOptions, type WorldRequestFacts } from 'agent-mc-world/client';
 import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
+import { MymcWorld } from '#qiandengji';
 import definition from '../src/index.ts';
 import { createSystem1CombatDriver, minecraftSystem1, system1Settings } from '../src/services.ts';
 
@@ -160,6 +161,82 @@ test('the adapter uses one SDK body and speech bypasses a pending main tool', as
   assert.equal(disconnect.mock.callCount(), 1);
   assert.deepEqual(endTurn.mock.calls[0]?.arguments, ['turn-a']);
   assert.equal(connect.mock.calls[0]?.this, disconnect.mock.calls[0]?.this);
+});
+
+test('a cooldown receipt closes its inherited SDK turn while independent speech is pending', async t => {
+  const { world, host } = fixture(t, false, {}, 'qiandengji');
+  // Keep the real SDK call, barrier and turn bookkeeping. No engine or server connection.
+  t.mock.method(MymcWorld.prototype, 'start', async () => {});
+  t.mock.method(MymcWorld.prototype, 'stop', async () => {});
+  t.mock.method(MymcWorld.prototype, 'onTurnEnded', () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready: true, phase: 'online' } }));
+  const begin = t.mock.method(MinecraftAgentClient.prototype, 'beginTurn');
+  const end = t.mock.method(MinecraftAgentClient.prototype, 'endTurn');
+  let release!: () => void;
+  const speech = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(MymcWorld.prototype, 'tools', () => ['mymc_bag', 'mymc_cast', 'mymc_query', 'mymc_voice'].map(name => ({
+    name, tags: ['read'], description: name, parameters: { type: 'object', properties: {} },
+    handler: async () => {
+      if (name === 'mymc_voice') await speech;
+      return name === 'mymc_cast' ? { text: 'cooldown', failed: true, endsTurn: true } : { text: name };
+    },
+  })));
+  await world.start(host);
+  try {
+    let round = 0;
+    const invoke = (name: string) => world.tools().find(tool => tool.name === name)!.handler({},
+      { role: 'main', round: ++round, log: host.log, callId: 'request-' + round });
+    await invoke('mc_bag');
+    const voice = invoke('mc_voice');
+    try {
+      await invoke('mc_query');
+      assert.equal(end.mock.callCount(), 0);
+      const result = await invoke('mc_cast') as { failed?: boolean; text: string };
+      assert.equal(result.failed, true);
+      assert.match(result.text, /cooldown/);
+      assert.equal(end.mock.callCount(), 1);
+      assert.equal(end.mock.calls[0].arguments[0], begin.mock.calls[0].result?.id);
+      await invoke('mc_query');
+      await invoke('mc_bag');
+      assert.equal(begin.mock.callCount(), 2);
+    } finally { release(); await voice; }
+    assert.equal(end.mock.callCount(), 1);
+  } finally { await world.stop(); }
+});
+
+test('late and unscoped end requests cannot close the next decision turn', async t => {
+  const { world, host } = fixture(t, false, {}, 'qiandengji');
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready: true, phase: 'online' } }));
+  let serial = 0;
+  t.mock.method(MinecraftAgentClient.prototype, 'beginTurn', () => ({ id: 'turn-' + ++serial }));
+  const end = t.mock.method(MinecraftAgentClient.prototype, 'endTurn', async () => {});
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(MinecraftAgentClient.prototype, 'call', async (name: string) => {
+    if (name === 'mymc_bag') return { text: 'bag' };
+    if (name === 'mymc_cast') await delayed;
+    return { text: 'rejected', failed: true, control: {
+      endTurnRequested: true, ...(name === 'mymc_cast' ? { turnId: 'turn-1' } : {}),
+    } };
+  });
+  await world.start(host);
+  try {
+    const invoke = (name: string) => world.tools().find(tool => tool.name === name)!.handler({},
+      { role: 'main', round: 1, log: host.log });
+    await invoke('mc_bag');
+    const previous = invoke('mc_cast');
+    world.onTurnEnded?.();
+    await invoke('mc_bag');
+    assert.equal(serial, 2);
+    release();
+    await previous;
+    await invoke('mc_voice');
+    assert.deepEqual(end.mock.calls.map(call => call.arguments), [['turn-1']]);
+    world.onTurnEnded?.();
+    assert.deepEqual(end.mock.calls.map(call => call.arguments), [['turn-1'], ['turn-2']]);
+  } finally { release(); await world.stop(); }
 });
 
 test('an explicitly configured Responses port mounts the shared System 1 read tool in the planner turn', async t => {
