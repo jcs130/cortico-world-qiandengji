@@ -376,6 +376,13 @@ function partyStatus(uuid?:string,world?:{key?:string|null;uuid?:string|null}):S
       if(world?.key&&location?.key!==world.key||world?.uuid&&location?.uuid!==world.uuid)return null;
       const me=row.roster.find(m=>object(m)&&m.uuid===row.selfUuid);
       if((!uuid||row.inParty)&&(!me||me.name!==username))return null;
+      // Keep functional fields when cosmetic payloads exceed the SDK's
+      // structured receipt limit. Never slice the roster into a partial list.
+      if(line.length>8192){
+        const {schemaVersion,type,action,success,queryOnly,selfUuid,inParty,leaderUuid,memberCount}=row;
+        const roster=row.roster.map(({uuid,online,name,dimension,position,ready})=>({uuid,online,name,dimension,position,ready}));
+        return {ok:true,data:{schemaVersion,type,action,success,queryOnly,selfUuid,inParty,leaderUuid,memberCount,roster}};
+      }
       return {ok:true,data:row};
     },
   };

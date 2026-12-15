@@ -1,4 +1,4 @@
-import { partyStatusBrief } from './party-status.ts';
+import { partyQueryBrief } from './party-status.ts';
 import { NumenPrivateReplies, isPrivateCaption } from './numen-private.ts';
 import { TrialRetry, Cooperation, locateTarget, claimsPartyEntry, invitationTarget, invitationAddressIssue, trialEntry, trialCheckpoint } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
@@ -217,9 +217,9 @@ protected readonly trialSearch = new TrialSearchState();
     if(args.query==='party.status'&&!result.failed&&result.data?.phase==='replied'){
       const reply=result.data.reply,who=this.cooperationIdentity();
       const recent=who&&this.cooperationParty.recentlyGathered(who.scope,Date.now());
-      const line=record(reply)&&reply.ok===true&&typeof reply.text==='string'&&reply.textTruncated===false&&
-        partyStatusBrief('[MC 系统] '+reply.text,recent===true);
+      const line=partyQueryBrief(reply,recent===true);
       if(line)return {...result,text:(result.data.reused?'[复用最近名单] ':'')+line};
+      return {...result,text:'队伍回执不完整，不推断队友离队或拒绝；先推进独立事项。'};
     }
 
     if(args.query==='trial.status' && this.trialSearch?.predatesStart(result.data)){

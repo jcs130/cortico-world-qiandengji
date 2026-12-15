@@ -57,3 +57,13 @@ export function partyStatusBrief(text:string,recentlyGathered=false){
     '入场前用 mc_query {"query":"trial.status"} 核对本人和同队玩家同台。';
   return '[队伍] 在线 '+online+'/'+rows.length+'（含本人）'+(leader===self?'，我是队长':'')+'。'+detail+'。'+hint;
 }
+
+// The query lane caps reply.text before reply.data. A player skin can put
+// even two-member status frames over the text limit. Never parse a prefix.
+export function partyQueryBrief(reply:unknown,recent:boolean){
+  if(!obj(reply)||reply.ok!==true)return;
+  if(reply.textTruncated===false&&typeof reply.text==='string')
+    return partyStatusBrief('[MC 系统] '+reply.text,recent);
+  if(reply.textTruncated===true&&!reply.dataTruncated&&obj(reply.data)&&reply.data.action==='status')
+    return partyStatusBrief('[MC 系统] MC_PARTY_STATE '+JSON.stringify(reply.data),recent);
+}

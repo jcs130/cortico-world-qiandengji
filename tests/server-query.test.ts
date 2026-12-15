@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { partyQueryBrief } from '../integrations/qiandengji/engine/party-status.ts';
 import { ServerQueryLane, SERVER_QUERY_RECEIPT_TOOL } from 'agent-mc-world/extension';
 import { QIANDENGJI_SERVER_QUERIES, qiandengjiServerQueriesForPlayer } from '../integrations/qiandengji/engine/server-query.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
@@ -299,6 +300,14 @@ it('accepts only a self-bound successful roster from the active world on party.s
   expect(q.command([])).toBe('/mycli social party status --json');
   expect(q.command(['gather'])).toBeNull();
   expect(receive({})).toEqual({ok:true,data:row});
+  for(const size of [4200,16000]){
+    const large=receive({padding:'x'.repeat(size)})!;
+    expect(JSON.stringify(large.data).length).toBeLessThan(8192);
+    const clipped={...large,text:'MC_PARTY_STATE {"padding":"',textTruncated:true};
+    expect(partyQueryBrief(clipped,false)).toContain('在线 1/1');
+    expect(partyQueryBrief({...clipped,dataTruncated:true},false)).toBeUndefined();
+    expect(partyQueryBrief({...clipped,ok:false},false)).toBeUndefined();
+  }
   expect(receive({roster:[],inParty:false})).toMatchObject({ok:true});
   for(const patch of [{selfUuid:other},{queryOnly:false},{success:false},{action:'gather'},{location:{}},
     {location:{world:{...world,uuid:owner}}},{roster:[{...row.roster[0],name:'Other'}]}])expect(receive(patch)).toBeNull();
