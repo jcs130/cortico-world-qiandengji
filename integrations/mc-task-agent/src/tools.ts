@@ -49,6 +49,9 @@ const detailedToolNames = new Set([
 ]);
 
 const discoveryDescriptions: Record<string, string> = {
+  mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}]}, revise:{slot,expectedRevision,text,plan,reason}, milestone:{slot,step,judgment,evidenceId?}. '
+    + 'Verify must directly establish its milestone result. On a setback try alternatives, block:{slot,reason,step?} or pause:slot, do other work. Recheck then resume:slot. '
+    + 'done:slot needs evidence. Only cancel via drop:{slot,expectedRevision,reason}. See mc_tool_help for reopen, anchorSign and project fields.',
   mc_knowledge: 'Search skills, guides, memories and saved methods. source:all searches every source. Read details by ID.',
   mc_memory: 'Verify past notes. remember needs kind, summary, content, source at top level. source.kind: agent_note | user_report | hypothesis.',
   mc_social: 'View/edit server contacts, aliases and social notes.',

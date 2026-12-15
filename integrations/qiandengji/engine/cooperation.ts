@@ -1,3 +1,4 @@
+import {TrialIntent} from './trial-intent.ts';
 /** The native party roster concerns players only. Companions, invites and the
  * head count in a social message cannot satisfy the trial's admission rule. */
 type Self={name:string;uuid:string;scope:string;world:string;worldUuid?:string|null};
@@ -7,19 +8,26 @@ export function invitationTarget(command:string){
   return /^\/mycli\s+(?:social|guild)\s+party\s+invite\s+([a-z0-9_]{3,16})(?:\s+--json)?$/iu.exec(command.trim())?.[1];
 }
 export function trialEntry(command:string){
-  return /^\/mycli\s+arena\s+(?:start|rest)(?:\s|$)/iu.test(command.trim());
+  return /^\/mycli\s+(?:arena|试炼)\s+start(?:\s|$)/iu.test(command.trim())||trialCheckpoint(command);
 }
-const replyWindow=180_000;
+export function trialCheckpoint(command:string){
+  return /^\/mycli\s+(?:arena|试炼)\s+(?:rest|checkpoint|驿站)(?:\s|$)/iu.test(command.trim());
+}
 const difficulty=(v:unknown)=>v==='normal'||v==='adventure'||v==='apocalypse'?v:undefined;
 type Preparation={scope:string;at:number;missing?:string[];difficulty?:string;practice:boolean};
-type Invitation={scope:string;at:number;account:string;sent:boolean};
 
 export class Cooperation {
   private roster?:{scope:string;at:number;others:string[]};
-  private assembly?:{scope:string;at:number;others:string[]};
+  private assembly?:{scope:string;at:number;others:string[];confirmation?:string;expiresAt?:number};
   private preparation?:Preparation;
   private departure?:Preparation;
-  private invitation?:Invitation;
+  readonly intent=new TrialIntent();
+  private scope?:string;
+  bind(scope:string,dir:string,owner:string){
+    if(scope!==this.scope)this.reset();
+    this.scope=scope;
+    this.intent.bind(dir,owner,Date.now());
+  }
   reset(){
     this.roster=undefined;this.assembly=undefined;
     this.preparation=undefined;this.departure=undefined;
@@ -27,15 +35,15 @@ export class Cooperation {
   // A submitted command is not proof of delivery. Keep the local wait even
   // if its goal is dropped, renamed, or replaced while the server replies.
   submitted(scope:string,account:string,now:number){
-    this.invitation={scope,account,at:now,sent:false};
+    this.scope=scope;
+    this.intent.invitation={account,at:now,sent:false};
   }
   waiting(scope:string,now:number){
-    const row=this.invitation;
-    if(row&&row.scope===scope&&now>=row.at&&now<row.at+replyWindow)return row;
+    if(this.scope===scope)return this.intent.waiting(now);
   }
   waitingUntil(scope:string,now:number){
     const row=this.waiting(scope,now);
-    return row?row.at+replyWindow:undefined;
+    return row?row.at+TrialIntent.replyWindow:undefined;
   }
   preview(scope:string,now:number){
     const p=this.preparation;
@@ -54,11 +62,10 @@ export class Cooperation {
       const pending=this.waiting(self.scope,now);
       if(sent&&sent[1]===self.name)return;
       if(sent){
-        if(!pending||pending.account.toLowerCase()!==sent[1].toLowerCase())
-          this.invitation={scope:self.scope,account:sent[1],at:now,sent:true};
-        else pending.sent=true;
+        this.scope=self.scope;
+        this.intent.invitation={account:sent[1],at:pending?.account.toLowerCase()===sent[1].toLowerCase()?pending.at:now,sent:true};
       }else if(pending&&!pending.sent&&now-pending.at<5000&&/^\[队伍 (?:player_offline|invalid_argument)\]/u.test(text)){
-        this.invitation=undefined;
+        this.intent.invitation=undefined;
       }
       return;
     }
@@ -67,7 +74,7 @@ export class Cooperation {
       if(fields.recipient!==self.name||!uuid(fields.run))return;
       this.assembly=undefined;this.preparation=undefined;
       if(fields.partySize==='1')return fields.run;
-      if(Number(fields.partySize)>=2)this.invitation=undefined;
+      if(Number(fields.partySize)>=2&&this.intent.invitation)this.intent.invitation=undefined;
       return;
     }
     // A rendered texture URL can append a click annotation containing JSON
@@ -104,7 +111,9 @@ export class Cooperation {
         if(obj(member)&&member.canEnterOnConfirmation===true&&uuid(member.uuid))allowed.add(uuid(member.uuid));
       }
       if(a.admissibleOnConfirmationCount!==allowed.size||!allowed.delete(uuid(self.uuid)))return;
-      this.assembly={scope:self.scope,at:now,others:[...allowed]};
+      this.assembly={scope:self.scope,at:now,others:[...allowed],
+        confirmation:a.requiresConfirmation===true?uuid(a.confirmationId):undefined,
+        expiresAt:Number.isSafeInteger(a.expiresAt)?Number(a.expiresAt):undefined};
       // A confirmation can omit difficulty. Keep the last selection only
       // inside its original freshness window, never renew it from a prompt.
       this.preparation=!preview&&a.difficulty===undefined&&previous?.difficulty
@@ -134,9 +143,13 @@ export class Cooperation {
     const a=this.assembly;
     return !!a&&a.scope===scope&&now>=a.at&&now-a.at<15_000&&a.others.some(id=>online.map(uuid).includes(id));
   }
-  assembled(scope:string,now:number,online:readonly string[],after=0){
+  assembled(scope:string,now:number,online:readonly string[],after=0,command=''){
     const a=this.assembly,r=this.roster;
     if(!r||!a||a.at<after||r.at<after||this.players(scope,now,online)<2)return false;
+    if(/\sconfirm(?:\s|$)/iu.test(command)){
+      const token=/\sconfirm\s+(\S+)\s*$/iu.exec(command)?.[1];
+      if(!a.confirmation||a.confirmation!==uuid(token)||!a.expiresAt||now>=a.expiresAt)return false;
+    }
     return this.together(scope,now,online.filter(id=>r.others.includes(uuid(id))));
   }
 }

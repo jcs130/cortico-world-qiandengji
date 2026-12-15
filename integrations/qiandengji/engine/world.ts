@@ -1,4 +1,4 @@
-import { TrialRetry, Cooperation, invitationTarget, trialEntry } from './cooperation.ts';
+import { TrialRetry, Cooperation, invitationTarget, trialEntry, trialCheckpoint } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
   type Card, type RoomChoice, type Viewer } from './shelter-exam.ts';
 import { inspectShelter } from './shelter-plan.ts';
@@ -8,7 +8,8 @@ import { stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stas
 import { PendingPurchases } from './pending-purchases.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
-import { Housing } from './housing.ts';
+import { Housing, MARKET_CHANNEL } from './housing.ts';
+import { ContractRelease } from './contract-release.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { TravelLandings } from './travel-points.ts';
@@ -80,6 +81,7 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly landings = new TravelLandings();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
+  private readonly contractRelease = new ContractRelease();
   private readonly stations = new StationRecovery();
   private readonly stashMaterials = new StashMaterials();
   private readonly pendingPurchases = new PendingPurchases();
@@ -455,26 +457,31 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const bot=this.bridge?.bot,uuid=bot?.player?.uuid??bot?._client?.uuid;
     const identity=bot&&readWorldIdentity(bot),world=identity?.key;
     if(!bot?.username||!world||world==='*'||!uuid||!this.bridge?.connected)return;
-    return {name:bot.username,uuid,world,worldUuid:identity.uuid,
-      scope:JSON.stringify([this.connectionGeneration,uuid,world,identity.uuid,this.rpgProgress?.cooperation()?.attempt])};
+    const owner=JSON.stringify([this.realmKey(),uuid,world,identity.uuid]);
+    const scope=JSON.stringify([this.connectionGeneration,owner,this.rpgProgress?.cooperation()?.attempt]);
+    this.cooperationParty?.bind(scope,this.dataDir,owner);
+    return {name:bot.username,uuid,world,worldUuid:identity.uuid,scope};
   }
   protected extensionGoalRequirement(now:number){
     const exam=this.progressHere()?.cooperation(now),retry=exam?undefined:this.retryNeed?.(now);
-    const contract=exam??retry,who=this.cooperationIdentity();
+    const who=this.cooperationIdentity();
     const bot=this.bridge?.bot;
-    if(!bot||!contract||!who||contract.stale)return;
-    if(contract.companionWitness===true)return;
+    if(!bot||!who)return;
+    const goals=this.goalTable().list;
+    const team=this.cooperationParty?.intent.need(goals,now);
+    const contract=team??exam??retry;
+    if(!contract||!team&&(exam?.stale||exam?.companionWitness===true))return;
     const trial=this.trialSearch.facts(now);
     const busy=trial.fresh&&'participant' in trial&&trial.participant===true&&trial.active===true;
-    const goals=this.goalTable().list;
-    const slots=retry?.slots??goals.filter(g=>g.target==='guild.exam.cooperation_basic'||/守约协作|组队通关|party_clear/u.test(g.text)).map(g=>g.slot);
+    const slots=team?.slots??retry?.slots??goals.filter(g=>g.target==='guild.exam.cooperation_basic'||/守约协作|组队通关|party_clear/u.test(g.text)).map(g=>g.slot);
     const online=Object.values(bot.players??{}).map(p=>p.uuid);
     const confirmed=this.cooperationParty.players(who.scope,now,online);
     return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,
       waitingUntil:this.cooperationParty.waitingUntil(who.scope,now),
-      label:retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):contract.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）',
+      label:team?.label??(retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):exam?.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）'),
       invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 /mycli social party status --json',
-      verify:retry?'核对集合平台名单再挑战。改目标不会取消已发的邀请。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
+      verify:team?'查 trial.status 核对同一名队友可入场，女仆同行不算玩家。清层后查 journal mine 核实委托进度。':
+        retry?'核对集合平台名单再挑战。改目标不会取消已发的邀请。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){
     const bot=this.bridge?.bot,who=this.cooperationIdentity(),now=Date.now();
@@ -484,11 +491,13 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     void withCommandPacing(bot,undefined,()=>{
       if(this.shuttingDown||bot!==this.bridge?.bot||this.cooperationIdentity()?.scope!==who.scope
         ||bot._client?.state!=='play'||!(this.progressHere()?.cooperation()||this.retryNeed(Date.now())||
-          this.cooperationParty.waiting(who.scope,Date.now())))return;
+          this.cooperationParty.waiting(who.scope,Date.now())||this.cooperationParty.intent.need(this.goalTable().list,Date.now())))return;
       bot.chat('/mycli social party status --json');
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
   }
   protected extensionCommandSubmitted(command:string){
+    this.contractRelease?.submitted(command);
+    if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|verify|cancel|submit)\b/iu.test(command))this.housing?.engineering?.invalidate();
     const invited=invitationTarget(command);
     if(invited){
       const who=this.cooperationIdentity();
@@ -501,14 +510,15 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private cooperationRecheck?:ReturnType<typeof setTimeout>;
   protected extensionGoalRecheckAfter(delayMs:number){
     const scope=this.cooperationIdentity()?.scope;
-    if(!scope||!(this.progressHere()?.cooperation()||this.retryNeed?.(Date.now())))return;
+    if(!scope||!(this.progressHere()?.cooperation()||this.retryNeed?.(Date.now())||
+      this.cooperationParty?.intent.need(this.goalTable().list,Date.now())))return;
     clearTimeout(this.cooperationRecheck);
     // One status read, no polling and never an automatic invitation.
     this.cooperationRecheck=setTimeout(()=>{
       this.cooperationRecheck=undefined;
       if(this.shuttingDown||this.cooperationIdentity()?.scope!==scope)return;
       if(this.progressHere()?.cooperation())this.refreshCooperation();
-      else if(this.retryNeed?.(Date.now()))this.readPartyOnce();
+      else if(this.retryNeed?.(Date.now())||this.cooperationParty?.intent.need(this.goalTable().list,Date.now()))this.readPartyOnce();
     },delayMs);
     this.cooperationRecheck.unref();
   }
@@ -528,11 +538,22 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(invited)return pending?'已提交组队邀请，尚未核实入场。先做独立任务，勿重复邀请。':null;
     const online=Object.entries(this.bridge?.bot?.players??{})
       .filter(([name])=>!pending||name.toLowerCase()===pending.account.toLowerCase()).map(([,p])=>p.uuid);
-    const together=who&&this.cooperationParty?.assembled(who.scope,now,online,pending?.at);
+    const goals=this.goalTable().list;
+    const team=who&&this.cooperationParty?.intent.need(goals,now);
+    const together=who&&this.cooperationParty?.assembled(who.scope,now,online,Math.max(pending?.at??0,team?.since??0),command);
     if(pending&&!together){
       this.readPartyOnce();
       return '未开场。'+(pending.sent?'已向 '+pending.account+' 发出邀请':'邀请已提交，送达待核')+
         '，未确认同行。本地给对方 3 分钟回应，超时不代表拒绝。先做独立任务，勿催。查 /mycli social party status --json 和 trial.status 核对同队同平台。';
+    }
+    if(team){
+      if(team.firstFloor&&trialCheckpoint(command))
+        return '未开场。驿站直达第7层会跳过目标层。组队核实后用 /mycli arena start 从第1层开始。';
+      if(together)return null;
+      this.readPartyOnce();
+      const decision=(this as unknown as GoalPort).goalAdjustment?.(now);
+      return '未开场。'+(decision?.cue??team.label)+'。女仆对话或跟随不能代替参赛玩家。查 /mycli social party status --json 和 trial.status，核实同一名在线队友也能入场。'
+        +'未到先做独立任务，等候后可换人。若改为单人练习，请另列明确的单人试炼目标，不计组队进度。';
     }
     const exam=this.progressHere()?.cooperation(now),retry=exam?undefined:this.retryNeed?.(now);
     const contract=exam??retry;
@@ -545,7 +566,6 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         (retry.missing?.length?'先补齐上次缺装（'+retry.missing.join('、')+'），或':'')+
         '改选其他难度（查 /mycli help arena）、约队友同到平台，再查 trial.status 核实。也可先做公会委托。';
     }
-    const goals=this.goalTable().list;
     if(goals.some(g=>g.status!=='paused'&&g.status!=='blocked'&&/(?:单人|单刷|独自).{0,10}试炼|试炼.{0,10}(?:单人练习|单刷)/u.test(g.text)
       &&!/守约协作|party_clear/u.test(g.text)))return null;
     if(contract.stale){
@@ -570,7 +590,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return '未开场。'+why+decision.cue+' 队友到场后查 /mycli social party status --json；独立练习须另列明确的单人试炼目标。';
   }
   protected extensionCommandAdmission(command: string) {
-    const gate=this.cooperationGate?.(command);
+    const gate=this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
       ?? (/^\s*\/mycli +trade +shop +buy\b/i.test(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
@@ -739,7 +759,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           return this.maidSubmission(write, result);
         }
         write.submission = 'queued';
-        return this.maidSubmission(write, { text: '已提交对话指令，尚未确认送达同伴。' });
+        const hint=bot===this.bridge?.bot&&this.cooperationIdentity()
+          ?this.cooperationParty?.intent.maidChat(native.text,Date.now(),this.progressHere()?.cooperation()?.companionWitness!==undefined):undefined;
+        return this.maidSubmission(write, { text: '已提交对话指令，尚未确认送达同伴。'+(hint??'') });
       } catch (error) {
         write.submission = 'not_dispatched';
         write.reason = String(error);
@@ -1017,6 +1039,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.checkExamPage();
     }
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
+    if (/^(?:已接公会委托|已放弃|公会委托已|委托交付成功|阶段已交付|当前没有在办|MC_MARKET_(?:VERIFY|STATUS|CHECK) )/u.test(text))this.housing?.engineering?.invalidate();
+    this.contractRelease?.notice(text);
     this.combatSpells.noteTargetFeedback(text);
     const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
     this.trialSearch.observe(text,this.bridge?.bot?.username??'',Date.now(),
@@ -1025,6 +1049,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if(!text.startsWith('MC_')&&/^(?:\{|已接公会委托|已放弃|当前没有在办|正在进行：|阶段已交付|公会生活委托|委托交付成功|\[委托\])/u.test(text)){
       const bot=this.bridge?.bot;
       this.progressHere()?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+      if(this.cooperationParty&&!text.startsWith('{')&&this.cooperationIdentity())this.cooperationParty.intent.notice(text,Date.now());
     }
     if (/^MC_(PROTECT|LAND_ACCESS|GUILD_CHEST_EVENT) /.test(text))this.coBuildHere()?.observe(text);
     if(text.startsWith('[队伍 ')&&this.cooperationParty){
@@ -1034,7 +1059,12 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (text.startsWith('MC_')) {
       const bot=this.bridge?.bot;
       const progress=this.progressHere();
-      progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+      const page=progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+      if(page)this.contractRelease?.journal(page.journal,page.at,this.housingViewer());
+      if(page&&this.cooperationParty){
+        const who=this.cooperationIdentity();
+        if(who)this.cooperationParty.intent.journal(page.journal,page.at,who.world,who.uuid);
+      }
       if(progress&&/^MC_(?:TRIAL_STATE |DUNGEON status )/.test(text))progress.noteTrialFloor(this.trialSearch.facts());
       if(priorTrial&&'participant' in priorTrial&&priorTrial.participant&&priorTrial.run&&progress?.cooperation?.()){
         const end=this.trialSearch.facts();
@@ -1103,7 +1133,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const rows=rpg?.facts(currentTrial)??[];
     const taskCounts=rpg?.taskCounts();
     const exam=this.shelterCard();
-    const home=this.housing?.brief(this.housingViewer());
+    const home=[this.housing?.engineering?.brief(this.housingViewer()),this.housing?.brief(this.housingViewer())].filter(Boolean).join('\n');
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
     const preparedSkillWithoutRule=this.preparedRuleGap();
@@ -1270,6 +1300,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.guildEvidence?.clear();
     this.landings?.reset();
     super.extensionSpawn(bot); this.selfHealAvailable=false; this.trialSearch.reset();
+    try { bot._client.write('custom_payload',{channel:'minecraft:register',data:Buffer.from(MARKET_CHANNEL)}); }
+    catch { /* Without a private receipt, engineering access stays closed. */ }
     this.extensionRespawn(false);
     const generation=this.connectionGeneration;
     const viewer=this.housingViewer();
@@ -1360,6 +1392,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.examPage = undefined;
     this.pendingPurchases?.clear();
     this.stashMaterials?.clear();
+    this.contractRelease?.reset();
     this.shelterExam?.clear(); this.housing?.clear(); this.rpgProgress?.reset(); this.guildEvidence?.clear(); this.trialSearch.reset(); this.nativeRpg.reset();
     this.resetChatPolicy(refresh?this.bridge?.bot??undefined:undefined);
     const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null);
@@ -1411,6 +1444,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     bot.on('forcedMove',()=>this.trialSearch.relocate(bot.username,readWorldIdentity(bot).key));
     bot._client.on('custom_payload',(packet:{channel?:unknown;data?:unknown})=>{
       if (this.shuttingDown || this.bridge?.bot !== bot) return;
+      if(packet.channel===MARKET_CHANNEL){
+        if(generation===this.connectionGeneration)this.housing.engineering.observe(packet.channel,packet.data,this.housingViewer());
+        return;
+      }
       if(packet.channel===PROTECTION_CHANNEL){
         if(generation===this.connectionGeneration)this.coBuildHere()?.observePayload(packet.channel,packet.data);
         return;
@@ -1437,7 +1474,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionAdmission(steps: readonly SkillCall[]) {
     for (const [index, step] of steps.entries()) {
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
-      const denied = command && this.checkStore(command);
+      const denied = command && (this.contractRelease?.admission(command,this.housingViewer())??this.checkStore(command));
       if (denied) return `第 ${index + 1} 步${denied}`;
       if (step.skill === 'server_travel') {
         const issue = this.landings?.mismatch(step, readWorldIdentity(this.bridge?.bot).key ?? '');

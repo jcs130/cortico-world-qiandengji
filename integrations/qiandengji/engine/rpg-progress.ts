@@ -382,6 +382,7 @@ export class RpgProgress {
         r.journalState==='available'&&r.phase==='available'&&id(r.sourceId)&&
         (r.worldKey===undefined||r.worldKey===this.world)?[String(r.sourceId)]:[]);
       this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun,offers:newer?undefined:offers};
+      if(!newer)return {journal:v,at};
     }
   }
   private recordDelivery(row:{id:string;run:string;local?:string},now:number){

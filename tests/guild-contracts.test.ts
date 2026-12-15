@@ -122,6 +122,12 @@ function trip(){
   expect(scope).toMatch(/^contract:/);
   return {r,feed,scope};
 }
+it('retires the accepted stage on the quoted guild cancellation receipt without claiming delivery',()=>{
+  const {r,feed,scope}=trip();
+  feed('已放弃「郊外散步 · 1/2 采集果实」，本次进度清零；可重新接单。',2400);
+  expect(r.scope(early,none,2500)).toBeUndefined();
+  expect(r.rejection(early,'done',none,undefined,scope,2500)).toBeTruthy();
+});
 it('binds the accepted stage title across a stage handoff without fabricating a server run or crediting a box alone',()=>{
   const {r,feed,scope}=trip();
   feed(check,2500);feed('阶段已交付，继续：郊外散步 · 2/2 送水果。按要求交。',2600);
