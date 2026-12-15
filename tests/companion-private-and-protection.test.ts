@@ -134,3 +134,53 @@ describe('authoritative public structure denials',()=>{
     dispose();
   });
 });
+
+describe('single-cell protection preflight v1',()=>{
+  const payload=(patch:object={})=>JSON.stringify({schemaVersion:1,readOnly:true,world,...cell,
+    action:'place',status:'allow_likely',allowed:true,observedAt:now,reason:'no_known_protection',...patch});
+  const current=(patch:object={})=>'MC_PROTECTION '+payload(patch);
+  it('accepts the current text envelope and the plugin packet without inferring a write',()=>{
+    expect(parseProtectReply(current(),undefined,now)).toEqual({...cell,dimension:'overworld',action:'place',
+      status:'allow_likely',reason:'no_known_protection'});
+    expect(parseProtectReply(Buffer.from(payload({allowed:false,status:'deny'})),PROTECTION_CHANNEL,now)?.status).toBe('deny');
+    for(const patch of [{allowed:false},{allowed:undefined},{status:'deny'},{status:'unknown'}])
+      expect(parseProtectReply(current(patch),undefined,now)?.status).toBe('unknown');
+    expect(parseProtectReply('MC_PROTECT '+JSON.stringify({...cell,action:'break',status:'allow_likely',world}))?.status)
+      .toBe('allow_likely');
+  });
+  it('rejects live cancellation, malformed envelopes, mixed worlds and stale receipts',()=>{
+    for(const patch of [{readOnly:false},{readOnly:undefined},{kind:'building'},{eventId:id},{cancelled:true},
+      {world:''},{dimension:'world_new'},{observedAt:now-5500},{observedAt:now+2500},{schemaVersion:2},
+      {coordinates:cell},{targets:[cell]},{x:0.3}])
+      expect(parseProtectReply(current(patch),undefined,now)).toBeNull();
+    expect(parseProtectReply('MC_PROTECTION quoted '+payload(),undefined,now)).toBeNull();
+    expect(parseProtectReply('repeated '+current(),undefined,now)).toBeNull();
+  });
+  it('correlates once on the pending operation, exact position and world without trusting public chat',async()=>{
+    vi.useFakeTimers();vi.setSystemTime(now);
+    try{
+      const bot=Object.assign(new EventEmitter(),{chat:vi.fn(),_client:new EventEmitter(),
+        entity:{position:cell},blockAt:()=>({name:'air'})});
+      const spy=vi.fn(),guard=new AgentFriendProtection(bot,spy);
+      bot.emit('message',current(),'system');
+      const wait=guard.check('place',world,cell,true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bot.chat).toHaveBeenCalledWith('/mycli protect place -5 66 4');
+      bot.emit('message',current(),'chat');
+      bot.emit('message',current(),'system',peer);
+      bot.emit('message',{json:{translate:'chat.type.text'},toString:()=>current()},'system');
+      for(const patch of [{x:-4},{world:'minecraft:world_new'},{action:'break'},{readOnly:false}])
+        bot.emit('message',current(patch),'system');
+      expect(spy).not.toHaveBeenCalled();
+      expect(guard.verdict('place',world,{...cell,x:-4})).toBeNull();
+      expect(guard.verdict('place','world_new',cell)).toBeNull();
+      bot.emit('message',current(),'system');
+      bot._client.emit('custom_payload',{channel:PROTECTION_CHANNEL,data:Buffer.from(payload())});
+      await expect(wait).resolves.toMatchObject({status:'allow_likely',...cell});
+      await vi.advanceTimersByTimeAsync(4001);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(guard.verdict('place',world,cell)).toBe('allow_likely');
+      expect(guard.verdict('break',world,cell)).toBeNull();
+    }finally{vi.useRealTimers();}
+  });
+});

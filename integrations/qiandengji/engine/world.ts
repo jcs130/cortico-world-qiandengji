@@ -1584,7 +1584,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.progressHere()?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
       if(this.cooperationParty&&!text.startsWith('{')&&this.cooperationIdentity())this.cooperationParty.intent.notice(text,Date.now());
     }
-    if (/^MC_(PROTECT|LAND_ACCESS|GUILD_CHEST_EVENT) /.test(text))this.coBuildHere()?.observe(text);
+    if (/^MC_(PROTECT(?:ION)?|LAND_ACCESS|GUILD_CHEST_EVENT) /.test(text))this.coBuildHere()?.observe(text);
     if(text.startsWith('[队伍 ')&&this.cooperationParty){
       const who=this.cooperationIdentity();
       if(who)this.cooperationParty.observe(text,who,Date.now());
