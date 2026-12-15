@@ -1,5 +1,25 @@
 import {expect,it} from 'vitest';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
+it('requests only a scoped, once-per-floor self read on broadcast, never a synthetic clearance',()=>{
+  const s=new TrialSearchState(),world='minecraft:example',notice='【试炼塔·第3层】 第 3/15 层已通关。';
+  const read=()=>s.requestClearCheck(notice,'Guest',world,2300);
+  expect(read()).toBe(false);
+  const start='MC_DUNGEON_START recipient=Guest floor=3 revision=1 run=';
+  s.observe(start+'one','Guest',1000,world);
+  expect(s.requestClearCheck(notice,'Other',world,2100)).toBe(false);
+  expect(s.requestClearCheck(notice,'Guest','minecraft:other',2100)).toBe(false);
+  expect(s.requestClearCheck(notice.replace('第3层','第2层'),'Guest',world,2100)).toBe(false);
+  expect(read()).toBe(true);
+  expect(read()).toBe(false);
+  expect(s.facts(2300).floorCleared).not.toBe(true);
+  s.observe(start+'two','Guest',2200,world);
+  expect(read()).toBe(true);
+  s.observe(start+'three','Guest',2200,world);
+  s.relocate('Guest',world,2250);
+  expect(read()).toBe(false);
+  s.reset();
+  expect(read()).toBe(false);
+});
 it('turns native self participation and remaining count into expiring search intent, never coordinates',()=>{
   const s=new TrialSearchState();
   const line='本人试炼：参赛中；全服试炼：第 12/15 层 · 沉潮书库，战斗中〔普通〕。奖励存进你的个人箱子，不自动进入背包。本层剩余 1 只怪物。';
