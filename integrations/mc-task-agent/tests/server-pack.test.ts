@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import type { EventEnvelope } from 'agent-mc-world/contracts';
 import { createPackClient, listConfiguredServers, loadConnectionFile, packCall, packHostEvent, presentPackOutcome } from '../src/server-pack.ts';
 import { qiandengjiTools, worldTools } from '../src/tools.ts';
+import { minecraftObservation } from '../src/observation.ts';
 
 function setupFile(t: TestContext, extra: Record<string, unknown>) {
   const parent = resolve(tmpdir());
@@ -90,6 +91,22 @@ test('journal renders one complete typed page, keeping raw replies and manual co
   assert.equal(presentPackOutcome({...reply,data:{...data,reply:{...data.reply,dataTruncated:true}}},'mc_query','qiandengji').text,reply.text);
 });
 
+test('verified private outcomes can wake a waiting agent, but not player copies, lists or other packs', () => {
+  const event: EventEnvelope = { type: 'mymc.chat', source: 'mymc', senderKey: 'minecraft', trigger:'debounce',
+    cursor: 9, run: 'qa', ts: '2026-12-01T00:00:00Z', origin: 'external', text: '[MC 系统] 【回收报价】物品',
+    meta: {channel:'system',executionFeedback:{protocol:'execution-feedback-context/v1',kind:'server-message',originalSha256:'a'.repeat(64)}} };
+  const observe = (patch: Partial<EventEnvelope> = {}) => minecraftObservation(packHostEvent({...event,...patch},'qiandengji'));
+  for (const line of ['【回收报价】物品','【购买成功】物品','[队伍 completed] 已邀请','MC_STASH_TAKE slot=4 moved=1']) {
+    assert.equal(observe({text:'[MC 系统] '+line})?.trigger,'debounce');
+  }
+  assert.equal(observe({senderKey:'player'})?.trigger,'piggyback');
+  assert.equal(observe({meta:{channel:'system'}})?.trigger,'piggyback');
+  assert.equal(observe({text:'[MC 系统] MC_STASH slot=4'})?.trigger,'piggyback');
+  assert.equal(observe({trigger:'piggyback'})?.trigger,'piggyback');
+  assert.equal(observe({contextDelivery:'archive-only'}),null);
+  const vanilla = packHostEvent({...event,type:'minecraft.chat'},'none');
+  assert.equal(minecraftObservation(vanilla)?.trigger,'piggyback');
+});
 test('one event boundary keeps execution identity and emits only a scoped query lookup', () => {
   const event: EventEnvelope = { type: 'mymc.event', source: 'mymc', senderKey: 'mymc',
     cursor: 9, run: 'qa', ts: '2026-12-01T00:00:00Z', origin: 'internal', text: 'full native reply',

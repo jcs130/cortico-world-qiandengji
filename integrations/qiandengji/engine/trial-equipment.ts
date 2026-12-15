@@ -10,7 +10,7 @@ const armor=[
   {id:'iron_chestplate',name:'铁胸甲',part:'胸甲',worn:6,max:240},
   {id:'iron_helmet',name:'铁头盔',part:'头盔',worn:5,max:165},
 ];
-type Stock={slot:number;gear:typeof armor[number];at:number;price?:number};
+type Stock={slot:number;gear:typeof armor[number];at:number;price?:number;quoteOnly?:true};
 const page=(slot:number)=>Math.ceil(slot/54);
 const recent=(at:number,now:number,ms=300_000)=>now>=at&&now-at<ms;
 const quote=/^\/mycli\s+(?:trade|arena|试炼)\s+recycle\s+quote\s+chest\s+(\d{1,3})(?:\s+1)?$/iu;
@@ -25,7 +25,7 @@ export class TrialEquipment {
   private scope?:string;
   private missing?:{at:number;parts:string[]};
   private stock=new Map<number,Stock>();
-  private pending?:{item:Stock;at:number};
+  private pending?:{slot:number;at:number};
   private quotes=new Map<string,Stock>();
   private invalidated=-Infinity;
   clear(){
@@ -75,9 +75,18 @@ export class TrialEquipment {
     if(text.startsWith('【回收报价】')){
       const q=quoted.exec(text),p=this.pending;
       this.pending=undefined;
-      if(p&&q&&recent(p.at,now,5000)&&q[1]===p.item.gear.name&&+q[2]===p.item.price){
+      if(p&&q&&recent(p.at,now,5000)&&p.at>=this.invalidated){
+        const gear=armor.find(a=>a.name===q[1]);
+        if(!gear)return;
+        let row=this.stock.get(p.slot);
+        // A player can quote a known slot without listing it first. The quote
+        // identifies the item for a recheck, never its condition or ownership.
+        if(!row||row.gear!==gear||row.price!==+q[2]||!recent(row.at,now)){
+          row={slot:p.slot,gear,price:+q[2],at:now,quoteOnly:true};
+          this.stock.set(p.slot,row);
+        }
         if(this.quotes.size>=32)this.quotes.delete(this.quotes.keys().next().value!);
-        this.quotes.set(q[3],p.item);
+        this.quotes.set(q[3],row);
       }
     }
   }
@@ -114,8 +123,8 @@ export class TrialEquipment {
     if(take){this.stock.delete(+take[1]);this.invalidated=now;return;}
     if(!/\srecycle\s/iu.test(cmd))return;
     this.pending=undefined;
-    const q=quote.exec(cmd),row=q&&this.stock.get(+q[1]);
-    if(row&&recent(row.at,now))this.pending={item:row,at:now};
+    const q=quote.exec(cmd);
+    if(q&&+q[1]>0&&+q[1]<=540)this.pending={slot:+q[1],at:now};
     const sale=sell.exec(cmd);
     if(sale){
       const item=this.quotes.get(sale[1]);
@@ -125,21 +134,23 @@ export class TrialEquipment {
   }
   advice(command:string,view:View|undefined,inventory:Inventory|undefined,goals:()=>readonly Goal[],now=Date.now()){
     const cmd=command.trim(),sale=sell.exec(cmd),purchase=buy.exec(cmd);
-    if(cmd&&!sale&&!purchase||!this.bind(view)||!this.missing||!recent(this.missing.at,now)||!this.stock.size||!Array.isArray(inventory?.slots))return;
+    if(cmd&&!sale&&!purchase||!this.bind(view)||!this.stock.size||!Array.isArray(inventory?.slots))return;
+    const missing=this.missing&&recent(this.missing.at,now)?this.missing.parts:undefined;
+    if(!missing&&!cmd)return;
     const active=goals().filter(g=>g.status!=='paused'&&g.status!=='blocked');
     if(!active.some(g=>g.target==='trial_tower'||/试炼/u.test(g.text)))return;
     const match=sale&&this.quotes.get(sale[1]);
     const found=new Map<string,Stock>();
     for(const row of this.stock.values()){
       const {gear}=row;
-      if(!recent(row.at,now)||!this.missing.parts.includes(gear.part)||inventory.slots[gear.worn]!==null||
+      if(!recent(row.at,now)||missing&&!missing.includes(gear.part)||inventory.slots[gear.worn]!==null||
         inventory.slots.slice(9,45).some(v=>v?.name===gear.id)||sale&&match!==row||purchase&&purchase[1]!==gear.id)continue;
       if(!found.has(gear.id))found.set(gear.id,row);
     }
     if(!found.size)return;
-    const items=[...found.values()].map(({gear,slot})=>gear.name+'（'+gear.id+'）第'+page(slot)+'页槽'+slot+
+    const items=[...found.values()].map(({gear,slot,quoteOnly})=>gear.name+'（'+gear.id+'）'+(quoteOnly?'耐久待核，':'满耐久，')+'第'+page(slot)+'页槽'+slot+
       '，mc_query storage.stash ["'+page(slot)+'"] 核对后 /mycli arena stash take '+slot+' 1');
-    const cue='试炼缺装，个人箱回收清单曾见满耐久'+items.join('；')+'。先查现货，按 MC_STASH_TAKE moved=1 和随身实物核实到账，再 equip 并复查 trial.status。';
+    const cue=(missing?'试炼缺装，':'装备栏空，先核实 trial.status，')+'个人箱回收记录曾见'+items.join('；')+'。先查现货，按 MC_STASH_TAKE moved=1 和随身实物核实到账，再 equip 并复查 trial.status。';
     return cmd?'本次未发送。'+cue+(sale?'若确需出售，先暂停相关试炼目标并重新核价。':'若确需另购，明确填写购买份数。'):cue;
   }
 }

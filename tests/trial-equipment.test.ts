@@ -23,6 +23,29 @@ function rig(){
     admit:(cmd:string)=>w.extensionCommandAdmission(cmd),send:(cmd:string)=>w.extensionCommandSubmitted(cmd),cue:()=>w.trialGearCue()};
 }
 afterEach(()=>vi.useRealTimers());
+it('rechecks direct chest quotes even without a list or a recent trial preview',()=>{
+  const a=rig();
+  a.send(quote);a.receive(reply);
+  expect(a.admit(sell)).toContain('耐久待核');
+  expect(a.admit(sell)).toContain('第6页槽300');
+  expect(a.admit(sell)).not.toContain('满耐久');
+  expect(a.admit(buy)).toContain('trial.status');
+  expect(a.cue()).toBeUndefined();
+  a.receive(status({missingEquipment:[]}));
+  expect(a.admit(sell)).toBeNull();
+  a.receive(status());a.send('/mycli arena stash take 300 1');
+  expect(a.admit(sell)).toBeNull();
+});
+it('never correlates a bag quote, late receipt or a different quote id',()=>{
+  vi.useFakeTimers();
+  const a=rig();a.receive(status());
+  a.send(quote.replace('chest','bag'));a.receive(reply);
+  expect(a.admit(sell)).toBeNull();
+  a.send(quote);vi.advanceTimersByTime(6000);a.receive(reply);
+  expect(a.admit(sell)).toBeNull();
+  a.send(quote);a.receive(reply);
+  expect(a.admit(sell.replace(/1$/,'2'))).toBeNull();
+});
 it('links the actual chest text to the required slots, not to physical chests, and protects only the correlated sale',()=>{
   vi.useFakeTimers();
   const a=rig();
