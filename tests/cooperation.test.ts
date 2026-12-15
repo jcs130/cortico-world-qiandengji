@@ -266,6 +266,8 @@ it('projects a long server roster before clipping and never executes returned pr
   const line='[MC 插件] MC_PARTY_STATE '+JSON.stringify({padding:'x'.repeat(1700),...frame});
   const b=partyStatusBrief(line)!;
   expect(b).toContain('Guest（相距210格');
+  expect(b).toContain('仅队伍名单，未核同台');
+  expect(b).not.toContain('人齐');
   expect(b).toContain('gather arena');
   for(const patch of [{action:'gather',gathering:{schemaVersion:1,event:'party_gather',goal:'here'}},{action:'ready',selfReady:true}]){
     const event={...frame,...patch};
