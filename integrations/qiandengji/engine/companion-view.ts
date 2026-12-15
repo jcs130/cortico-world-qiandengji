@@ -1,7 +1,7 @@
 /** Presentation of the authenticated server protocol. Do not translate UUIDs,
  * request IDs, packet provenance, resource keys, player names or spoken text. */
 const names = new Map([
-  ['maidId','companionId'],['maids','companions'],['fullOriginalEntityMaid','originalEntity'],
+  ['maidId','companionId'],['maidSlot','companionSlot'],['maids','companions'],['fullOriginalEntityMaid','originalEntity'],
   ['maidOperation','companionOperation'],['maidOperationId','companionOperationId'],
   ['maidObservation','companionObservation'],['maidObservations','companionObservations'],
   ['presentMaidAgents','presentCompanions'],['maidName','companionName'],['maidUuid','companionUuid'],
@@ -41,44 +41,76 @@ export function companionTaskLabel(taskId:string):string {
   const task=taskId.slice('touhou_little_maid:'.length);
   return task==='idle'?'空闲':task;
 }
+// These are generated follow-up hints in authenticated packets. In particular,
+// a queued dialogue can have a legacy nextCommand beyond the host's text preview.
+// Use the packet's correlated IDs, never parse IDs out of an executable suggestion.
+const commands = ['ownerWorkCommand','directChatCommand','dialogueCommand','chatCommand','equipmentCommand','helpCommand','nextCommand'];
+const generatedAction = /^\/qd(?:maid|companion)\s+([a-z-]+)(?:\s|$)/u;
 function commandHints(row:Record<string,unknown>):Record<string,unknown> {
   const out={...row};
-  // Only bridge-owned command templates. Never filter message/reply, names
-  // or player-supplied material, even if they contain command examples.
-  for(const key of ['ownerWorkCommand','directChatCommand']){
+  for(const key of commands){
     const value=out[key];
-    if(typeof value==='string'&&/^\/qd(?:maid|companion) chat /u.test(value))
-      out[key]='mc_companions chat · companionId + requestId + text';
+    const action=typeof value==='string'?generatedAction.exec(value)?.[1]:undefined;
+    if(!action)continue;
+    switch(action){
+      case 'help': out[key]='mc_guide topic:companions';break;
+      case 'chat': out[key]='mc_companions chat · companionId + requestId + text';break;
+      case 'receipt': out[key]='mc_companions receipt · 沿用本条 companionId + operationId，不重发原动作';break;
+      case 'cast': out[key]='mc_companions cast · companionId + requestId + spellId';break;
+      case 'inventory': case 'context': case 'brain':
+        out[key]='mc_companions '+action+' · companionId';break;
+      default: out[key]='mc_guide topic:companions';
+    }
+  }
+  // Limit prose adaptation to server-provided instructions. Names, dialogue,
+  // request IDs, resources, arbitrary notes and message bodies stay byte exact.
+  for(const key of ['nextStep','meaning']){
+    const hint=out[key];
+    if(typeof hint!=='string'||!(/\/qd(?:maid|companion)\b|女仆|<maid(?:Id|Slot)>/u.test(hint)))continue;
+    out[key]=hint.replace(/\/qd(?:maid|companion) help\b/gu,'mc_guide topic:companions')
+      .replace(/\/qd(?:maid|companion) (?=[a-z-]+\b)/gu,'mc_companions ')
+      .replaceAll('<maidId>','<companionId>').replaceAll('<maidSlot>','<slot>')
+      .replaceAll('伙伴与女仆','你与伙伴').replaceAll('女仆','伙伴');
   }
   return out;
 }
+function decisionFields(row:Record<string,unknown>,depth=0):Record<string,unknown>{
+  const view=commandHints(row);
+  if(depth>=3)return view;
+  for(const k of ['observation','conversation','brain','follow','companion','rpg']){
+    if(record(view[k]))view[k]=decisionFields(view[k],depth+1);
+  }
+  return view;
+}
 function companionStatus(row:Record<string,unknown>):Record<string,unknown> {
   const {agentBindingKey:_binding,sessionKey:_session,memoryNamespace:_memory,
-    appearance:_render,projectedEntityId:_entity,projectedEntityUuid:_renderUuid,
+    appearance:_render,modelId:_model,soundPackId:_voice,projectedEntityId:_entity,projectedEntityUuid:_renderUuid,
     projectionKind:_projection,projectedDisplayName:_display,...status}=row;
   if(typeof status.taskId==='string'&&status.taskId.startsWith('touhou_little_maid:')){
     status.currentTaskLabel=companionTaskLabel(status.taskId);
     delete status.taskId;
   }
   if(status.hostKind==='original_touhou_little_maid')status.hostKind='native_companion';
-  if(record(status.conversation)){
-    const chat=commandHints(status.conversation);
-    if(typeof chat.meaning==='string'&&chat.meaning.startsWith('同维度附近交谈'))
-      chat.meaning=chat.meaning.replace(/\/qd(?:maid|companion) follow/gu,'mc_companions follow');
-    status.conversation=chat;
+  if(record(status.brain)&&status.brain.physicalController==='original_maid_ai')
+    status.brain={...status.brain,physicalController:'native_companion_ai'};
+  if(record(status.favorability)&&status.favorability.source==='touhou_little_maid')
+    status.favorability={...status.favorability,source:'native_companion'};
+  if(record(status.fishing)&&typeof status.fishing.taskId==='string'&&status.fishing.taskId.startsWith('touhou_little_maid:')){
+    const {taskId,...details}=status.fishing;
+    status.fishing={...details,currentTaskLabel:companionTaskLabel(taskId)};
   }
-  return commandHints(status);
+  return status;
 }
 function decisionView(reply:Record<string,unknown>):Record<string,unknown>{
   if(reply.protocol!=='qiandengji-maids/v1')return reply;
-  const {protocol:_wire,...view}=reply;
+  const {protocol:_wire,...envelope}=reply;
+  const view=commandHints(envelope);
   if(!record(reply.data))return view;
-  if(reply.action==='context')view.data=companionStatus(reply.data);
-  if((reply.action==='receipt'||reply.action==='chat')&&record(reply.data.observation))
-    view.data={...reply.data,observation:commandHints(reply.data.observation)};
-  if((reply.action==='list'||reply.action==='nearby')&&Array.isArray(reply.data.companions)){
-    view.data={...reply.data,companions:reply.data.companions.map(row=>record(row)?companionStatus(row):row)};
-  }
+  const data=decisionFields(reply.data);
+  if(reply.action==='context')view.data=companionStatus(data);
+  else if((reply.action==='list'||reply.action==='nearby')&&Array.isArray(data.companions)){
+    view.data={...data,companions:data.companions.map(row=>record(row)?companionStatus(decisionFields(row)):row)};
+  }else view.data=data;
   return view;
 }
 export function companionReadText(payload:Record<string,unknown>):string {

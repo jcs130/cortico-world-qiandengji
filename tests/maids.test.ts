@@ -745,3 +745,72 @@ it('corrects mistaken inventory writes to a read-only call without guessing a sl
   expect(conflict.text).not.toContain(id);
   expect(port.request).not.toHaveBeenCalled();expect(enqueue).not.toHaveBeenCalled();
 });
+
+it.each(['failed','rejected'] as const)('surfaces %s once as private evidence, never as a completed reply',status=>{
+  const state=new MaidState();state.observe(reply());
+  const event=reply('chat-result',{maidId:id,actorId:owner,operationId:'op',status,observation:{
+    conversation:'nearby_visitor',reason:'controller_unavailable',reply:'should not surface',maidId:id}},'op');
+  expect(state.observe({...event,requestId:'wrong'})).toBeNull();
+  expect(state.observe({...event,data:{...event.data,actorId:id}})).toBeNull();
+  const first=state.observe(event);
+  expect(first?.text).toContain('对话失败');expect(first?.text).not.toContain('should not surface');
+  expect(first?.publicDialogue).toBeUndefined();
+  expect(first?.meta.companionObservation).toMatchObject({status,operationId:'op'});
+  expect(state.observe(event)).toBeNull();
+});
+
+function dialogueFixture(){
+  let answer='queued';
+  const packet=(requestId:string,status=answer)=>reply('receipt',{
+    actorId:owner,maidId:id,action:'chat',operationId:'wait-1',status,observedAt:at,
+    observation:{maidId:id,timeoutSeconds:10,nextCommand:'/qdmaid receipt '+id+' wait-1',
+      conversation:'nearby_visitor',reply:status==='replied'?'verified answer':undefined}},requestId,
+    new Date(Date.parse(at)+2000).toISOString());
+  const rig=workshopEngine(async args=>packet(String(args.requestId)));
+  const send=vi.fn(),emit=vi.fn(),bot={player:{uuid:owner},game:{dimension:'overworld'},chat:send};
+  Object.assign(rig.port,{transport:'plugin_message'});
+  Object.assign(rig.engine,{bridge:{connected:true,bot},emit});
+  (rig.engine as any).maids.observe(reply());
+  const start=()=>rig.call({action:'chat',companionId:id,requestId:'wait-1',text:'一起看看吗'});
+  const read=()=>rig.call({action:'receipt',operationId:'wait-1',operationAction:'chat',companionId:id});
+  return {...rig,send,emit,start,read,set:(s:string)=>{answer=s;},bot,packet};
+}
+
+it('coalesces queued checks then reads only the same operation once after the server deadline if no push arrived',async()=>{
+  vi.useFakeTimers();
+  try{
+    const rig=dialogueFixture();await rig.start();
+    const first=await rig.read();
+    expect(first.text).not.toContain('qdmaid');
+    expect(first.text.slice(0,120)).toContain('8 秒');
+    expect((await rig.read()).data).toMatchObject({queried:false,operationId:'wait-1',goalCompleted:false});
+    expect(rig.port.request).toHaveBeenCalledTimes(1);
+    rig.set('replied');await vi.advanceTimersByTimeAsync(8999);
+    expect(rig.port.request).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rig.port.request).toHaveBeenLastCalledWith(expect.objectContaining({action:'receipt',maidId:id,operationId:'wait-1',operationAction:'chat'}));
+    expect(rig.emit).toHaveBeenCalledWith('minecraft.event',expect.stringContaining('verified answer'),true,
+      expect.objectContaining({meta:expect.objectContaining({receiptSource:'deadline-read'})}));
+    (rig.engine as any).observeMaidReply({...rig.packet('wait-1'),action:'chat-result'});
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(rig.emit).toHaveBeenCalledTimes(1);
+    expect(rig.send).toHaveBeenCalledTimes(1);expect(rig.port.request).toHaveBeenCalledTimes(2);
+  }finally{vi.useRealTimers();}
+});
+
+it.each(['push','disconnect','changed','terminal','other-action'] as const)('does not replay pending dialogue after %s',async mode=>{
+  vi.useFakeTimers();
+  try{
+    const rig=dialogueFixture();await rig.start();await rig.read();
+    if(mode==='push')(rig.engine as any).observeMaidReply({...rig.packet('wait-1','failed'),action:'chat-result'});
+    if(mode==='disconnect')(rig.engine as any).clearCompanionWrites();
+    if(mode==='changed')(rig.engine as any).bridge.bot={...rig.bot};
+    if(mode==='terminal'){rig.set('replied');await vi.advanceTimersByTimeAsync(5100);await rig.read();}
+    if(mode==='other-action')rig.port.request.mockImplementationOnce(async args=>{
+      const result=rig.packet(String(args.requestId),'replied');result.data.operationId='wrong';return result;});
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(rig.send).toHaveBeenCalledTimes(1);
+    expect(rig.port.request).toHaveBeenCalledTimes(mode==='terminal'||mode==='other-action'?2:1);
+    expect(rig.emit).toHaveBeenCalledTimes(mode==='push'?1:0);
+  }finally{vi.useRealTimers();}
+});

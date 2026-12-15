@@ -177,3 +177,41 @@ it('keeps render identifiers out of companion and roster text but available to s
   expect(JSON.parse(companionReadText(context)).data).toEqual({name:'A',companionId:id});
   expect(context.data.projectedEntityId).toBe(52);
 });
+
+it('turns only server-authored command hints and resource descriptions into companion guidance',()=>{
+  const protocol='qiandengji-maids/v1';
+  for(const command of ['/qdmaid','/qdcompanion']){
+    const quoted='有人说 '+command+' chat，不要改掉原话';
+    const raw={maidId:id,modelId:'touhou_little_maid:test',soundPackId:'littlemaid_test',name:'Example',
+      brain:{nextCommand:command+' brain '+id,physicalController:'original_maid_ai'},
+      favorability:{source:'touhou_little_maid',value:9},fishing:{taskId:'touhou_little_maid:fishing',active:true},
+      dialogueCommand:command+' chat '+id+' <requestId>',helpCommand:command+' help',equipmentCommand:command+' inventory '+id,
+      companion:{rpg:{nextCommand:command+' cast '+id+' <requestId> <spellId>'}}};
+    const before=JSON.stringify(raw);
+    for(const action of ['context','list','nearby']){
+      const body=companionFields({protocol,action,data:action==='context'?raw:{maids:[raw]}}) as Record<string,unknown>;
+      const shown=companionReadText(body), view=JSON.parse(shown).data;
+      expect(shown).not.toMatch(/maid|女仆|qdcompanion/i);
+      const row=action==='context'?view:view.companions[0];
+      expect(row).toMatchObject({companionId:id,brain:{physicalController:'native_companion_ai'},fishing:{currentTaskLabel:'fishing',active:true},
+        companion:{rpg:{nextCommand:expect.stringContaining('mc_companions cast')}},favorability:{value:9}});
+      expect(JSON.stringify(body)).toContain(raw.modelId);
+    }
+    const data=companionFields({maidId:id,operationId:'op-original',observation:{nextCommand:command+' receipt '+id+' op-original',reply:quoted}});
+    const receipt=JSON.parse(companionReadText({protocol,action:'receipt',data})).data;
+    expect(receipt.observation.nextCommand).toContain('mc_companions receipt');
+    expect(receipt.operationId).toBe('op-original');
+    expect(receipt.observation.reply).toBe(quoted);
+    expect(JSON.stringify(raw)).toBe(before);
+  }
+});
+
+it('maps native transfer slots, keeping player slots and arbitrary operation IDs intact',()=>{
+  const old={protocol:'qiandengji-maids/v1',action:'receipt',data:{operationId:'maid-raw',observation:{maidSlot:0,playerSlot:22,count:3},
+    nextStep:'把物品放进女仆背包，再 equip main <maidSlot>',message:'女仆背包'}};
+  const shown=JSON.parse(companionReadText(companionFields(old) as Record<string,unknown>)).data;
+  expect(shown.observation).toEqual({companionSlot:0,playerSlot:22,count:3});
+  expect(shown.nextStep).toBe('把物品放进伙伴背包，再 equip main <slot>');
+  expect(shown.operationId).toBe('maid-raw');expect(shown.message).toBe('女仆背包');
+  expect(old.data.observation).toHaveProperty('maidSlot');
+});

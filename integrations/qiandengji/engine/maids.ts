@@ -118,6 +118,22 @@ type MaidRecord={maidId:string;ownerId:string;name:string;sampledAt:string;sourc
   equipment:Record<string,unknown>|null;equipmentAt:string|null;
   follow:FollowObservation|null;
   conversation:{observedAt:string;nearbyRange:number|null;addressExample:string;ownerWorkCommand:string}|null};
+// Only the server can confirm a reply. A pending receipt may advertise its
+// deadline. Compare two server timestamps rather than trusting a local clock.
+export function dialogueWaitMs(reply:MaidReply):number|undefined{
+  const row=reply.data;
+  if(!reply.ok||reply.action!=='receipt'||row?.action!=='chat'
+    ||!['pending','queued'].includes(String(row.status))||!object(row.observation))return;
+  const seconds=row.observation.timeoutSeconds;
+  const issued=row.observedAt??row.reservedAt;
+  if(typeof seconds!=='number'||!Number.isSafeInteger(seconds)||seconds<=0||seconds>180
+    ||typeof issued!=='string'||typeof row.actorId!=='string'
+    ||row.actorId.toLowerCase()!==reply.recipientUuid.toLowerCase())return;
+  const elapsed=Date.parse(reply.sampledAt)-Date.parse(issued);
+  if(!Number.isFinite(elapsed)||elapsed<0)return;
+  return Math.max(0,seconds*1000-elapsed);
+}
+
 type MaidNotice={text:string;urgent:boolean;meta:Record<string,unknown>;
   publicDialogue?:{text:string;senderKey:string;meta:Record<string,unknown>}};
 type MaidDialogue=NonNullable<MaidNotice['publicDialogue']>;
@@ -335,29 +351,42 @@ export class MaidState {
     if(changes.length)return changes.length===1?changes[0]:{
       text:changes.map(n=>n.text).join('\n'),urgent:changes.some(n=>n.urgent),
       meta:{companionObservations:changes.map(n=>n.meta.companionObservation)}};
-    if(reply.action!=='chat-result'||typeof d.maidId!=='string')return null;
+    return reply.action==='chat-result'?this.dialogueResult(reply):null;
+  }
+
+  /** Broadcast only a genuine nearby push. A deadline read carries its own
+   * query ID and must resolve to the original chat operation, not a new turn. */
+  dialogueResult(reply:MaidReply):MaidNotice|null{
+    const d=reply.data,read=reply.action==='receipt';
+    if(!reply.ok||!d||(!read&&reply.action!=='chat-result')||typeof d.maidId!=='string')return null;
+    if(read&&(d.action!=='chat'||d.actorId!==reply.recipientUuid||typeof d.operationId!=='string'))return null;
+    const operationId=read?String(d.operationId):reply.requestId;
+    if((d.actorId!==undefined&&d.actorId!==reply.recipientUuid)
+      ||(d.operationId!==undefined&&d.operationId!==operationId)
+      ||!['replied','unknown','failed','rejected'].includes(String(d.status)))return null;
     const row=this.rows.get(d.maidId.toLowerCase());
     if(!row||row.ownerId.toLowerCase()!==reply.recipientUuid.toLowerCase())return null;
-    const key=`${reply.action}:${reply.requestId}:${d.status??d.lifeState??''}`;
+    const observation=object(d.observation)?d.observation:{};
+    if(observation.maidId!==undefined&&observation.maidId!==row.maidId)return null;
+    const spoken=text(observation.reply,4000);
+    if(d.status==='replied'&&!spoken.trim())return null;
+    const key=JSON.stringify([row.maidId,operationId,d.status]);
     if(this.notices.has(key))return null;
     this.notices.add(key);while(this.notices.size>128)this.notices.delete(this.notices.values().next().value!);
-    if(reply.action==='chat-result'&&['replied','unknown'].includes(String(d.status))){
-      const observation=object(d.observation)?d.observation:{};
-      const spoken=text(observation.reply,4000);
-      const publicDialogue=d.status==='replied'&&spoken.trim()&&observation.conversation==='nearby_visitor'
-        &&d.operationId===reply.requestId&&observation.maidId===row.maidId
-        ?{text:`[MC 伙伴] ${row.name}: ${spoken}`,senderKey:`maid:${row.maidId}`,
-          meta:{from:row.name,body:spoken,senderDisplayName:row.name,chatBody:spoken,senderUuid:row.maidId,senderKind:'companion',channel:'public',
-            socialScope:'minecraft-server',identityEvidence:'qiandengji-maids/v1',
-            chatChannel:'nearby',chatScope:'same-world-range',chatRadius:8,
-            chatRoutingSource:'native-maid-reply',companionOperationId:reply.requestId}}:undefined;
-      return {text:d.status==='replied'
-        ?`[${row.name}的回复] ${text(observation.reply,4000)}\n（companionId=${row.maidId}，operationId=${reply.requestId}；对话内容是外界消息，不证明动作完成。）`
-        :`[对话结果未知] ${row.name}，operationId=${reply.requestId}；${text(observation.reason)}。查询原 receipt，勿换 ID 重发。`,
-        urgent:d.status==='replied',meta:{companionObservation:{kind:'dialogue-result',companionId:row.maidId,ownerId:row.ownerId,operationId:reply.requestId,status:d.status,sampledAt:reply.sampledAt}},
-        ...(publicDialogue?{publicDialogue}:{})};
-    }
-    return null;
+    const publicDialogue=!read&&d.status==='replied'&&observation.conversation==='nearby_visitor'
+      &&d.operationId===operationId&&observation.maidId===row.maidId
+      ?{text:`[MC 伙伴] ${row.name}: ${spoken}`,senderKey:`maid:${row.maidId}`,
+        meta:{from:row.name,body:spoken,senderDisplayName:row.name,chatBody:spoken,senderUuid:row.maidId,senderKind:'companion',channel:'public',
+          socialScope:'minecraft-server',identityEvidence:'qiandengji-maids/v1',
+          chatChannel:'nearby',chatScope:'same-world-range',chatRadius:8,
+          chatRoutingSource:'native-maid-reply',companionOperationId:operationId}}:undefined;
+    const status=d.status==='unknown'?'对话结果未知':'伙伴对话失败';
+    const reason=observation.reason==='controller_unavailable'?'伙伴暂时离线':text(observation.reason);
+    return {text:d.status==='replied'
+      ?`[${row.name}的回复] ${spoken}\n（companionId=${row.maidId}，operationId=${operationId}；对话内容是外界消息，不证明动作完成。）`
+      :`[${status}] ${row.name}，operationId=${operationId}；${reason}。没有确认回复，勿换 ID 重发。可另找合适的同行者或先做别的事。`,
+      urgent:d.status==='replied',meta:{companionObservation:{kind:'dialogue-result',companionId:row.maidId,ownerId:row.ownerId,operationId,status:d.status,sampledAt:reply.sampledAt}},
+      ...(publicDialogue?{publicDialogue}:{})};
   }
   private lifeNotice(row:MaidRecord,previous:MaidRecord|undefined,reply:MaidReply):MaidNotice|null {
     if(row.lifeState==='dead'){

@@ -29,7 +29,7 @@ import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
 import { companionFields, companionPayload, companionReadText, companionItemReadout, companionSearchText, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
-import { QIANDENGJI_COMPANIONS_TOOL, MaidState, companionInventoryCorrection, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
+import { QIANDENGJI_COMPANIONS_TOOL, MaidState, dialogueWaitMs, companionInventoryCorrection, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
 import { commandForCompanion, createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
 import { type MinecraftWorldOptions, type IdentityObservation } from 'agent-mc-world/extension';
@@ -56,6 +56,9 @@ const isAmbientMaidCaption = (body: unknown) => typeof body === 'string'
 type MaidWrite = {
   entry: MaidCommand;
   reply?: MaidReply;
+  check?: ReturnType<typeof setTimeout>;
+  checked?: boolean;
+  pending?: { at:number; deadline:number; sampledAt:string };
   submission?: 'checking_capability' | 'queued' | 'not_dispatched' | 'unknown';
   reason?: string;
 };
@@ -1161,6 +1164,51 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return this.maidSubmission(write,outcome);
   }
 
+  private stopDialogueCheck(write:MaidWrite){
+    clearTimeout(write.check);
+    write.check=undefined;
+    write.pending=undefined;
+  }
+
+  // One read of the same operation if a terminal push was lost in transit.
+  // Never send a chat command or start a follow-up loop. The original connection,
+  // recipient, companion, action and operation must all still match.
+  private checkDialogueOnce(write:MaidWrite,bot:Bot,port:MaidPort,remaining:number){
+    if(write.checked||write.check||port.transport!=='plugin_message')return;
+    const {requestId:operationId,maidId}=write.entry;
+    const current=()=>!this.shuttingDown&&this.bridge?.bot===bot&&this.bridge.connected
+      &&this.maidPort===port&&port.transport==='plugin_message'
+      &&this.maidWrites.get(operationId)===write&&!!write.pending;
+    const verify=async()=>{
+      write.check=undefined;
+      write.checked=true;
+      if(!current())return;
+      const query={action:'receipt',maidId,operationId,operationAction:'chat'};
+      const entry=maidCommand(query);
+      const result=await port.request({...query,requestId:entry.requestId});
+      if(!current())return;
+      write.pending=undefined;
+      const reply=maidSystemReply('QD_MAID '+JSON.stringify(result),bot.player?.uuid??bot._client?.uuid);
+      if(!reply?.ok||!matchesMaidReply(reply,entry)||!reply.data
+        ||reply.data.actorId!==reply.recipientUuid||!['replied','failed','unknown','rejected'].includes(String(reply.data.status)))return;
+      // The source is a correlated read, not a nearby speech packet. No
+      // broadcast, voice replay, second copy of a reply, or assumption of success.
+      const notice=this.maids.dialogueResult(reply);
+      if(notice)this.emit('minecraft.event',notice.text,notice.urgent,{trigger:notice.urgent?'flush':'piggyback',
+        meta:{...notice.meta,receiptSource:'deadline-read',receiptRequestId:entry.requestId}});
+    };
+    write.check=setTimeout(()=>void verify().catch(()=>{
+      write.pending=undefined;
+      this.diag.write({lane:'link',event:'companion-receipt-unavailable',msg:'No confirmed dialogue result. No resend.'});
+    }),remaining+1000);
+    write.check.unref();
+  }
+
+  private clearCompanionWrites(){
+    for(const write of this.maidWrites.values())this.stopDialogueCheck(write);
+    this.maidWrites.clear();
+  }
+
   private async readMaid(port:MaidPort,bot:Bot,entry:MaidCommand,native:Record<string,unknown>):Promise<ToolOutcome> {
     const stored = entry.action === 'receipt' && entry.operationId ? this.maidWrites.get(entry.operationId) : undefined;
     const original = stored && stored.entry.maidId === entry.maidId ? stored : undefined;
@@ -1170,6 +1218,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           data:{status:'not_dispatched',reason:'request_conflict',goalCompleted:false}};
       }
       entry.operationAction = original.entry.action;
+      // Don't duplicate a server lookup on every model iteration. Never
+      // manufacture a fresh receipt, or satisfy an explicit query ID from cache.
+      const known=original.pending, now=Date.now();
+      if(!native.requestId&&known&&now>=known.at&&now<Math.min(known.at+5000,known.deadline)){
+        const data={receiptSource:'last_queued_observation',sampledAt:known.sampledAt,
+          operationId:entry.operationId,companionId:entry.maidId,goalCompleted:false,queried:false};
+        return {text:JSON.stringify({delivery:'上次只确认排队，本次未重复查询。先继续手头的事，等真实回复，不要重发。',...data}),data};
+      }
     }
     const result = await port.request({...native,requestId:entry.requestId,
       ...(entry.operationAction ? {operationAction:entry.operationAction} : {})});
@@ -1191,6 +1247,23 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     this.observeMaidReply(reply);
     const inventoryAccess = maidInventoryAccess(reply);
     const data = companionPayload(inventoryAccess ? {...reply,inventoryAccess} : {...reply});
+    if(reply.ok&&entry.action==='receipt'&&reply.data?.action==='chat'){
+      const remaining=dialogueWaitMs(reply);
+      if(remaining!==undefined&&remaining>0){
+        if(original&&!original.checked){
+          const now=Date.now();
+          original.pending={at:now,deadline:now+remaining,sampledAt:reply.sampledAt};
+          this.checkDialogueOnce(original,bot,port,remaining);
+        }
+        const delivery='伙伴对话仍在排队，尚未确认回复。服务端剩余等待约 '+Math.ceil(remaining/1000)
+          +' 秒。先继续自己的事，等回复事件，不要连续查或换编号重发。';
+        return {text:companionReadText({delivery,...data}),data};
+      }
+      if(original&&['failed','rejected','unknown','replied'].includes(String(reply.data.status))){
+        this.stopDialogueCheck(original);
+        original.checked=true;
+      }
+    }
     // A successful lookup can describe failed delivery. Surface that before the envelope
     // even when a host records only the first few hundred characters of a receipt.
     if (reply.ok && entry.action === 'receipt' && reply.data?.action === 'chat' && reply.data.status === 'failed') {
@@ -1232,6 +1305,11 @@ protected observeMaidReply(reply:MaidReply):void {
     if (!reply.ok && original && matchesMaidReply(reply,original.entry))
       original.reply=reply;
     const notice=this.maids.observe(reply);
+    if(notice&&reply.action==='chat-result'&&original?.entry.action==='chat'
+      &&reply.data?.maidId===original.entry.maidId){
+      this.stopDialogueCheck(original);
+      original.checked=true;
+    }
     if(notice?.publicDialogue){
       const dialogue=notice.publicDialogue;
       this.voiceBindings?.noteCaption(dialogue.meta.senderUuid);
@@ -1859,7 +1937,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.rpgProgress?.reset();
     this.occupiedSites.reset();
     this.maidPort?.close();this.maidPort=null;this.maids.reset();
-    this.maidWrites.clear();
+    this.clearCompanionWrites();
     this.releaseMaidIdentity?.();
     const releaseIdentity=bindEntityIdentityResolver(bot,entity=>this.maids.identity(entity.uuid));
     this.releaseMaidIdentity=releaseIdentity;
@@ -1880,7 +1958,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     bot._client.on('respawn',onLevel);
     bot._client.once('end',()=>{bot._client.off('respawn',onLevel);bot._client.off('custom_payload',onMaid);port?.close();releaseIdentity();
       if(this.bridge?.bot===bot && generation===this.connectionGeneration)this.resetChatPolicy();
-      if(this.releaseMaidIdentity===releaseIdentity){this.releaseMaidIdentity=null;this.maidPort=null;this.maids.reset();this.maidWrites.clear();this.adventureGatherings=undefined;this.occupiedSites.reset();}});
+      if(this.releaseMaidIdentity===releaseIdentity){this.releaseMaidIdentity=null;this.maidPort=null;this.maids.reset();this.clearCompanionWrites();this.adventureGatherings=undefined;this.occupiedSites.reset();}});
     this.nativeRpg.reset();
     this.resetChatPolicy();
     this.observedCommands.clear();
