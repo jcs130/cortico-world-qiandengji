@@ -1,6 +1,6 @@
 import { partyQueryBrief, partyStatusBrief } from './party-status.ts';
 import { NumenPrivateReplies, isPrivateCaption } from './numen-private.ts';
-import { TrialRetry, Cooperation, locateTarget, claimsPartyEntry, invitationTarget, invitationAddressIssue, partyGuardKey, partyRead, trialEntry, trialCheckpoint } from './cooperation.ts';
+import { TrialRetry, Cooperation, locateTarget, partyRosterClaims, rosterHistoryHint, claimsPartyEntry, invitationTarget, invitationAddressIssue, partyGuardKey, partyRead, trialEntry, trialCheckpoint } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
   type Card, type RoomChoice, type Viewer } from './shelter-exam.ts';
 import { inspectShelter } from './shelter-plan.ts';
@@ -417,6 +417,14 @@ protected readonly trialSearch = new TrialSearchState();
   }
   protected override setGoal(args:Record<string,unknown>):string {
     const edit=args.revise;
+    for(const op of [args.block,edit,args.add]){
+      if(!record(op))continue;
+      for(const field of [op.reason,op.text]){
+        if(typeof field!=='string')continue;
+        const issue=this.partyMemberIssue(field);
+        if(issue)return '[mc_goal 失败] 未写入。'+issue+' 受阻原因可只写未到场或待核。';
+      }
+    }
     if(record(edit)&&typeof edit.text==='string'&&typeof edit.slot==='number'){
       const current=this.goalTable().list.find(g=>g.slot===edit.slot);
       if(current&&(current.revision??1)===edit.expectedRevision&&this.rpgProgress?.revisionConflict(current,{
@@ -432,7 +440,8 @@ protected readonly trialSearch = new TrialSearchState();
       const linked=this.shelterGoals(card).find(g=>g.blueprint===key && before.get(g.slot)!==(g.revision??1));
       if(linked)this.roomPreview(key,'goal',linked.slot);
     }
-    return receipt;
+    const reminder=rosterHistoryHint(receipt);
+    return reminder?reminder+'\n'+receipt:receipt;
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
@@ -986,13 +995,32 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       +'找伙伴交谈先核实 mc_companions list，再用 chat 和对应的 companionId、新 requestId。'
       +'不要把私聊改发公屏。需要玩家席位时另找在线玩家，按本人委托回执核实伙伴能否计入。';
   }
+  private partyMemberIssue(text:string,to?:string){
+    const accounts=partyRosterClaims(text,to);
+    if(!accounts.size)return;
+    const self=this.cooperationIdentity?.(), now=Date.now();
+    const online=Object.entries(this.bridge?.bot?.players??{});
+    const at=self&&this.cooperationParty?.rosterAt(self.scope);
+    const members=self&&at!==undefined&&now>=at&&now-at<=60_000?online.filter(([name,p])=>this.cooperationParty?.joined(self.scope,now,name,p.uuid))
+      .map(([name])=>name):[];
+    for(const name of accounts){
+      if(self&&name.toLowerCase()===self.name.toLowerCase())continue;
+      if(members.some(m=>m.toLowerCase()===name.toLowerCase()))continue;
+      return '当前队伍名单未核实该账号在队。'+(members.length?'已核实的在线队友有 '+members.slice(0,4).join('、')+'。':'请按需核对 mc_query party.status。')
+        +'名单和到场分开核实，不能把别人的距离或状态转给此人。可以另问对方是否愿意组队。';
+    }
+  }
   private companionCommandIssue(command:string){
-    const target=/^\/(?:(?:minecraft|essentials):)?(?:msg|tell|w|whisper)\s+(\S+)(?:\s|$)/iu.exec(command.trim())?.[1]
-      ??invitationTarget(command);
-    return target?this.companionAddressIssue(target):undefined;
+    const pm=/^\/(?:(?:minecraft|essentials):)?(?:msg|tell|w|whisper)\s+(\S+)(?:\s+(.+)|$)/iu.exec(command.trim());
+    const target=pm?.[1]??invitationTarget(command);
+    if(!target)return;
+    const denied=this.companionAddressIssue(target);
+    if(denied||!pm?.[2])return denied;
+    const issue=this.partyMemberIssue(pm[2],target);
+    if(issue)return '未发送。'+issue;
   }
   private companionSeatIssue(text:string,to:unknown){
-    if(!/入队|进队|加入.*队伍|队友|玩家|委托/u.test(text))return;
+    if(!/入队|进队|加入.*队伍|队友|玩家|委托|组队|\/(?:mycli (?:social |guild )?)?party invite/iu.test(text))return;
     const known=this.maids?.addresses?.()??this.maids?.summary?.();
     if(!known?.length)return;
     const players=Object.keys(this.bridge?.bot?.players??{}).map(name=>name.toLowerCase());
@@ -1008,7 +1036,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(targets.length!==1)return;
     const name=targets[0]!;
     const addressed=phrase.replace('邀请'+name+'一起','邀请你一起');
-    return this.cooperationParty?.intent.playerSeatIssue(addressed.startsWith(name)?addressed.slice(name.length):addressed,Date.now());
+    return this.cooperationParty?.intent.playerSeatIssue(addressed.startsWith(name)?addressed.slice(name.length):addressed,Date.now(),name);
   }
   override tools(): ToolDef[] {
     return super.tools().map((tool):ToolDef=>{
@@ -1081,6 +1109,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           args=route.args;
         }
         if((tool.name==='mc_chat'||args.action==='speak')&&typeof args.text==='string'){
+          const conflict=this.partyMemberIssue(args.text,typeof args.to==='string'?args.to.trim():undefined);
+          if(conflict)return {failed:true,text:'未发送。'+conflict,data:{status:'not_dispatched',code:'PARTY_MEMBER_UNVERIFIED',sent:false,terminal:true,retryable:false}};
           const issue=this.companionSeatIssue(args.text,args.to);
           if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
         }
@@ -1153,7 +1183,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (previous && (entry.order || ((mode || entry.action === 'chat') && previous.submission !== 'not_dispatched'))) return this.maidSubmission(previous,undefined,true);
 
     if(entry.action==='chat'&&typeof native.text==='string'){
-      const issue=this.cooperationParty?.intent.playerSeatIssue(native.text,Date.now());
+      const name=this.maids?.addresses?.().find(row=>row.maidId===entry.maidId)?.name;
+      const issue=this.cooperationParty?.intent.playerSeatIssue(native.text,Date.now(),name);
       if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
     }
     const write: MaidWrite = previous ?? {entry};
@@ -1800,8 +1831,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const {identitySource:_verifiedBy,...current}=c.entityObservation;
       return `${label}: ${c.presenceNote} 当前 ${JSON.stringify(current)}`;
     });
+    const history=rosterHistoryHint(facts.parts?.find(p=>p.key==='goals')?.text??'');
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),
+      parts=[{key:'rpgProgress',text:[history,this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
