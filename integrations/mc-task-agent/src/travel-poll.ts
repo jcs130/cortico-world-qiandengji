@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import * as client from 'agent-mc-world/client';
 
 type Dict = Record<string, unknown>;
 function object(value: unknown): Dict | undefined {
@@ -127,7 +128,7 @@ export function movingSummaryPoll(run:string, args:Dict, reply:{failed?:boolean;
 
 // This governs the next model request only. The SDK still serves every read,
 // including any other calls already issued in the same batch.
-export class ObservationDisclosure {
+class LegacyObservationDisclosure {
   private key = '';
   private samples: { at: number; same: boolean }[] = [];
   private until = 0;
@@ -180,6 +181,13 @@ export class ObservationDisclosure {
   }
 }
 
+
+// Prefer the engine's fresh-evidence and repeat policy. The fallback keeps
+// old installations working until their next SDK upgrade.
+export type ObservationDisclosure = Pick<LegacyObservationDisclosure,'record'|'reset'|'available'|'epoch'>;
+export const ObservationDisclosure: new () => ObservationDisclosure =
+  (client as { ObservationDisclosure?: new () => ObservationDisclosure }).ObservationDisclosure
+    ?? LegacyObservationDisclosure;
 
 // Non-navigation jobs (e.g. fetching materials) may walk for a long time.
 // Register a subscription, not a progress claim. Only a second matching

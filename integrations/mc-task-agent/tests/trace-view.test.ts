@@ -4,6 +4,7 @@ import { admissionTrace, dialogueOutcome, executionOutcome, workerOutcome } from
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION } from '../src/observation.ts';
 import { ObservationDisclosure } from '../src/travel-poll.ts';
+import * as sdk from 'agent-mc-world/client';
 
 function event(cursor:number,value:string,meta:Record<string,unknown>={},type=OBSERVATION):ProjectableEvent {
   return {cursor,source:'world',type,text:'[Minecraft · Sample · area:a] '+value,meta:{scope:'server-a',world:'area:a',
@@ -305,4 +306,19 @@ test('movement notifications retain both positions and unknown cause, including 
   assert.match(v,/服务端移位 \(1, 2, 3\)→\(2, 3, 4\).*发起者未知/u);
   const player=event(2,s,{},'mc-task-agent.chat');
   assert.equal(shown(new DisplayedScene(),player),player.text);
+});
+
+test('an installed observation policy owns repeat detection when the SDK provides it',()=>{
+  if (!('ObservationDisclosure' in sdk)) {
+    assert.equal(typeof new ObservationDisclosure().record,'function');
+    return;
+  }
+  assert.equal(ObservationDisclosure,sdk.ObservationDisclosure);
+  const g=new ObservationDisclosure();
+  const args={mode:'rays'};
+  const hit={...args,query_anchor:[1,2,3],changed:true,status:'complete',summaryPoll:'same_ray_hits'};
+  assert.equal(g.record(g.epoch,'a',args,hit,1000),false);
+  assert.equal(g.record(g.epoch,'a',args,hit,1450),true);
+  assert.equal(g.record(g.epoch,'a',args,{...hit,summaryPoll:undefined},1500),false);
+  assert.equal(g.available(1501),true);
 });

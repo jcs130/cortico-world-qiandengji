@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "mc_do",
-      "description": "Queue Minecraft actions, get a task ID on acceptance and check the terminal mc-task-agent.evidence event for completion or obstruction. Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. Default submission waits for combat and replaces pending tasks. Use queue:\"now\" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority.…（完整说明与参数：mc_tool_help {\"name\":\"mc_do\"}）",
+      "description": "Use steps OR standalone explore (direction + distance, or at). Never mix explore with steps/queue. Queue Minecraft actions, get a task ID on acceptance and check the terminal mc-task-agent.evidence event for completion or obstruction. Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. Default submission waits for combat and replaces pending tasks. Use queue:\"now\" for immediate food or escape.…（完整说明与参数：mc_tool_help {\"name\":\"mc_do\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -883,11 +883,45 @@
           },
           "lessonRef": {
             "type": "string"
+          },
+          "explore": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "direction": {
+                "type": "string",
+                "enum": [
+                  "north",
+                  "south",
+                  "east",
+                  "west",
+                  "northeast",
+                  "northwest",
+                  "southeast",
+                  "southwest"
+                ]
+              },
+              "distance": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 256
+              },
+              "at": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "goal": {
+                "type": "string",
+                "maxLength": 160
+              }
+            }
           }
         },
-        "required": [
-          "steps"
-        ]
+        "required": []
       },
       "tags": [
         "act"
@@ -3348,7 +3382,7 @@
     },
     {
       "name": "mc_queue",
-      "description": "Read the Minecraft work queue right now: the task being executed and which step it is on, the tasks waiting behind it, and how the most recent finished task ended. Read-only and instant — it changes nothing. Ask this instead of re-submitting a task to check progress. Default output includes a compact historical terminal summary; taskId reads that task’s full original receipt (latest 64 tasks in this World), or detail:\"full\" expands the latest receipt. Task terminal events arrive automatically; queued work continues without polling or another model turn.…（完整说明与参数：mc_tool_help {\"name\":\"mc_queue\"}）",
+      "description": "Missing receipts only, read once per turn. {} summary, taskId for the original in this world, detail:\"full\" for latest. Wait for task events. Do not poll or resubmit.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3412,7 +3446,7 @@
     },
     {
       "name": "mc_svc",
-      "description": "Native Simple Voice Chat client on the current authenticated connection. This is not mc_voice / mcagent:voice. {} reports handshake state. {action:\"upload\",audio_handle,requestId?} sends a PCM16 WAV (0.1–30s) as official 48 kHz 20 ms Opus frames after request_secret and UDP auth. For nearby singing, songs lists available vocal track IDs; perform(trackId,requestId) returns immediately; status/cancel use that same requestId. Speech takes microphone priority and the song resumes. No body lease. sent means frames were written to UDP, not that anyone heard them.…（完整说明与参数：mc_tool_help {\"name\":\"mc_svc\"}）",
+      "description": "Native SVC. {} handshake. After UDP auth upload(audio_handle,requestId?) PCM16 WAV 0.1–30s. songs lists vocals, perform(trackId,requestId) async, status/cancel by requestId. Speech takes priority. No body lease. sent only confirms UDP writes. Use mc_voice for speech.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -5940,7 +5974,7 @@
     },
     {
       "name": "mc_skills",
-      "description": "Read this connection's observed native available profession spells, common spells, learnable nodes and prepared click skill; pass id for its membership and any historical detail. Current details and conditions use mc_query skills.info; mc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.",
+      "description": "mc_skills {} lists observed profession spells, common spells, learnable nodes and prepared click skill. Check membership, e.g. mc_skills {\"id\":\"flight\"}. Current details and conditions use mc_query skills.info; mc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.",
       "parameters": {
         "type": "object",
         "properties": {
