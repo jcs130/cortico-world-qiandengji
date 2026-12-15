@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as coreOptions from 'agent-mc-world/extension';
 import { SkillCatalog } from '../integrations/qiandengji/skill-catalog.ts';
 import { OPTIONS_TOOL, extendMinecraftOptions, readMinecraftOptions, renderMinecraftOptionIndex, type MinecraftWorldProxy } from 'agent-mc-world/extension';
 import type { MinecraftOptionsSnapshot } from 'agent-mc-world/contracts';
@@ -68,6 +69,13 @@ describe('server ability purpose discovery', () => {
       const parsed = JSON.parse(typeof result === 'string' ? result : result.text);
       expect(parsed.options[0].read[0].tool).toBe('mymc_skills');
       expect(parsed.options[0].source.observedAt).toBe('2026-10-16T21:09:02Z');
+      const discovery = (typeof result === 'string' ? null : result.meta?.discovery) as {options:Array<{intents:string[]}>};
+      expect(discovery.options[0].intents).toContain('food');
+      if (typeof (coreOptions as {compactOptionsForText?:unknown}).compactOptionsForText === 'function') {
+        expect(parsed.options[0]).not.toHaveProperty('intents');
+        expect(parsed.context).not.toHaveProperty('inWater');
+        expect(parsed.options.map((x:{id:string})=>x.id)).toHaveLength(discovery.options.length);
+      }
       expect(executed).toBe(0);
     } finally { await w.stop(); rmSync(dir, { recursive: true, force: true }); }
   });
