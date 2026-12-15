@@ -34,6 +34,30 @@ export function trialEntry(command:string){
 export function trialCheckpoint(command:string){
   return /^\/mycli\s+(?:arena|试炼)\s+(?:rest|checkpoint|驿站)(?:\s|$)/iu.test(command.trim());
 }
+// Claims about the current player roster are different from invitations,
+// account mentions and plans. Do not infer the addressee from another
+// member's proximity, a pending invitation or a companion display name.
+export function partyRosterClaims(text:string,to?:string){
+  const accounts=new Set<string>();
+  if(text.length>4096||!/名单|队里|队伍里|队中|队友|同队/u.test(text))return accounts;
+  for(const clause of text.split(/(?<=[?？])|[，,！!。；;\n]/u)){
+    if(/[?？]|[吗嘛么没否]|(?:还|尚)未|不在|如果|要是|只要|等到|等(?:我|你|队)|假如|一旦|之后|以后|听说|谁|并非|还不|刚才|之前|上次|曾经|昨天|记得|想要|希望|(?:未|待)核实|[「“"]/u.test(clause))continue;
+    const list=/(?:队伍|组队|(?:本|我|同|小)队)(?:成员)?名单(?:上|里|中)?\s*(?:已经|现在|目前|确实|还|已|只)?(?:有|是|显示|包括|包含|[:：])\s*[:：]?\s*/u.exec(clause);
+    const rows=list?clause.slice(list.index+list[0].length):'';
+    for(const field of rows.split(/[、和与]/u)){
+      const id=/^\s*@?([a-zA-Z0-9_]{1,16})(?![a-zA-Z0-9_])/u.exec(field)?.[1];
+      if(id)accounts.add(id);
+      if(to&&/^\s*你(?:我|俩|了|呢|啊|呀|啦|[（(～~\s]|$)/u.test(field))accounts.add(to);
+    }
+    if(to&&/(?:你(?:已(?:经)?|还|现在)?在(?:我|我们|咱们|同一|这|本)(?:的|个)?队(?:伍)?(?:里|中|名单)|(?:我们俩|咱俩|你我|我俩|我和你)(?:已(?:经)?|现在|还)?(?:在同一个队|同队))/u.test(clause))accounts.add(to);
+  }
+  return accounts;
+}
+/** A free-form note can describe an earlier team. Annotate only its
+ * presentation, never update the stored goal or attribute it to a new party. */
+export function rosterHistoryHint(text:string){
+  return partyRosterClaims(text).size?'目标中记录的队员和距离只代表当时的说法。私聊或集合以本人当前 party.status 为准，再核对 trial.status。':'';
+}
 // inParty=true includes solo parties. Distinguish assertions from questions
 // and requests, including the case where an invite is still pending.
 export function claimsPartyEntry(text:string){

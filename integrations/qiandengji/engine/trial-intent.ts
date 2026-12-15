@@ -156,8 +156,16 @@ export class TrialIntent {
   }
   /** Only for a resolved companion addressee. A companion can participate
    * without being a player. Do not restrict ordinary invitations to play. */
-  playerSeatIssue(text:string,now:number){
+  playerSeatIssue(text:string,now:number,companionName?:string){
     const rule=this.freshRule(now);
+    // A contract may count a companion in combat, but the player /party
+    // command still takes an account. No active journal is needed for this.
+    const wantsInvite=text.split(/[，,！!。；;\n]/u).some(part=>{
+      if(/不能|不要|不可|不必|不用|无需|不需要|无法|别|请勿|例如|之前|上次|刚才|帮忙|帮我|不是|为什么|怎么|没法|不支持/u.test(part))return false;
+      const cmd=/\/(?:mycli\s+(?:social|guild)\s+)?party\s+invite\s+([^\s，,。!！?？]+)/iu.exec(part);
+      return (!!companionName&&cmd?.[1]===companionName)||/(?:我|来|再|就|先|要|想|能|请|可以|^)(?:邀请你组队|拉你进队|邀你入队)/u.test(part);
+    });
+    if(wantsInvite)return '未发送。组队邀请只接收玩家账号。伙伴可用跟随或一起参战，不必发玩家邀请。'+(this.ruleHint(now)??'能否计入委托须核对本人当前条件。');
     // An explicitly identified companion may still be invited to accompany
     // the player. Only an ask to fill the two-person requirement is refused.
     if(rule&&rule.route!=='companion'&&/委托/u.test(text)&&/试炼/u.test(text)&&
