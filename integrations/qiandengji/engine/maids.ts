@@ -22,7 +22,7 @@ for (const field of Object.values(parameters.properties)) {
   if (object(field) && typeof field.description==='string') field.description=companionTerminology(field.description);
 }
 parameters.properties.direction={...parameters.properties.direction as object,
-  description:'transfer only. Read inventory with companionId alone. Use the observed companion slot and a saved requestId for take/put, never an item name.'};
+  description:'transfer only. inventory is a separate read action. For take/put use companionId, direction, observed slot, count and a saved requestId. Omit inventory and item.'};
 parameters.properties.requestId={...parameters.properties.requestId as object,
   description:'Required for every write (including recall). Save a unique ID, then query receipt with it as operationId. Never resend on uncertainty.'};
 parameters.properties.playerWindowSlot={type:'integer',minimum:9,maximum:44,
@@ -34,7 +34,7 @@ export const QIANDENGJI_COMPANIONS_TOOL:Omit<ToolDef,'handler'>={...COMPANION_TO
     +'Use receipt with the original operationId after the body command is sent. chat invokes the native companion model; pending/queued/unknown are not replies. '
     +'workshop lists authorized workstations, recipes, output per craft and currentOrder. make needs confirmed workshop support and queues each requestId once per connection. '
     +'After dispatch or reconnect, query receipt with the original operationId and operationAction:make. Check status, goalCompleted, and the verified delivered item, count and inventory. '
-    +'transfer uses playerWindowSlot (Mineflayer 9–44), not Bukkit slots; read mc_bag {detail:"slots"} for exact self slots. inventoryAccess distinguishes usable capacity from empty slots. equip swaps an observed companion slot with main/off/head/chest/legs/feet. '
+    +'transfer put also requires playerWindowSlot (Mineflayer 9–44). Read mc_bag {detail:"slots"} for exact self slots. inventoryAccess distinguishes usable capacity from empty slots. equip swaps an observed companion slot with main/off/head/chest/legs/feet. '
     +'Observe actual equipment afterwards. Death/unloaded are separate; context gives original tombstone evidence. No automatic recreation or retry. '
     +'When context.conversation is present, ordinary nearby name-addressed chat uses its observed range and channel. brain without choice only reads configured modes; selecting a returned choice is a separate write. '
     +'Full task, voice, menu and recovery semantics are in mc_guide topic:companions. Mutation commands are not ordinary public chat or mc_cast spells.'};
@@ -47,7 +47,32 @@ export function companionInventoryCorrection(args:Record<string,unknown>):string
   // Always give a read, never invent a slot or a second transfer.
   const read='查伙伴背包只传 '+JSON.stringify({action:'inventory',companionId:id})+'。';
   if(args.action==='inventory')return '未提交。'+read+'不加 inventory、direction、item、数量或槽位。要取放物品改用 transfer。';
-  return '未提交。'+read+'取放用 transfer，传 companionId、direction（take 或 put）、伙伴实际 slot、count（1–64）和唯一 requestId。put 还要自己的 playerWindowSlot（9–44）。不按 item 猜槽，已提交的只查原 operationId。';
+  const fixes:string[]=[];
+  if(Object.hasOwn(args,'inventory'))fixes.push('去掉 inventory 字段，inventory 是单独的查询动作');
+  if(Object.hasOwn(args,'item'))fixes.push('去掉 item，按实读 slot 选物品');
+  if(!Object.hasOwn(args,'requestId'))fixes.push('缺少 requestId');
+  else if(typeof args.requestId!=='string'||!/^[A-Za-z0-9_-]{1,48}$/u.test(args.requestId))fixes.push('requestId 只用 1–48 位字母、数字、下划线或短横线');
+  if(args.direction==='put'&&!Object.hasOwn(args,'playerWindowSlot'))fixes.push('put 缺少 playerWindowSlot');
+  return '本次 transfer 参数未提交，不能据此判断缺货。'+(fixes.length?fixes.join('。')+'。':'')+read
+    +'取放只传 action=transfer、companionId、direction（take 或 put）、实读 slot、count（1–64）和唯一 requestId。put 另加 playerWindowSlot（9–44）。已提交的只查原 operationId。';
+}
+// Only the last owner-scoped, matched inventory read may contextualize a
+// rejected take. This never authorizes a transfer or changes the user's args.
+export function lastObservedCompanionSlot(args:Record<string,unknown>,reply:MaidReply,now:number) {
+  const companionId=args.companionId??args.maidId,data=reply.data,slot=args.slot;
+  const age=now-Date.parse(reply.sampledAt);
+  if(args.action!=='transfer'||args.direction!=='take'||typeof companionId!=='string'||!uuid.test(companionId)
+    ||(Object.hasOwn(args,'maidId')&&args.maidId!==companionId)
+    ||typeof data?.maidId!=='string'||data.maidId.toLowerCase()!==companionId.toLowerCase()
+    ||(data.ownerId!==undefined&&data.ownerId!==reply.recipientUuid)
+    ||!Number.isFinite(age)||age<0||age>10_000||!Number.isSafeInteger(slot)||Number(slot)<0
+    ||!maidInventoryAccess(reply)||Number(slot)>=Number(data.availableSlots)||!Array.isArray(data.slots))return;
+  const rows=data.slots.filter(row=>object(row)&&row.slot===slot);
+  const item=rows[0];
+  if(rows.length!==1||!object(item)||typeof item.id!=='string'||item.id==='minecraft:air'
+    ||item.id.length>128||!/^[a-z0-9_.-]+:[a-z0-9_./-]+$/u.test(item.id)
+    ||!Number.isSafeInteger(item.count)||Number(item.count)<=0)return;
+  return {companionId,slot,item:item.id,count:item.count,sampledAt:reply.sampledAt,readRequestId:reply.requestId};
 }
 export function maidArguments(args:Record<string,unknown>):Record<string,unknown> {
   if(args.action==='cast')throw Error('This companion tool cannot submit a native spell through the body queue.');

@@ -419,6 +419,45 @@ it('does not manufacture death from a missing entity or unmatched tombstone',()=
   const state=new MaidState();state.observe(reply('lifecycle',{...context,lifeState:'dead',death:{...death,maidId:owner}},'bad-death'));
   expect(state.brief()).not.toContain('已确认死亡');
 });
+it('projects nested death and recovery IDs at the host boundary without modifying native evidence',()=>{
+  const f=maidSpeechFixture();
+  const recovery={eventId:'recovery-confirmed',maidId:id,ownerId:owner,observedAt:'2026-11-06T14:26:00Z',
+    evidence:'original_tlm_alive_entity',actualRevivalTimeKnown:false,persisted:true,resolvedDeathEventId:death.eventId};
+  const dead=reply('lifecycle',{...context,lifeState:'dead',loaded:false,death},'death-request','2026-11-06T14:25:36Z');
+  const alive=reply('context',{...context,recovery,historicalDeath:death},'recovery-request','2026-11-06T14:27:00Z');
+  const original=structuredClone([dead,alive]);
+  try{
+    for(const packet of [dead,alive,alive]) (f.engine as any).observeMaidReply(packet);
+    const rows=f.pushEvent.mock.calls.map(args=>(args as unknown as [{meta:any}])[0].meta.companionObservation);
+    expect(rows).toHaveLength(2);
+    for(const [index,key] of ['death','recovery'].entries()){
+      const packet=original[index]!;
+      const {maidId,...evidence}=packet.data[key] as Record<string,unknown>;
+      expect(rows[index]).toMatchObject({companionId:id,ownerId:owner,eventId:evidence.eventId,
+        sourceReceipt:{protocol:packet.protocol,requestId:packet.requestId,recipientUuid:owner,action:packet.action}});
+      expect(rows[index][key]).toEqual({...evidence,companionId:maidId});
+    }
+    expect([dead,alive]).toEqual(original);
+  }finally{f.dispose();}
+});
+
+it('projects every row of a list notice while keeping the original per-companion IDs',()=>{
+  const f=maidSpeechFixture(),second='33333333-3333-4333-8333-333333333333';
+  const maids=[id,second].map((maidId,i)=>({...context,maidId,lifeState:'dead',loaded:false,
+    death:{...death,maidId,eventId:'death-'+i}}));
+  try{
+    (f.engine as any).observeMaidReply(reply('list',{maids},'list-both','2026-11-06T14:25:40Z'));
+    const [e]=f.pushEvent.mock.calls[0] as unknown as [{meta:any}];
+    const rows=e.meta.companionObservations;
+    expect(rows).toHaveLength(2);
+    for(const [i,companionId] of [id,second].entries()){
+      expect(rows[i]).toMatchObject({companionId,death:{companionId,eventId:'death-'+i},sourceReceipt:{requestId:'list-both'}});
+      expect(rows[i].death).not.toHaveProperty('maidId');
+      expect(maids[i]!.death.maidId).toBe(companionId);
+    }
+  }finally{f.dispose();}
+});
+
 it('keeps owned lifecycle in the supervisor summary and exposes detail as an indexed fact partition',()=>{
   const clock=vi.spyOn(Date,'now').mockReturnValue(Date.parse(at)+1000);
   const facts=vi.spyOn(TacticalMinecraftWorld.prototype,'requestFacts').mockReturnValue({text:'body',parts:[{key:'body',text:'body'}],snapshotTypes:[],decision:{sampledAtMs:100,state:{ready:true}}});
@@ -726,6 +765,97 @@ it('uses an advertised companion command for both the queued body and immediate 
   expect(schema.properties.action!.enum).not.toContain('cast');
   expect(schema.properties.operationAction!.enum).toContain('cast'); // a verified operation may still be queried
   expect(JSON.stringify(schema)).not.toMatch(/spellId|maidId|playerSlot"/u);
+});
+
+function companionTransferFixture(){
+  const f=maidSpeechFixture(),enqueue=vi.fn(()=>({text:'accepted',data:{status:'accepted',taskId:1}})),engine=f.engine as any;
+  const ids=[{slot:4,count:64,id:'minecraft:string'},{slot:9,count:64,id:'minecraft:redstone'}];
+  const packet=(args:Record<string,unknown>)=>reply('inventory',{maidId:id,slotCount:36,availableSlots:36,slots:ids},
+    String(args.requestId),new Date().toISOString());
+  const port={request:vi.fn(async(args:Record<string,unknown>)=>packet(args))};
+  Object.assign(f.bot,{player:{uuid:owner}});
+  Object.assign(engine,{maidPort:port,enqueueTool:enqueue});
+  const tool=f.engine.tools().find(t=>t.name==='mc_companions')!;
+  const call=(args:Record<string,unknown>)=>tool.handler(args,{role:'test',log:nullLogger()});
+  const read={action:'inventory',companionId:id};
+  const take={action:'transfer',companionId:id,direction:'take',slot:4,count:3,inventory:'backpack'};
+  return {...f,call,port,enqueue,read,take,ids,packet};
+}
+
+it('distinguishes invalid transfer arguments from absence and reports the requested observed slot without submitting',async()=>{
+  const f=companionTransferFixture();
+  try{
+    const pack=await f.call(f.read);
+    expect(pack.data).toMatchObject({ok:true,inventoryAccess:{usableSlotCount:36}});
+    for(const [slot,item] of [[4,'minecraft:string'],[9,'minecraft:redstone']] as const){
+      const first=await f.call({...f.take,slot});
+      expect(first.text).toMatch(/去掉 inventory.*requestId/u);
+      const again=await f.call({...f.take,slot,requestId:'kept-id'});
+      for(const result of [first,again]){
+        expect(result).toMatchObject({failed:true,data:{status:'not_dispatched',goalCompleted:false,
+          lastObservedSlot:{slot,item,count:64,companionId:id}}});
+        expect(result.text).toContain(item+'×64');
+        expect(result.text).toContain('不能据此判断缺货');
+        expect(result.text).not.toContain('backpack');
+      }
+      expect(again.text).not.toContain('缺少 requestId');
+    }
+    expect(f.port.request).toHaveBeenCalledTimes(1);
+    expect(f.enqueue).not.toHaveBeenCalled();
+  }finally{f.dispose();}
+});
+
+it('withholds ambiguous, stale, foreign, locked and pre-write slot evidence',async()=>{
+  const f=companionTransferFixture();
+  const hidden=async(input:Record<string,unknown>=f.take)=>{
+    const denied=await f.call(input);
+    expect(denied).toMatchObject({failed:true});
+    expect(denied.data).not.toHaveProperty('lastObservedSlot');
+    expect(denied.text).not.toContain('minecraft:string');
+  };
+  try{
+    await f.call(f.read);
+    await hidden({...f.take,companionId:owner});
+    await hidden({...f.take,maidId:owner});
+    await hidden({...f.take,direction:'put'});
+    await hidden({...f.take,slot:17});
+    const now=Date.now();
+    const clock=vi.spyOn(Date,'now').mockReturnValue(now+30_000);
+    try{await hidden();}finally{clock.mockRestore();}
+    f.ids.push({...f.ids[0]!});
+    await f.call(f.read);await hidden();f.ids.pop();
+    f.port.request.mockImplementationOnce(async a=>({...f.packet(a),data:{...f.packet(a).data,availableSlots:4}}));
+    await f.call(f.read);await hidden();
+    await f.call(f.read);
+    f.bot._client.emit('respawn',{worldState:{name:'trial:other'}});
+    await hidden();
+    await f.call(f.read);
+    await f.call({action:'transfer',companionId:id,direction:'take',slot:4,count:1,requestId:'first'});
+    await hidden();
+    expect(f.enqueue).toHaveBeenCalledTimes(1);
+  }finally{f.dispose();}
+});
+
+it('keeps only the newest matched read and drops it across reconnects and account changes',async()=>{
+  const f=companionTransferFixture();
+  try{
+    let resolveOld!:(v:ReturnType<typeof f.packet>)=>void;
+    f.port.request.mockImplementationOnce(()=>new Promise(resolve=>{resolveOld=resolve;}));
+    const old=f.call({...f.read,requestId:'older'});
+    f.port.request.mockImplementationOnce(async args=>({...f.packet(args),data:{...f.packet(args).data,
+      slots:[{slot:4,id:'minecraft:paper',count:5}]}}));
+    await f.call({...f.read,requestId:'latest'});
+    resolveOld(f.packet({requestId:'older'}));
+    await old;
+    const evidence=await f.call(f.take);
+    expect(evidence.data).toMatchObject({lastObservedSlot:{item:'minecraft:paper',count:5,readRequestId:'latest'}});
+    Object.assign(f.bot,{player:{uuid:id}});
+    expect((await f.call(f.take)).data).not.toHaveProperty('lastObservedSlot');
+    Object.assign(f.bot,{player:{uuid:owner}});
+    Object.assign(f.engine,{maidPort:{...f.port}});
+    expect((await f.call(f.take)).data).not.toHaveProperty('lastObservedSlot');
+    expect(f.enqueue).not.toHaveBeenCalled();
+  }finally{f.dispose();}
 });
 
 it('corrects mistaken inventory writes to a read-only call without guessing a slot or dispatching any write',async()=>{
