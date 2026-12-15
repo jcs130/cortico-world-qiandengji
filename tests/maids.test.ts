@@ -61,9 +61,9 @@ it('carries a genuine nearby caption from the active connection as attributed te
     await vi.advanceTimersByTimeAsync(400);
     expect(f.pushEvent).toHaveBeenCalledTimes(1);
     expect(f.pushEvent).toHaveBeenCalledWith(expect.objectContaining({
-      senderKey:`maid:${id}`,
+      senderKey:`companion:${id}`,
       meta:expect.objectContaining({from:'同行者',senderUuid:id,senderKind:'companion',
-        channel:'public',chatChannel:'nearby',chatRoutingSource:'native-maid-scene',
+        channel:'public',chatChannel:'nearby',chatRoutingSource:'native-companion-scene',
         body:'那只骷髅贴得真近，留两步给我转身呀！',deliveryWorldKey:'trial:ice'}),
     }),expect.anything());
     const [event]=f.pushEvent.mock.calls[0] as unknown as [{meta:Record<string,unknown>}];
@@ -79,7 +79,7 @@ it.each(['<同行者> 一起去村口吗？','[附近·伙伴] 同行者：一�
     f.emit('[MC 系统] '+caption);
     await vi.advanceTimersByTimeAsync(410);
     const [event]=(f.pushEvent.mock.calls[0] as unknown as [Parameters<typeof minecraftCommunicationEvent>[0]]);
-    expect(minecraftCommunicationEvent({...event,origin:"external"})).toMatchObject({kind:'incoming',senderKey:`maid:${id}`,
+    expect(minecraftCommunicationEvent({...event,origin:"external"})).toMatchObject({kind:'incoming',senderKey:`companion:${id}`,
       text:'[MC 伙伴] 同行者: 一起去村口吗？',meta:{senderDisplayName:'同行者',chatBody:'一起去村口吗？',chatChannel:'nearby'}});
     expect(event.meta).not.toHaveProperty('uname');
   }finally{f.dispose();vi.useRealTimers();}
@@ -114,7 +114,7 @@ it.each(['caption-first','typed-first','typed-late'])('forwards one native utter
     await vi.advanceTimersByTimeAsync(450);
     expect(f.pushEvent).toHaveBeenCalledTimes(1);
     const [event]=f.pushEvent.mock.calls[0] as unknown as [{meta:Record<string,unknown>}];
-    expect(event.meta.chatRoutingSource).toBe(order==='typed-late'?'native-maid-scene':'native-maid-reply');
+    expect(event.meta.chatRoutingSource).toBe(order==='typed-late'?'native-companion-scene':'native-companion-reply');
   }finally{f.dispose();vi.useRealTimers();}
 });
 
@@ -230,7 +230,7 @@ it('delivers only authenticated public companion replies as replyable chat, reta
   expect(emit).toHaveBeenCalledTimes(1);
   expect(emit.mock.calls[0]).toEqual(['minecraft.chat','[MC 伙伴] 同行者: 我很好，可以一起走走。',true,
     {trigger:'flush',meta:expect.objectContaining({from:'同行者',body:'我很好，可以一起走走。',senderUuid:id,senderKind:'companion',channel:'public',
-      identityEvidence:'qiandengji-maids/v1',chatChannel:'nearby',companionOperationId:'near-1',replyEligibility:'eligible'})},`maid:${id}`]);
+      identityEvidence:'server-companion',chatChannel:'nearby',companionOperationId:'near-1',replyEligibility:'eligible'})},`companion:${id}`]);
   expect((emit.mock.calls[0][3] as any).meta).not.toHaveProperty('uname');
   (engine as any).observeMaidReply(publicReply);expect(emit).toHaveBeenCalledTimes(1);
   (engine as any).observeMaidReply(reply('chat-result',{maidId:id,operationId:'owner-1',status:'replied',observation:{reply:'主人的私聊内容'}},'owner-1'));
