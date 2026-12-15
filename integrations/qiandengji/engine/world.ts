@@ -75,7 +75,6 @@ type GoalPort={
 export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
 protected readonly combatSpells: CombatSpells;
-protected arenaFloor: { floor: number; total: number } | null = null;
 protected readonly trialSearch = new TrialSearchState();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
@@ -909,7 +908,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       false, { trigger: 'piggyback' });
     return true;
   }
-  protected override extensionCombatTuning() { return {arena:this.arenaFloor !== null}; }
+  protected override extensionCombatTuning() { return {arena:this.trialSearch.inRoom()}; }
   protected override extensionCombatSearchObjective() { return this.trialSearch.read(); }
   protected override extensionLowHealth(bot: Bot) { this.tryAutoSelfHeal(bot); }
   protected override extensionServerRelayedChat(text: string, insertion?: string): boolean {
@@ -1000,9 +999,6 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
     this.combatSpells.noteServerMessage(text);
     if (/^(?:可用咏唱|守护\/恢复)[：:]/.test(text)) this.selfHealAvailable = /\bselfheal\b/i.test(text);
-    const match = /(?:进入第|已恢复第|^第)\s*(\d+)\s*\/\s*(\d+)\s*层(?=[：:试炼]|$)/.exec(text);
-    if (match) this.arenaFloor={floor:Number(match[1]),total:Number(match[2])};
-    if (/第\s*(\d+)\s*\/\s*\1\s*层已通关/.test(text)) this.arenaFloor=null;
     return false;
   }
   protected override extensionServerFeedback(text: string): void {
@@ -1017,7 +1013,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.combatSpells.noteTargetFeedback(text);
     const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
     this.trialSearch.observe(text,this.bridge?.bot?.username??'',Date.now(),
-      /^MC_TRIAL_(?:STATE|RESULT) /.test(text)?readWorldIdentity(this.bridge?.bot).key:undefined);
+      /^MC_(?:TRIAL_STATE|TRIAL_RESULT|DUNGEON_START) /.test(text)?readWorldIdentity(this.bridge?.bot).key:undefined);
     this.guildEvidence?.observe(text);
     if(!text.startsWith('MC_')&&/^(?:\{|已接公会委托|已放弃|当前没有在办|正在进行：|阶段已交付|公会生活委托|委托交付成功|\[委托\])/u.test(text)){
       const bot=this.bridge?.bot;
@@ -1265,7 +1261,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionSpawn(bot: Bot) {
     this.guildEvidence?.clear();
-    super.extensionSpawn(bot); this.selfHealAvailable=false; this.arenaFloor=null; this.trialSearch.reset();
+    super.extensionSpawn(bot); this.selfHealAvailable=false; this.trialSearch.reset();
     this.extensionRespawn(false);
     const generation=this.connectionGeneration;
     const viewer=this.housingViewer();
@@ -1401,7 +1397,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.observedCommands.clear();
     watchAgentFriendFlight(bot);
     bot.on('physicsTick',()=>{if(!this.shuttingDown)this.tryAutoCombatSpell(bot);});
-    bot.on('death',()=>{this.arenaFloor=null;this.trialSearch.reset();this.combatSpells.noteMana(null);});
+    bot.on('death',()=>{this.trialSearch.reset();this.combatSpells.noteMana(null);});
     // A server relocation can change rooms without changing the dimension.
     // Wait for new room evidence instead of searching the previous room.
     bot.on('forcedMove',()=>this.trialSearch.relocate(bot.username,readWorldIdentity(bot).key));
