@@ -148,7 +148,7 @@ export function createPackClient(options: MinecraftClientOptions, serverPack: Se
     preserveLoginName: true,
   };
   const body = new MymcWorld({ cfg, timezone: options.timezone ?? 'UTC', botName: options.agentName ?? cfg.username,
-    dataDir: options.dataDir, sdkHosted: true });
+    dataDir: options.dataDir, sdkHosted: true, receiptPrefix: 'mc' });
   return new MinecraftAgentClient({ ...options, cfg }, body, { profile: 'qiandengji', toolPrefix: 'mymc' });
 }
 

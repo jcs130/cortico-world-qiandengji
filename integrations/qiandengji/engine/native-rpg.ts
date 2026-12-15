@@ -368,10 +368,19 @@ export class NativeRpgState {
     const current = this.currentAbilities()!, available = current.ids;
     const category = !skillId ? null : available.includes(skillId) ? 'profession-available'
       : s?.common.includes(skillId) ? 'common-available' : s?.learnable.includes(skillId) ? 'learnable-in-last-list' : 'not-listed';
+    if (skillId && /^[a-z][a-z0-9_:-]{0,63}$/u.test(skillId)) {
+      const node = s?.nodes?.find(n=>n.id===skillId || n.grantedSpellId===skillId);
+      return '[mc_skills 单项资格；未执行]\n' + JSON.stringify({
+        classId:this.profile.value.classId, id:skillId, category, availableObservedAt:current.at,
+        source:current.source, listObservedAt:s?.observedAt??null, ...(node ? {node} : {}),
+        cost:null,cooldownRemainingMs:null,effectVerified:null,
+      }) + '\n详情查 mc_query '+JSON.stringify({query:'skills.info',arguments:[skillId]})
+        + '；当前冷却查 mc_combat_tactic。被动或仅可学不能施放。';
+    }
     return '[本人职业技能观察；可用与编排不同，未执行任何操作]\n' + JSON.stringify({ classId: this.profile.value.classId,
       available, availableObservedAt: current.at, source: current.source,
       lastSkillsList: s, talents:this.talents?{observedAt:this.talents.observedAt,talentPoints:this.talents.talentPoints,allocated:this.talents.allocated,nodeCount:Object.keys(this.talents.nodes).length,detailsQuery:'skills.tree'}:null, ...(skillId ? { id: skillId, category } : {}), ...(invocations.length?{invocations}:{}), cost: null, cooldownRemainingMs: null, effectVerified: null })
-      + '\n单项效果/目标/消耗用 mc_query {"query":"skills.info","arguments":["技能ID"]}；当前魔力/冷却和已选组合读 mc_combat_tactic。'
+      + '\n单项用 mc_skills {"id":"技能ID"}；效果查 mc_query {"query":"skills.info","arguments":["技能ID"]}；魔力/冷却和编排查 mc_combat_tactic。'
       + '先按单项 command 区分 mc_cast 施法和专用命令；被动节点无需施放。规则/程序可由 Agent 读说明后编排；未编排不自动施放，实际效果查服务端回执。';
   }
 }

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { admissionTrace, dialogueOutcome, executionOutcome, workerOutcome } from '../src/trace.ts';
+import { requestStateText, admissionTrace, dialogueOutcome, executionOutcome, workerOutcome } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
-import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION } from '../src/observation.ts';
+import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
 import { ObservationDisclosure } from '../src/travel-poll.ts';
 import * as sdk from 'agent-mc-world/client';
 
@@ -368,4 +368,86 @@ test('retains scoped destination and denial semantics without repeating private 
   for(const v of [sample+' full=true',sample.replace('public','private'),'WAYPOINT id=library '+coord+' danger=true']) {
     assert.equal(render([row(1,v)]).size,0);
   }
+});
+
+test('adjacent locked offers share one legend without losing item facts or crossing a delivery boundary',()=>{
+  const e=(n:number,extra={},reason='another_contract_active')=>event(n,
+    '[MC 系统] tm_way_'+n+' 路段'+n+' · 保持路线。 ['+reason+'] · 声望+'+(11+n)+' / 绿宝石×'+n,
+    {systemState:true,...extra},SYSTEM);
+  const list=[1,2,3,4,5].map(n=>e(n));
+  const saved=JSON.stringify(list);
+  const view=render(list);
+  assert.equal(JSON.stringify(list),saved);
+  assert.match(view.get(1)!,/another_contract_active.*奖励预览.*声望.*绿宝石/u);
+  for(const x of list){
+    assert.ok(view.get(x.cursor)!.includes('tm_way_'+x.cursor+' 路段'+x.cursor+' '+(11+x.cursor)+'/'+x.cursor));
+    if(x.cursor>1)assert.doesNotMatch(view.get(x.cursor)!,/another_contract_active/u);
+  }
+  for(const split of [e(3,{world:'area:other'}),e(3,{scope:'different'}),e(3,{bodyRun:'other'}),
+      e(3,{},'completed_once'),e(3,{},'available'),e(3,{systemState:false}),event(3,'chat',{},'mc-task-agent.chat')]){
+    const chunks=render([e(1),e(2),split,e(4),e(5)]);
+    for(const n of [1,2,4,5])assert.match(chunks.get(n)!,/another_contract_active.*声望/u);
+  }
+  assert.match(render([e(6)]).get(6)!,/another_contract_active.*声望/u);
+});
+
+test('typed ground blockers preserve the vertical target and a single executable XZ repair without loss of other fields',()=>{
+  for(const code of ['noStand','noSupport']){
+    const detail=(code==='noStand'?'目标那一格站不进人，不代表整条路线不通':'目标附近有能容身的空位 (6, 19, -6)，但脚下缺少支撑；没有核实到该高度可站立的落点')
+      +'（仅水平接近可用二维 at:[5,-6]，精确落脚先核对实际脚部高度）;探路到 (5, 20, -6):\n以下仅…';
+    const suffix='\n[恢复方法] 仅水平探路可改用 goto at:[5,-6]；指定高度任务保留原目标。';
+    const obstacle={code,reason:(code==='noStand'?'目标格被占':'目标脚下缺少支撑')+'，若只需水平接近改用二维 [x,z]，精确落脚先核对高度'};
+    const make=(d=detail,t=suffix,obj:Record<string,unknown>=obstacle)=>{
+      const data={id:'body:29',kind:'task',phase:'blocked',steps:[{skill:'goto',outcome:'fail',reason:code,detail:d}],routeObstacle:obj,
+        repeatFailure:{attempts:2,sameTarget:true,observation:'changed'}};
+      return event(12,JSON.stringify(data)+t,{execution:{...data,terminal:true}},EVIDENCE);
+    };
+    const emit=(e:ReturnType<typeof make>)=>render([e]).get(12)??e.text;
+    const original=make(), old=JSON.stringify(original), output=emit(original);
+    assert.equal(JSON.stringify(original),old);
+    assert.match(output,/blocked body:29.*goto fail no/u);
+    assert.match(output,/\(5,20,-6\).*指定高度保留目标.*受阻2次/u);
+    assert.doesNotMatch(output,/恢复方法|routeObstacle|以下仅/u);
+    if(code==='noSupport')assert.match(output,/\(6,19,-6\)缺支撑/u);
+    assert.deepEqual(JSON.parse(output.match(/\{"steps".*\}/u)![0]), {steps:[{skill:'goto',at:[5,-6]}]});
+    assert.ok(emit(make(detail,'\n另一条建议')).includes('另一条建议'));
+    for (const e of [make(detail.replace('以下仅…','路径经过未记录的危险区域。')),make(detail.replace('[5,-6]','[7,-6]')),
+       make(detail,suffix,{...obstacle,extra:'keep'})])assert.match(emit(e),/routeObstacle/u);
+  }
+});
+
+test('compact only consecutive identical validated lock rows on the same active context, never a changed reward or new handoff',()=>{
+  const list=(start=0,patch={},secs=0,last=1)=>Array.from({length:6},(_,i)=>({
+    ...event(start+i,'[MC 系统] tm_way_'+i+' 路段'+i+' · 详细说明 [another_contract_active] · 声望+8 / 绿宝石×'+(i===5?last:1),
+      {systemState:true,contextScope:'ctx',...patch},SYSTEM),ts:new Date(1750000000000+secs*1000+i).toISOString()}));
+  const h=new DisplayedScene();
+  const first=list();
+  assert.match(render(first,h).get(1)!,/tm_way_1/);
+  const same=render(list(30,{},600),h);
+  assert.equal(same.get(30),null);
+  assert.match(same.get(35)!,/锁定条目与上次一致 ×6/);
+  // Refresh is relative to the full table, not the last cache hit.
+  assert.match(render(list(40,{},900),h).get(40)!,/tm_way_0/);
+  assert.match(render(list(50,{},910,2),h).get(55)!,/tm_way_5 路段5 8\/2/);
+  assert.match(render(list(60,{world:'area:b'},920,2),h).get(60)!,/tm_way_0/);
+  h.reset();
+  assert.match(render(list(70,{world:'area:b'},930,2),h).get(70)!,/tm_way_0/);
+  const gap=list(80,{world:'area:b'},940,2); gap[3]!.cursor=99;
+  assert.match(render(gap,h).get(80)!,/tm_way_0/);
+  const other=list(100,{world:'area:b'},950,2);
+  other[2]!.text=other[2]!.text.replace('another_contract_active','in_progress');
+  assert.ok((render(other,h).get(102)??other[2]!.text).includes('in_progress'));
+});
+
+test('a rotated observation menu is visible to the model without fake change claims or a stale queue',()=>{
+  const f={liveQueue:{running:null,waiting:[],hold:null,observedAt:Date.now()}};
+  const base=requestStateText(f);
+  if (!('actionStateText' in sdk)) {assert.equal(base,null);return;}
+  const next=requestStateText(f,true)!;
+  assert.ok(base&&next.startsWith(base));
+  assert.match(next,/暂收起 mc_observe/u);
+  assert.doesNotMatch(next,/未变/u);
+  assert.ok(next.length<=148&&next.split('\n').length<=3);
+  assert.equal(requestStateText({liveQueue:{...f.liveQueue,observedAt:Date.now()-20000}},true),null);
+  assert.equal(requestStateText(f),base);
 });

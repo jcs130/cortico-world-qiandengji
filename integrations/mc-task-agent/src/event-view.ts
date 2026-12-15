@@ -4,7 +4,7 @@ import { SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from './observation.ts';
 export interface ProjectableEvent {
   cursor:number; ts?:string; source:string; type:string; text:string; meta?:Record<string,unknown>;
 }
-type Part = { key?:string; text:string; at?:number; omit?:boolean; scene?:boolean; expired?:boolean };
+type Part = { key?:string; text:string; series?:{group:string;header:string;row:string;repeated?:string}; at?:number; omit?:boolean; scene?:boolean; expired?:boolean };
 type View = { e:ProjectableEvent; scope:string; prefix:string; parts:Part[]; header?:string };
 type Span = [key:string,length:number];
 const movable = new Set(['place','clock','body','life','queue','worker','goals','goalMaterials','currentTrial','travelOptions',
@@ -43,24 +43,45 @@ function readNotice(text:string):string | undefined {
   } catch { return; }
 }
 
+// Collapse the three copies of one typed obstacle only for the exact
+// generated shapes. Preserve target Y, an independent stand site, any new
+// diagnostic and any distinct recovery text. Never execute or edit an action.
+function horizontalRepair(s:Record<string,unknown>,obstacle:unknown) {
+  const route=record(obstacle), code=s.reason;
+  if(s.skill!=='goto'||s.outcome!=='fail'||typeof s.detail!=='string'||(code!=='noStand'&&code!=='noSupport')
+    ||route.code!==code||Object.keys(route).length!==2||route.reason!==
+    (code==='noStand'?'目标格被占':'目标脚下缺少支撑')+'，若只需水平接近改用二维 [x,z]，精确落脚先核对高度')return;
+  const match=/^(目标那一格站不进人，不代表整条路线不通|目标附近有能容身的空位 \((-?\d+), (-?\d+), (-?\d+)\)，但脚下缺少支撑；没有核实到该高度可站立的落点)（仅水平接近可用二维 at:\[(-?\d+),(-?\d+)\]，精确落脚先核对实际脚部高度）;探路到 \((-?\d+), (-?\d+), (-?\d+)\):\n(.+)$/u.exec(s.detail);
+  if(!match||match[5]!==match[7]||match[6]!==match[9]||!!match[2] !== (code==='noSupport'))return;
+  const notice='以下仅为路径试算，未执行；步数是规划路点数，不是实际已走步数。是否移动以身体位置与原生终态为准。';
+  if(match[10]!==notice && (!match[10]!.endsWith('…') || match[10]!.length<4 || !notice.startsWith(match[10]!.slice(0,-1))))return;
+  const site=match.slice(2,5).join(','), target=match.slice(7,10).join(','), pair='['+match[5]+','+match[6]+']';
+  return { detail:'('+target+') '+(code==='noStand'?'格被占，非全程不通':(site===target?'':'附近('+site+')')+'缺支撑')
+    +'。仅赶路用 {"steps":[{"skill":"goto","at":'+pair+'}]}；指定高度保留目标，先核脚部Y。',
+    duplicate:'\n[恢复方法] 仅水平探路可改用 goto at:'+pair+'；指定高度任务保留原目标。'};
+}
+
 function taskView(text:string, x:Record<string,unknown>):string|undefined {
   if (x.kind!=='task'||x.terminal!==true||typeof x.id!=='string'||!['completed','blocked','cancelled','partial','superseded','rejected'].includes(String(x.phase))) return;
   const newline=text.indexOf('\n');
-  const suffix=newline<0?'':text.slice(newline);
+  let suffix=newline<0?'':text.slice(newline);
   let obj:Record<string,unknown>;
   try { obj=record(JSON.parse(newline<0?text:text.slice(0,newline))); } catch { return; }
   if (obj.id!==x.id || obj.kind!==x.kind || obj.phase!==x.phase || !Array.isArray(obj.steps)) return;
   const lines:string[]=[];
+  const repair=x.phase==='blocked'&&obj.steps.length===1 ? horizontalRepair(record(obj.steps[0]),obj.routeObstacle) : undefined;
+  if(repair && suffix===repair.duplicate)suffix='';
   for (const entry of obj.steps) {
     const s=record(entry);
     if(typeof s.skill!=='string'||typeof s.outcome!=='string'||
         Object.keys(s).some(k=>!['skill','outcome','reason','detail'].includes(k)))return;
     const code=typeof s.reason==='string'&&s.reason!==s.outcome?' '+s.reason:'';
     if(s.reason!==undefined&&typeof s.reason!=='string'||s.detail!==undefined&&typeof s.detail!=='string')return;
-    lines.push(s.skill+' '+s.outcome+code+(s.detail?' '+compactStep(String(s.detail)):''));
+    lines.push(s.skill+' '+s.outcome+code+(s.detail?' '+(repair?.detail ?? compactStep(String(s.detail))):''));
   }
   const extras=Object.entries(obj).filter(([k])=>!['id','kind','phase','steps'].includes(k));
   for(const [k,v] of extras) {
+    if(k==='routeObstacle' && repair)continue;
     const lesson=record(v);
     if (k==='repeatFailure' && Number.isSafeInteger(lesson.attempts) && typeof lesson.sameTarget==='boolean' &&
         ['changed','unchanged','unknown'].includes(String(lesson.observation)) &&
@@ -326,6 +347,27 @@ function sceneDelta(key:string, full:string, old:string):string {
  * readings. No chat, task receipts, untyped text or command acknowledgements.
  * Handoff, transition and expiry invalidate it before any subsequent comparison. */
 export class DisplayedScene {
+  private lastSeries?:{scope:string; keys:string; at:number};
+  // Coalesce an identical *block* of locked reference data only. Each key is
+  // a digest of a complete validated source line, not its shortened display.
+  // Emit the unchanged count on the last source cursor (no lookahead).
+  repeatedSeries(rows:View[]):boolean {
+    const first=rows[0], stamp=Date.parse(first?.e.ts??'');
+    const meta=first?.e.meta;
+    if (!first || !meta?.bodyRun || !meta.world || !meta.contextScope || !Number.isFinite(stamp)
+      || !rows.every((r,i)=>r.scope===first.scope && r.prefix===first.prefix &&
+        r.e.cursor===first.e.cursor+i && r.parts.length===1 && r.parts[0]?.series?.repeated &&
+        r.parts[0]?.key && !r.parts[0]?.omit && Math.abs(Date.parse(r.e.ts??'')-stamp)<=5000)) {
+      this.lastSeries=undefined;
+      return false;
+    }
+    const keys=JSON.stringify(rows.map(r=>r.parts[0]!.key));
+    const scope=JSON.stringify([first.scope,first.prefix]);
+    const prev=this.lastSeries;
+    if(prev && prev.scope===scope && keys===prev.keys && stamp>=prev.at && stamp-prev.at<900_000) return true;
+    this.lastSeries={scope,keys,at:stamp};
+    return false;
+  }
   private delivered?: {scope:string; label:string; at:number};
   /** Use a short label only after the same, trusted scope was actually shown.
    * Respect original labels on world/connection changes and every 90 seconds. */
@@ -347,6 +389,7 @@ export class DisplayedScene {
   private details=new Map<string,{text:string;at:number}>();
   reset(){
     this.scope=undefined;
+    this.lastSeries=undefined;
     this.delivered=undefined;
     this.fields.clear();
     this.sampled=0;
@@ -460,10 +503,49 @@ export function projectMinecraftBatch(events: readonly ProjectableEvent[], histo
       latest.set(key,part);
     }
   }
+  // Compact only adjacent, structurally validated records of one scoped
+  // series. Preserve one independently attributed line per event. Never
+  // span an unprojected message or put a later event before its original time.
+  const order = new Map(events.map((e,i)=>[e.cursor,i]));
+  let group:Part[]=[];
+  let lastSeries:string|undefined, previous=-2;
+  const flush=()=>{
+    if(group.length>=4) {
+      for(const [index,p] of group.entries())
+        p.text=(index===0 ? p.series!.header+' · ' : '')+p.series!.row;
+    }
+    group=[];
+  };
+  for(const v of views) {
+    const at=v ? order.get(v.e.cursor) : undefined;
+    const part=v?.parts.length===1 ? v.parts[0] : undefined;
+    const tag=v && part?.series && !part.omit && at!=null
+      ? JSON.stringify([v.scope,v.prefix,part.series.group]) : undefined;
+    if(!tag || tag!==lastSeries || at!==previous+1)flush();
+    if(tag && part)group.push(part);
+    previous=at??-2;lastSeries=tag;
+  }
+  flush();
   let lastScope='',lastLabel='';
-  for (const v of views) {
+  let repeatEnd=-1;
+  for (const [index,v] of views.entries()) {
     if(!v){history?.reset();lastScope='';lastLabel='';continue;}
     history?.apply(v);
+    if(history && index>repeatEnd && v.parts.length===1 && v.parts[0]?.series?.repeated) {
+      const rows=[v];
+      for (let j=index+1;j<views.length;j++) {
+        const next=views[j];
+        if(!next?.parts[0]?.series?.repeated || next.parts.length!==1 || next.e.cursor!==rows.at(-1)!.e.cursor+1 ||
+          next.scope!==v.scope || next.prefix!==v.prefix || order.get(next.e.cursor)!==order.get(v.e.cursor)!+rows.length) break;
+        rows.push(next);
+      }
+      repeatEnd=index+rows.length-1;
+      if(rows.length>=6 && history.repeatedSeries(rows)){
+        for(const row of rows.slice(0,-1)) row.parts[0]!.omit=true;
+        const summary=rows.at(-1)!.parts[0]!;
+        summary.text=summary.series!.repeated+' ×'+rows.length;
+      }
+    }
     const remaining=v.parts.filter(p=>!p.omit);
     if (!remaining.length) { changes.set(v.e.cursor,null); continue; }
     // Keep full identity on every scope change. The shared vanilla dimension

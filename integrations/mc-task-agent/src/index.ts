@@ -842,7 +842,7 @@ const definition = (hostBody?: HostBody) => ({
       id: context.id,
       requestState() {
         const status = active?.body.status();
-        return status?.connection?.ready ? requestStateText(status.facts) : null;
+        return status?.connection?.ready ? requestStateText(status.facts, active?.observations.available() === false) : null;
       },
       traceIdentity() {
         const status = active?.body.status();
@@ -1120,7 +1120,7 @@ const definition = (hostBody?: HostBody) => ({
             if (ctx.role !== 'main') return outcome;
             if (tool.name === 'mc_observe' && receivedScope?.world
                 && instance.observations.record(readEpoch,JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]),args,reply.data)) {
-              return { ...outcome, text: outcome.text + '\n[现场] 同地多次扫描，当前读数重复。观察暂收起 25 秒，可依据已有证据行动或结束本轮；新任务或新消息会提前恢复。' };
+              return { ...outcome, terminalNoRetry:true as const, text: outcome.text + '\n[现场] 同地多次扫描，当前读数重复。观察暂收起 25 秒，可依据已有证据行动或结束本轮；新任务或新消息会提前恢复。' };
             }
             if (terminalChatNoop(tool.name, reply.data)) {
               const data = reply.data as Record<string, unknown>;

@@ -1134,7 +1134,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const spells = this.combatSpells as (typeof this.combatSpells & {
       coolingSpells?(at:number): {tool:string;until:number}[];
     });
-    return spells?.coolingSpells?.(now) ?? [];
+    const slot=this.contractRelease?.actionGates(this.housingViewer(),now) ?? [];
+    return [...slot,...(spells?.coolingSpells?.(now) ?? [])];
   }
   protected override extensionTools(): ToolDef[] { return [...super.extensionTools(),
     {...SERVER_TOOLS[0], handler: async (args, ctx) => {
