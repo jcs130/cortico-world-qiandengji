@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { MESSAGE_TOOL, MINECRAFT_TOOL_DECLS, minecraftLifeTool } from 'agent-mc-world/extension';
+import { MESSAGE_TOOL, MINECRAFT_TOOL_DECLS, explorationActions, minecraftLifeTool } from 'agent-mc-world/extension';
 import { deferToolParameters, compactToolSchema, MINECRAFT_CHOICE_DECL, type CompactCatalogOptions } from 'agent-mc-world/client';
 import { MYMC_TOOL_DECLS } from '#qiandengji';
 import { SERVER_TOOLS } from '#qiandengji/engine';
@@ -95,7 +95,14 @@ const declarations: Array<(typeof MINECRAFT_TOOL_DECLS)[number]> = [
   ...directNames.map(name => {
     const tool = MINECRAFT_TOOL_DECLS.find(declaration => declaration.name === name);
     if (!tool) throw new Error(`Shared Minecraft SDK is missing the ${name} declaration.`);
-    return tool;
+    if (name !== 'mc_do') return tool;
+    // Both player adapters mount the SDK's exploration decorator. Derive
+    // metadata from that same decorator, never expose a declaration handler.
+    const { parameters } = explorationActions(() => null, () => null, () => undefined)({
+      ...tool, handler: async () => { throw new Error('Metadata only'); },
+    });
+    return { ...tool, parameters,
+      description: 'Use steps OR standalone explore (direction + distance, or at). Never mix explore with steps/queue. ' + tool.description };
   }),
   MESSAGE_TOOL,
   minecraftLifeTool(),

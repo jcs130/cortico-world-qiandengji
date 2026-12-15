@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
+import { explorationActions, MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
 import { compactToolSchema } from 'agent-mc-world/client';
 import definition from '../src/index.ts';
 
@@ -60,6 +60,19 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
     const name = sdk.name;
     const mounted = exposed.find(tool => tool.name === name)!;
     assertArraysHaveItems(mounted.parameters, name);
+    if (name === 'mc_do') {
+      const decorated = explorationActions(() => null, () => null, () => undefined)({
+        ...sdk, handler: async () => ({ text: 'unused' }),
+      });
+      assert.deepEqual(structure(mounted.parameters), structure(decorated.parameters), name);
+      const wire = mounted.parameters as {required?: string[], properties: Record<string, any>};
+      assert.ok(!wire.required?.includes('steps'));
+      assert.deepEqual(wire.properties.steps.items.required, ['skill']);
+      assert.ok(wire.properties.explore.properties.direction.enum.includes('north'));
+      assert.equal(wire.properties.explore.properties.distance.maximum, 256);
+      assert.match(mounted.description, /standalone explore/);
+      continue;
+    }
     assert.deepEqual(structure(mounted.parameters), structure(sdk.parameters), name);
   }
   const withoutDescriptions = (value: unknown) => JSON.stringify(value, (key, field) => key === 'description' ? undefined : field);
