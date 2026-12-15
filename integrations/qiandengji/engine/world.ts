@@ -1,4 +1,4 @@
-import { partyQueryBrief } from './party-status.ts';
+import { partyQueryBrief, partyStatusBrief } from './party-status.ts';
 import { NumenPrivateReplies, isPrivateCaption } from './numen-private.ts';
 import { TrialRetry, Cooperation, locateTarget, claimsPartyEntry, invitationTarget, invitationAddressIssue, partyGuardKey, partyRead, trialEntry, trialCheckpoint } from './cooperation.ts';
 import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, roomPlan, shelterReadKey,
@@ -12,6 +12,7 @@ import { TrialEquipment } from './trial-equipment.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL, housingLessonIssue } from './housing.ts';
+import { Vec3 } from 'vec3';
 import { ContractRelease } from './contract-release.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
@@ -27,7 +28,7 @@ import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQu
 import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
-import { companionFields, companionPayload, companionReadText, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
+import { companionFields, companionPayload, companionReadText, companionItemReadout, companionSearchText, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
 import { QIANDENGJI_COMPANIONS_TOOL, MaidState, companionInventoryCorrection, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
 import { commandForCompanion, createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
@@ -334,6 +335,18 @@ protected readonly trialSearch = new TrialSearchState();
     return d?{size:d.blueprint.size_xyz,anchor:this.blueprints.binding(key)?.anchor}:undefined;
   }
   private checkHousing(steps:readonly SkillCall[],projectChest?:unknown){
+    if(this.housing&&steps.some(s=>s.skill==='use'&&s.item&&s.at)){
+      const trial=this.trialSearch?.facts();
+      const inTrial=trial?.fresh&&'participant' in trial&&trial.participant===true&&trial.active===true;
+      const bot=this.bridge?.bot;
+      if(bot&&!inTrial){
+        const issue=this.housing.cultivationIssue(steps,this.housingViewer(),at=>{
+          const block=bot.blockAt?.(new Vec3(...at));
+          return block&&bot.canSeeBlock?.(block)?block.name:undefined;
+        });
+        if(issue)return issue;
+      }
+    }
     if (!steps.some(s=>(s.skill==='build'||s.skill==='level'||s.skill==='excavate'&&(s.built==='remove'||s.storage==='remove'))&&!s.dryRun))return null;
     return this.housing.admit(steps,this.housingViewer(),key=>this.housingDesign(key),Date.now(),projectChest);
   }
@@ -653,7 +666,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   private rosterGuard(command:string){
     command=partyGuardKey(command);
-    const invalid=invitationAddressIssue(command,this.bridge?.bot?.username);
+    const invalid=this.companionCommandIssue(command)??invitationAddressIssue(command,this.bridge?.bot?.username);
     if(invalid)return invalid;
     const invite=invitationTarget(command);
     const removal=/^\/mycli\s+(?:social|guild)\s+party\s+(kick|disband)(?:\s+([A-Za-z0-9_]{1,16}))?(?:\s+--json)?$/iu.exec(command.trim());
@@ -786,6 +799,25 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   protected extensionStorageLookupHint() {
     return '个人箱未全核，先查 storage.overview → storage.stash，历史寄存不代表还有。';
   }
+  // The verified full component arrives just before the rendered chat event
+  // for the same packet. A Prismarine text cut is not a valid roster. Never
+  // parse a partial prefix, carry state across a tick or mint party evidence.
+  private longParty?:{bot:Bot;generation:number;prefix:string;brief:string};
+  private partyNotice(text:string,bot:Bot|undefined){
+    const prefix=/^\[MC (?:系统|插件)\] (?=MC_PARTY_STATE \{)/u.exec(text)?.[0];
+    if(!prefix)return;
+    const end=text.endsWith('⟩')?text.indexOf(' ⟨点击',prefix.length):-1;
+    const body=text.slice(prefix.length,end<0?undefined:end);
+    if(body.length!==4096)return;
+    const full=this.longParty;
+    if(full&&full.bot===bot&&full.generation===this.connectionGeneration&&full.prefix===body){
+      this.longParty=undefined;
+      return full.brief;
+    }
+    // A complete valid row may also be exactly 4096 characters long.
+    try{JSON.parse(body.slice('MC_PARTY_STATE '.length));}
+    catch{return '[队伍] 广播内容不完整，不据此判定入队或退队。需要确认时查 mc_query {"query":"party.status"}。';}
+  }
   protected override emit(...args: Parameters<TacticalMinecraftWorld['emit']>): void {
     const [type, text, urgent, options] = args;
     const bot = this.bridge?.bot;
@@ -872,7 +904,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(type==='minecraft.chat'&&feedback?.kind==='server-message'&&(!args[4]||args[4]==='server-extension')&&
        typeof body!=='string'&&!options?.meta?.senderUuid&&!options?.meta?.uname&&
        (options?.meta?.channel===undefined||options.meta.channel==='system')&&hasExecutionFeedbackContext(text,feedback)){
-      const shown=companionNotice(censusLine(text));
+      const shown=this.partyNotice?.(text,bot??undefined)??companionNotice(censusLine(text));
       if(shown!==text){
         // The host verifies the exact text before condensing a party packet.
         // Bind that view only after validating the original; keep its hash too.
@@ -896,9 +928,38 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   protected override combatHealingUrgent(bot: Bot) { return this.selfHealAvailable && this.combatSpells.wantsHeal(bot.health ?? 0); }
   private lastEntryDenial?:{scope:string;note:string;at:number};
+  private companionAddressIssue(to:unknown){
+    if(typeof to!=='string'||!to.trim())return;
+    const recipient=to.trim().toLowerCase();
+    const observations=this.maids?.addresses?.()??this.maids?.summary?.()??[];
+    const isCompanion=observations.some(
+      row=>row.name?.trim().toLowerCase()===recipient||row.maidId?.toLowerCase()===recipient);
+    const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(recipient);
+    if(!isCompanion&&!uuid)return;
+    const bot=this.bridge?.bot;
+    const projection=!!(uuid&&bot&&this.extensionPositionVoiceIdentity?.(bot,recipient)!==undefined);
+    // A real online account can share the display name. A rendering UUID
+    // without a current player-list entry is never a private recipient.
+    if(!projection&&Object.entries(bot?.players??{}).some(([key,p])=>{
+      if(key.toLowerCase()!==recipient&&p?.uuid?.toLowerCase()!==recipient)return false;
+      if(!p?.uuid)return !uuid;
+      return this.extensionPositionVoiceIdentity?.(bot!,p.uuid)===undefined&&
+        !observations.some(row=>row.maidId?.toLowerCase()===p.uuid.toLowerCase());
+    }))return;
+    if(!isCompanion&&!projection)return '未发送。该 UUID 未核实为在线玩家，画面中的投影编号也不能用于私聊。'
+      +'用 /mycli locate list 核对玩家账号；伙伴用 mc_companions list 核实后单独交谈。不要改发公屏。';
+    return '未发送。这个名字或编号对应伙伴，玩家私聊和队伍邀请不能用伙伴名。'
+      +'找伙伴交谈先核实 mc_companions list，再用 chat 和对应的 companionId、新 requestId。'
+      +'不要把私聊改发公屏。需要玩家席位时另找在线玩家，按本人委托回执核实伙伴能否计入。';
+  }
+  private companionCommandIssue(command:string){
+    const target=/^\/(?:(?:minecraft|essentials):)?(?:msg|tell|w|whisper)\s+(\S+)(?:\s|$)/iu.exec(command.trim())?.[1]
+      ??invitationTarget(command);
+    return target?this.companionAddressIssue(target):undefined;
+  }
   private companionSeatIssue(text:string,to:unknown){
     if(!/入队|进队|加入.*队伍|队友|玩家|委托/u.test(text))return;
-    const known=this.maids?.summary?.();
+    const known=this.maids?.addresses?.()??this.maids?.summary?.();
     if(!known?.length)return;
     const players=Object.keys(this.bridge?.bot?.players??{}).map(name=>name.toLowerCase());
     const names=known.map(r=>r.name).filter(name=>name&&name.length<=40&&!players.includes(name.toLowerCase()));
@@ -907,7 +968,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const phrase=text.trim();
     const targets=names.filter(name=>{
       if(typeof to==='string')return to.trim()===name;
-      if(phrase.startsWith(name)&&/^(?:[，,！!。\s]|快|请|先|赶|你|来|入队|进队)/u.test(phrase.slice(name.length)))return true;
+      if(phrase.startsWith(name)&&/^(?:[，,！!。~～\s]|快|请|先|赶|你|来|入队|进队)/u.test(phrase.slice(name.length)))return true;
       return phrase.includes('邀请'+name+'一起');
     });
     if(targets.length!==1)return;
@@ -917,6 +978,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   override tools(): ToolDef[] {
     return super.tools().map((tool):ToolDef=>{
+      if(tool.name==='mc_memory')return {...tool,handler:async(args,ctx)=>{
+        const out=await tool.handler(args,ctx);
+        if(args.action!=='search'||typeof out==='string'||out.failed)return out;
+        const text=companionSearchText(out.text);
+        return text===out.text?out:{...out,text};
+      }};
       if(tool.name==='mc_command')return {...tool,handler:async(args,ctx)=>{
         const command=args.command;
         if(args.action==='run'&&typeof command==='string'&&command.length<=256&&
@@ -947,6 +1014,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       }};
       if(tool.name!=='mc_chat'&&tool.name!=='mc_voice')return tool;
       return {...tool,handler:async(args,ctx)=>{
+        if(tool.name==='mc_chat'&&args.reply!==true&&args.replyToMessageId===undefined){
+          const issue=this.companionAddressIssue(args.to)??(typeof args.text==='string'?this.companionCommandIssue(args.text):undefined);
+          if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
+        }
         if(tool.name==='mc_chat'&&args.reply===true&&args.to===undefined&&args.replyToMessageId===undefined&&this.numenPrivate?.pending())
           return {failed:true,text:'近期有伙伴私信。请用原消息 replyToMessageId 与 reply:true 指定回复，或明确私聊游戏账号；不能用上一次玩家私聊推测收件人。'};
         if(tool.name==='mc_chat'&&typeof args.replyToMessageId==='string'&&args.replyToMessageId.startsWith('qd:npc-private-reply:')){
@@ -1423,6 +1494,15 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         const who=this.cooperationIdentity();
         const now=Date.now();
         const solo=who&&this.cooperationParty.observe(text,who,now);
+        if(who&&bot&&text.startsWith('MC_PARTY_STATE ')&&text.length>4096&&text.length<=65536
+            &&this.cooperationParty.rosterAt(who.scope)===now){
+          const brief=partyStatusBrief('[MC 插件] '+text,this.cooperationParty.recentlyGathered(who.scope,now));
+          if(brief){
+            const row={bot,generation:this.connectionGeneration,prefix:text.slice(0,4096),brief};
+            this.longParty=row;
+            queueMicrotask(()=>{if(this.longParty===row)this.longParty=undefined;});
+          }
+        }
         if(who&&(text.startsWith('MC_PARTY_STATE ')||text.startsWith('MC_TRIAL_STATE '))){
           const party=this.cooperationParty;
           const online=Object.values(bot?.players??{}).map(p=>p.uuid);
@@ -1837,15 +1917,18 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.stations?.observe(report,this.housingViewer(),this.bridge?.bot??undefined,Date.now());
     }
   }
+  protected override bagReadout(...args:Parameters<TacticalMinecraftWorld['bagReadout']>):ReturnType<TacticalMinecraftWorld['bagReadout']>{
+    return companionItemReadout(super.bagReadout(...args));
+  }
   protected override windowReadout(): ReturnType<TacticalMinecraftWorld['windowReadout']> {
-    const result=super.windowReadout();
+    const result=companionItemReadout(super.windowReadout());
     const page=stashPage(result.data.title);
     return page ? {...result,text:stashWindowHint(page)+'\n'+result.text} : result;
   }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
     for (const [index, step] of steps.entries()) {
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
-      const denied = command && (invitationAddressIssue(command,this.bridge?.bot?.username)
+      const denied = command && (this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
         ??this.contractRelease?.admission(command,this.housingViewer())??this.checkStore(command));
       if (denied) return `第 ${index + 1} 步${denied}`;
       if (step.skill === 'server_travel') {

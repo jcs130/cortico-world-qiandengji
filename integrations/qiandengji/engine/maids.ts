@@ -150,6 +150,8 @@ export class MaidState {
   reset(){this.rows.clear();this.notices.clear();this.scene=undefined;this.sceneChangedAt=0;
     for(const row of this.captions.values())clearTimeout(row.timer);
     this.captions.clear();}
+  /** Address checks use all current-connection identities, not the capped scene preview. */
+  addresses(){return Array.from(this.rows.values(),({maidId,name})=>({maidId,name}));}
   /** Source-owned supervisor summary; full inventory and task lists stay on demand. */
   summary(){return [...this.rows.values()].slice(0,4).map(row=>({maidId:row.maidId,ownerId:row.ownerId,name:row.name,
     ownerRelation:'self-is-owner' as const,controlNote:'本人是此角色的服务端登记主人，可经 mc_companions chat 下工作指令并查询 receipt；公开聊天不自动等于工作指令。',

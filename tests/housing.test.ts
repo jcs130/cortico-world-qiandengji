@@ -177,3 +177,47 @@ it('bounds residential demolition before dispatch, preserving mining, dry runs a
   h.observe(grant(),viewer,when+605000);
   expect(check(dig(1,2),when+605001)).toBeNull();
 });
+
+describe('residential cultivation preflight',()=>{
+  const hoe=(x:number,z:number):SkillCall=>({skill:'use',item:'iron_hoe',at:[x,63,z]});
+  const seed=(y:number):SkillCall=>({skill:'use',item:'minecraft:wheat_seeds',at:[0,y,10]});
+  it('uses the inclusive soil cell for tilling and the destination above the bed for sowing',()=>{
+    const h=new Housing();
+    h.observe(grant(),viewer,when);
+    const inside=hoe(0,10),outside=hoe(2,11);
+    expect(h.cultivationIssue([inside],viewer,()=> 'dirt',when)).toBeNull();
+    expect(h.cultivationIssue([inside,outside],viewer,()=> 'grass_block',when)).toContain('第 2 步锄地的土格 [2,63,11]');
+    expect(h.cultivationIssue([outside],viewer,()=> 'dirt_path',when)).toContain('不代表宅地内不能耕作');
+    expect(h.cultivationIssue([seed(69)],viewer,()=> 'farmland',when)).toBeNull();
+    expect(h.cultivationIssue([seed(70)],viewer,()=> 'farmland',when)).toContain('作物格 [0,71,10]');
+    expect(h.cultivationIssue([outside],viewer,()=> 'grass_block',when+600_000)).toContain('housing.status');
+    expect(h.cultivationIssue([outside],viewer,()=> 'grass_block',when+600_000)).not.toContain('越出本人');
+  });
+  it('does not infer a denied interaction from unrelated items, hidden blocks, other players or dimensions',()=>{
+    const h=new Housing();
+    h.observe(grant(),viewer,when);
+    const outside=hoe(-1,1);
+    for(const who of [undefined,{...viewer,worldKey:'minecraft:other'},{...viewer,revision:2},{...viewer,connection:2},{...viewer,ownerUuid:'other'}]){
+      expect(h.cultivationIssue([outside],who,()=>{throw Error('unexpected block read')},when)).toBeNull();
+    }
+    for(const name of ['composter','chest','lever',undefined])expect(h.cultivationIssue([outside,seed(70)],viewer,()=>name,when)).toBeNull();
+    expect(h.cultivationIssue([{skill:'use',item:'bone_meal',at:[0,63,-1]}],viewer,()=> 'dirt',when)).toBeNull();
+    h.clear();
+    expect(h.cultivationIssue([outside],viewer,()=> 'dirt',when)).toBeNull();
+  });
+  it('checks only visible farm actions in the optional server pack, outside an active dungeon',()=>{
+    const e=new QiandengjiEngine({cfg:structuredClone(MINECRAFT_DEFAULTS)}) as any;
+    const vanilla=new MinecraftWorld({cfg:structuredClone(MINECRAFT_DEFAULTS)}) as any;
+    const steps=[hoe(5,11)];
+    let visible=false;
+    e.housingViewer=()=>viewer;
+    e.housing.observe(grant(),viewer);
+    e.bridge={connected:true,connectionState:{ready:true},bot:{blockAt:()=>({name:'dirt'}),canSeeBlock:()=>visible}};
+    expect(e.extensionAdmission(steps)).toBeNull();
+    visible=true;
+    expect(e.extensionAdmission(steps)).toContain('锄地的土格');
+    expect(vanilla.extensionAdmission(steps)).toBeNull();
+    e.trialSearch.facts=()=>({fresh:true,active:true,participant:true});
+    expect(e.extensionAdmission(steps)).toBeNull();
+  });
+});

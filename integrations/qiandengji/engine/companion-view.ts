@@ -54,7 +54,8 @@ function commandHints(row:Record<string,unknown>):Record<string,unknown> {
 }
 function companionStatus(row:Record<string,unknown>):Record<string,unknown> {
   const {agentBindingKey:_binding,sessionKey:_session,memoryNamespace:_memory,
-    appearance:_render,...status}=row;
+    appearance:_render,projectedEntityId:_entity,projectedEntityUuid:_renderUuid,
+    projectionKind:_projection,projectedDisplayName:_display,...status}=row;
   if(typeof status.taskId==='string'&&status.taskId.startsWith('touhou_little_maid:')){
     status.currentTaskLabel=companionTaskLabel(status.taskId);
     delete status.taskId;
@@ -116,10 +117,12 @@ function rosterView(data:Record<string,unknown>,forText:boolean){
       if(!record(row)||!record(row.companion))return row;
       const legacy=Object.hasOwn(row.companion,'maidId');
       // Rendering metadata stays on the structured path. Never rewrite a model ID.
-      const omitAppearance=forText&&Object.hasOwn(row.companion,'appearance')&&(legacy||Object.hasOwn(row.companion,'companionId'));
+      const displayKeys=['appearance','projectedEntityId','projectedEntityUuid','projectionKind','projectedDisplayName'];
+      const omitAppearance=forText&&(legacy||Object.hasOwn(row.companion,'companionId'))
+        &&displayKeys.some(key=>Object.hasOwn(row.companion as object,key));
       if(!legacy&&!omitAppearance)return row;
       const {maidId,...companion}=row.companion;
-      if(omitAppearance)delete companion.appearance;
+      if(omitAppearance)for(const key of displayKeys)delete companion[key];
       changed=true;
       if(!legacy)return {...row,companion};
       if(Object.hasOwn(companion,'companionId')&&companion.companionId!==maidId){
@@ -147,7 +150,7 @@ export function companionNotice(line:string):string {
 }
 
 export function censusLine(line:string,forText=true):string {
-  if(!line.includes('presentMaidAgents')&&!line.includes('"maidId"')&&!(forText&&line.includes('"appearance"')))return line;
+  if(!line.includes('presentMaidAgents')&&!line.includes('"maidId"')&&!(forText&&line.includes('"companionId"')))return line;
   const head=/^(?:\[MC (?:系统|插件)\] )?MC_(?:TRIAL|SITE_DUNGEON|PARTY)_STATE /u.exec(line)?.[0];
   if(!head)return line;
   // Rich-text hover data can follow the packet and is not part of its JSON.
@@ -181,4 +184,78 @@ export function presentCensus(text:string,receipt:Record<string,unknown>){
     }
   }catch { /* keep original non-JSON diagnostic */ }
   return {text,data};
+}
+
+// VanillaMaidView projects native items as these five vanilla icons. Require
+// the complete server-generated lore pair and a typed inventory/window row.
+// Never edit arbitrary chat, names, other lore, stack identity or raw evidence.
+const icons=new Set(['amethyst_shard','blaze_rod','white_bed','paper','book']);
+const legacyItem='女仆道具 · 原物品与效果保留';
+const legacyMenu='右键女仆打开原版菜单；/qdmaid help 查看使用方法';
+const companionItem='伙伴道具 · 原物品与效果保留';
+const companionMenu='右键伙伴打开原版菜单；查询伙伴状态可用 mc_companions 的 context';
+function projectedItem(id:unknown,lore:unknown):lore is [string,string] {
+  return typeof id==='string'&&icons.has(id.replace(/^minecraft:/u,''))&&Array.isArray(lore)&&lore.length===2
+    &&(lore[0]===legacyItem||lore[0]===companionItem)&&lore[1]===legacyMenu;
+}
+export function companionItemReadout<T extends {text:string;data?:unknown}>(out:T):T {
+  if(!out.text.includes(legacyMenu)||!record(out.data))return out;
+  const d=out.data;
+  if(d.protocol==='agent-mc/inventory-slots/v1'&&d.scope==='self'&&d.slotSpace==='player-window'&&Array.isArray(d.occupied)){
+    let changed=false;
+    const occupied=d.occupied.map(row=>{
+      if(!record(row)||!projectedItem(row.name,row.lore))return row;
+      changed=true;
+      return {...row,lore:[companionItem,companionMenu]};
+    });
+    if(changed&&out.text===JSON.stringify(d))return {...out,text:JSON.stringify({...d,occupied})};
+  }
+  if(d.schema==='agent-mc/window-read/v1'&&d.state==='tracked'&&Array.isArray(d.slots)){
+    const lines=out.text.split('\n');
+    let changed=false;
+    for(const row of d.slots){
+      if(!record(row)||!Number.isSafeInteger(row.slot)||!projectedItem(row.id,row.lore))continue;
+      const prefix='#'+row.slot+' '+(row.name??row.id)+(row.name?'（'+row.id:'（')+'×'+row.count+'）：'+row.lore.join(' / ');
+      const line=lines.findIndex(s=>s.startsWith(prefix));
+      if(line<0)continue;
+      lines[line]=prefix.slice(0,-row.lore.join(' / ').length)+companionItem+' / '+companionMenu+lines[line].slice(prefix.length);
+      changed=true;
+    }
+    if(changed)return {...out,text:lines.join('\n')};
+  }
+  return out;
+}
+
+// A search result is a synopsis. Historical get(id, revision), quoted speech,
+// identifiers, raw metadata, evidence and replication hashes stay untouched.
+export function companionSearchText(text:string):string {
+  if(!/女仆|\b(?:mc_maids|maidId)\b/u.test(text))return text;
+  let page:unknown;
+  try{page=JSON.parse(text);}catch{return text;}
+  if(!record(page)||page.historical!==true||page.currentWorldVerified!==false||!Array.isArray(page.entries))return text;
+  let changed=false;
+  for(const e of page.entries){
+    if(!record(e)||!record(e.source)||e.source.kind!=='agent_note'||typeof e.summary!=='string')continue;
+    const before=e.summary;
+    // Limit this to old gameplay terminology, never broad free-text substitution.
+    const summary=before.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|[^“「『"]+/gu,chunk=>{
+      if(/^[“「『"]/u.test(chunk))return chunk;
+      return chunk
+        .replace(/\bmc_maids(?=\s+(?:chat|recall|context|transfer|inventory|list|receipt)\b)/gu,'mc_companions')
+        .replace(/\bmaidId(?=\s*[:=：]?\s*[0-9a-f]{8}-)/giu,'companionId')
+        .replace(/女仆算伙伴随行/gu,'伙伴随行')
+        .replace(/女仆伙伴(?=随行|在场|不能|不算|不计|[，。；]|$)/gu,'伙伴')
+        .replace(/女仆代理(?=不算|不能|不计|无法)/gu,'随行伙伴')
+        .replace(/女仆(?=不能(?:代替|参赛|入队)|不算(?:参赛|队员|玩家|[；，。])|不计入|无法(?:代替|参赛|入队)|\/管理员|原 UUID)/gu,'伙伴')
+        .replace(/千灯纪女仆(?=.{1,12}沟通[：:])/gu,'千灯纪伙伴');
+    });
+    if(before!==summary){
+      e.summary=summary;
+      // Retire display-only classification tags. Do not fabricate a searchable
+      // alias, or rename an opaque account tag like player:maid.
+      if(Array.isArray(e.tags))e.tags=e.tags.filter(x=>x!=='女仆'&&x!=='女仆限制'&&x!=='maid');
+      changed=true;
+    }
+  }
+  return changed?JSON.stringify(page):text;
 }
