@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {companionItemReadout,companionReadText,companionFields,companionNotice,censusLine,presentCensus} from '../integrations/qiandengji/engine/companion-view.ts';
+import {companionSearchText,companionItemReadout,companionReadText,companionFields,companionNotice,censusLine,presentCensus} from '../integrations/qiandengji/engine/companion-view.ts';
 
 const id='00000000-0000-4000-8000-000000000001';
 const make=(companion:object)=>({type:'party',memberCount:1,roster:[{name:'Example',companion}],
@@ -141,4 +141,29 @@ it('changes only the matching visible window slot, without touching container ti
   expect(lines[1]).toContain('；组件 custom_name');
   expect(lines[1]).not.toMatch(/女仆|qdmaid/u);
   expect(lines[2]).toEqual(original.text.split('\n')[2]);
+});
+
+const historical=(entries:unknown[])=>JSON.stringify({scopeKey:'example',historical:true,currentWorldVerified:false,entries});
+it('presents historical party and tool summaries without rewriting evidence, commands from players or IDs',()=>{
+  const key='00000000-0000-4000-8000-000000000001';
+  const source={kind:'agent_note',reference:'女仆原话'},summary='组队规则：女仆代理不算队员；mc_maids chat；maidId='+key+'。';
+  const entry={summary,source,revision:1,id:key,tags:['女仆限制','player:maid','party'],evidence:{quote:'女仆不算队员'}};
+  const speech={...entry,summary:'她说“女仆不算队员”，「mc_maids chat」和女仆咖啡店。'};
+  const players={...entry,source:{kind:'server_message'}};
+  const text=historical([entry,speech,players]);
+  const shown=JSON.parse(companionSearchText(text));
+  expect(shown.entries[0]).toEqual({...entry,tags:['player:maid','party'],
+    summary:'组队规则：随行伙伴不算队员；mc_companions chat；companionId='+key+'。'});
+  expect(shown.entries.slice(1)).toEqual([speech,players]);
+  expect(JSON.stringify(JSON.parse(text).entries[0])).toBe(JSON.stringify(entry));
+  for(const raw of [JSON.stringify({entry}),JSON.stringify({entries:[entry]}),summary,'{"entries":[女仆']){
+    expect(companionSearchText(raw)).toBe(raw);
+  }
+});
+it('keeps a synopsis idempotent and does not infer a contribution from a travelling companion',()=>{
+  const summaries=['伙伴试炼：女仆算伙伴随行不算队友','委托「两位玩家」：女仆不能参赛','试炼中女仆伙伴不计入'];
+  const shown=companionSearchText(historical(summaries.map(summary=>({summary,source:{kind:'agent_note'}}))));
+  expect(shown).not.toMatch(/女仆|伙伴伙伴/u);
+  expect(shown).toContain('伙伴随行不算队友');
+  expect(companionSearchText(shown)).toBe(shown);
 });

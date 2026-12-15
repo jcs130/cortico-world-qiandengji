@@ -222,3 +222,37 @@ export function companionItemReadout<T extends {text:string;data?:unknown}>(out:
   }
   return out;
 }
+
+// A search result is a synopsis. Historical get(id, revision), quoted speech,
+// identifiers, raw metadata, evidence and replication hashes stay untouched.
+export function companionSearchText(text:string):string {
+  if(!/女仆|\b(?:mc_maids|maidId)\b/u.test(text))return text;
+  let page:unknown;
+  try{page=JSON.parse(text);}catch{return text;}
+  if(!record(page)||page.historical!==true||page.currentWorldVerified!==false||!Array.isArray(page.entries))return text;
+  let changed=false;
+  for(const e of page.entries){
+    if(!record(e)||!record(e.source)||e.source.kind!=='agent_note'||typeof e.summary!=='string')continue;
+    const before=e.summary;
+    // Limit this to old gameplay terminology, never broad free-text substitution.
+    const summary=before.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|[^“「『"]+/gu,chunk=>{
+      if(/^[“「『"]/u.test(chunk))return chunk;
+      return chunk
+        .replace(/\bmc_maids(?=\s+(?:chat|recall|context|transfer|inventory|list|receipt)\b)/gu,'mc_companions')
+        .replace(/\bmaidId(?=\s*[:=：]?\s*[0-9a-f]{8}-)/giu,'companionId')
+        .replace(/女仆算伙伴随行/gu,'伙伴随行')
+        .replace(/女仆伙伴(?=随行|在场|不能|不算|不计|[，。；]|$)/gu,'伙伴')
+        .replace(/女仆代理(?=不算|不能|不计|无法)/gu,'随行伙伴')
+        .replace(/女仆(?=不能(?:代替|参赛|入队)|不算(?:参赛|队员|玩家|[；，。])|不计入|无法(?:代替|参赛|入队)|\/管理员|原 UUID)/gu,'伙伴')
+        .replace(/千灯纪女仆(?=.{1,12}沟通[：:])/gu,'千灯纪伙伴');
+    });
+    if(before!==summary){
+      e.summary=summary;
+      // Retire display-only classification tags. Do not fabricate a searchable
+      // alias, or rename an opaque account tag like player:maid.
+      if(Array.isArray(e.tags))e.tags=e.tags.filter(x=>x!=='女仆'&&x!=='女仆限制'&&x!=='maid');
+      changed=true;
+    }
+  }
+  return changed?JSON.stringify(page):text;
+}

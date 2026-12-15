@@ -28,7 +28,7 @@ import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQu
 import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
-import { companionFields, companionPayload, companionReadText, companionItemReadout, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
+import { companionFields, companionPayload, companionReadText, companionItemReadout, companionSearchText, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
 import { QIANDENGJI_COMPANIONS_TOOL, MaidState, companionInventoryCorrection, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
 import { commandForCompanion, createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
@@ -930,6 +930,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   override tools(): ToolDef[] {
     return super.tools().map((tool):ToolDef=>{
+      if(tool.name==='mc_memory')return {...tool,handler:async(args,ctx)=>{
+        const out=await tool.handler(args,ctx);
+        if(args.action!=='search'||typeof out==='string'||out.failed)return out;
+        const text=companionSearchText(out.text);
+        return text===out.text?out:{...out,text};
+      }};
       if(tool.name==='mc_command')return {...tool,handler:async(args,ctx)=>{
         const command=args.command;
         if(args.action==='run'&&typeof command==='string'&&command.length<=256&&
