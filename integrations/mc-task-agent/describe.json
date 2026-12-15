@@ -3602,7 +3602,7 @@
     },
     {
       "name": "mc_memory",
-      "description": "remember/revise: kind, summary, content, source at top level. summary<=180 content<=6000 source:{\"kind\":\"agent_note\"}. user_report: speaker+reference. hypothesis stays unverified. topic only with help. Help: mc_tool_help {\"name\":\"mc_memory\",\"full\":true}.",
+      "description": "remember kind, summary, content, source at top level. summary<=180, content<=6000. source:{\"kind\":\"agent_note\"} or user_report with speaker+reference or hypothesis. topic only for help. Avoid repeat writes. Help: mc_tool_help {\"name\":\"mc_memory\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -6058,7 +6058,7 @@
     },
     {
       "name": "mc_cast",
-      "description": "Cast one server-listed /mycli spell immediately, even during combat or retreat. This does not enter the task queue or take movement control. The reply only confirms sending; the server message and observed effects determine whether the spell worked. For planned timed movement, prepare the route first and queue the cast chat command with dependent flight steps in one mc_do group; do not start the timer while earlier queued work is still running.…（完整说明与参数：mc_tool_help {\"name\":\"mc_cast\"}）",
+      "description": "One /mycli spell by id, even in combat. Skip cooling spells in [STATE]. No polling or retries. This does not enter the task queue or take movement control. The reply only confirms sending; the server message and observed effects determine whether the spell worked. For planned timed movement, prepare the route first and queue the cast chat command with dependent flight steps in one mc_do group; do not start the timer while earlier queued work is still running.…（完整说明与参数：mc_tool_help {\"name\":\"mc_cast\"}）",
       "parameters": {
         "type": "object",
         "properties": {

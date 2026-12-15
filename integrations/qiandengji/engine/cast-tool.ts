@@ -19,7 +19,7 @@ export const QIANDENGJI_CAST_TOOL: Omit<ToolDef, 'handler'> = {
   name: 'mc_cast',
   tags: ['act'],
   description:
-    'Cast one server-listed /mycli spell immediately, even during combat or retreat. '
+    'One /mycli spell by id, even in combat. Skip cooling spells in [STATE]. No polling or retries. '
     + 'This does not enter the task queue or take movement control. The reply only confirms sending; '
     + 'the server message and observed effects determine whether the spell worked. '
     + 'For planned timed movement, prepare the route first and queue the cast chat command with dependent flight steps in one mc_do group; do not start the timer while earlier queued work is still running. '
@@ -83,7 +83,11 @@ export function invokeQiandengjiCast(port: QiandengjiCastToolPort, args: Record<
   const blocked = port.abilities.manualCastBlock(spell);
   if (blocked) {
     const until = port.abilities.castReadyAt?.(spell);
-    return { data: {status:'not_dispatched', code:until ? 'CAST_COOLDOWN' : 'CAST_PREREQUISITE', spell,
+    return {
+      // The timer already rejects this exact spell. A planner may pick a
+      // different action. A cooldown by itself must not request another turn.
+      ...(until ? {feedback: {outcomeKind:'fail_cooldown' as const,code:'CAST_COOLDOWN',terminalNoRetry:true as const}} : {}),
+      data: {status:'not_dispatched', code:until ? 'CAST_COOLDOWN' : 'CAST_PREREQUISITE', spell,
         ...(until ? {readyAt:until} : {}), sent:false, retryable:false},
       text: log('mc_cast', args, `[mc_cast 暂缓] ${blocked}；该技能以新的服务端状态为准，其他技能和动作仍可选择`),
       failed: true, endsTurn: true };
@@ -94,7 +98,17 @@ export function invokeQiandengjiCast(port: QiandengjiCastToolPort, args: Record<
     sent = true;
     connection.published?.(command);
     port.abilities.noteManualCast(spell);
-    return log('mc_cast', args, `[mc_cast] 已发送 ${command}；是否生效以服务端回执和现场状态为准`);
+    // Report a local cooldown immediately, without waiting on a server update.
+    // A late or failed status read must never turn a sent command into a retry.
+    let hint = '';
+    const now = Date.now();
+    try {
+      const until = port.abilities.castReadyAt?.(spell, now);
+      if (until && Number.isFinite(until) && until > now) {
+        hint = `；${spell} 暂缓约${Math.ceil((until - now)/1000)}秒，冷却时勿重发或轮询`;
+      }
+    } catch { /* optional readout on older adapters */ }
+    return log('mc_cast', args, `[mc_cast] 已发送 ${command}；是否生效以服务端回执和现场状态为准${hint}`);
   } catch (error) {
     return { text: log('mc_cast', args, sent ? `[mc_cast] 命令已发送，但本地记录失败:${String(error)}；效果仍未知`
     : `[mc_cast 失败] 发送抛错:${String(error)}；结果未知，未自动重试`), failed: true,

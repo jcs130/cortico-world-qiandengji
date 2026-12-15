@@ -56,6 +56,23 @@ describe('Qiandengji cast tool on an existing connection', () => {
     const result = invokeQiandengjiCast(r.port, { spell: 'nova_burst' });
     expect(result).toMatchObject({ failed: true, endsTurn: true }); expect(r.sent).toHaveLength(1);
   });
+  it('reports a finite cooldown with the sending receipt and stops single-call retries', () => {
+    const r = rig();
+    const now = Date.now();
+    r.port.abilities.castReadyAt = (_, at = now) => at + 7_001;
+    expect(text(invokeQiandengjiCast(r.port, {spell:'nova_burst'}))).toContain('暂缓约8秒');
+    expect(invokeQiandengjiCast(r.port,{spell:'nova_burst'})).toMatchObject({
+      failed:true, data:{sent:false,retryable:false},
+      feedback:{outcomeKind:'fail_cooldown',code:'CAST_COOLDOWN',terminalNoRetry:true},
+    });
+    expect(r.sent).toHaveLength(1);
+    const old = rig();
+    old.port.abilities.castReadyAt = () => {throw Error('no clock');};
+    const result = text(invokeQiandengjiCast(old.port,{spell:'nova_burst'}));
+    expect(result).toContain('已发送');
+    expect(result).not.toContain('本地记录失败');
+    expect(result).not.toContain('暂缓约');
+  });
   it('uses the current mana reading and keeps other actions available after refusal', () => {
     const r = rig(); r.abilities.noteMana(5);
     expect(invokeQiandengjiCast(r.port, { spell: 'nova_burst' })).toMatchObject({ failed: true });

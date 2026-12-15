@@ -18,6 +18,7 @@ import { MINECRAFT_PANEL_DECLS, MINECRAFT_TOOL_DECLS, type MinecraftWorldOptions
 import { MinecraftWorldProxy, WorldOperationLearning, mapWorldEventNamespace, serverQueryContextNotice } from 'agent-mc-world/extension';
 import { supervisorEventView } from 'agent-mc-world/context';
 import { extendMinecraftOptions, readMinecraftOptions, renderMinecraftOptionIndex } from 'agent-mc-world/extension';
+import * as optionsApi from 'agent-mc-world/extension';
 import { renderTemplate } from 'agent-mc-world/extension';
 import {
   MYMC_CLIENT_CONFIG_GROUP,
@@ -421,7 +422,9 @@ export class MymcWorld implements World {
           ctx.signal?.throwIfAborted();
           try {
             const result = readMinecraftOptions(this.requestFacts()?.options, args);
-            return { text: toMymcText(JSON.stringify(result)), meta: { discovery: result } };
+            // Older consumer pins expose only the full discovery contract.
+            const compact = (optionsApi as {compactOptionsForText?:(input:unknown)=>unknown}).compactOptionsForText;
+            return { text: toMymcText(JSON.stringify(compact ? compact(result) : result)), meta: { discovery: result } };
           } catch (error) { return { failed: true, text: String(error) }; }
         }
         if (tool.name === 'mc_visual') {

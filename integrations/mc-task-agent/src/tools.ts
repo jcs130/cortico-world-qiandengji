@@ -53,7 +53,7 @@ const discoveryDescriptions: Record<string, string> = {
     + 'Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. '
     + 'done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.',
   mc_knowledge: 'source:all searches skills, guides, memories and methods. Details by ID.',
-  mc_memory: 'remember/revise: kind, summary, content, source at top level. summary<=180 content<=6000 source:{"kind":"agent_note"}. user_report: speaker+reference. hypothesis stays unverified. topic only with help.',
+  mc_memory: 'remember kind, summary, content, source at top level. summary<=180, content<=6000. source:{"kind":"agent_note"} or user_report with speaker+reference or hypothesis. topic only for help. Avoid repeat writes.',
   mc_social: 'View/edit contacts, aliases and notes.',
   mc_map: 'List/mark ≤24 landmarks (set:[{name,pos,kind(家/床/箱/工作站/危险区/资源点/门户/农田/地标),note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list.',
   mc_analyze: 'Async view, blueprint, battle, diagnose, script (deep JS), status, cancel.',

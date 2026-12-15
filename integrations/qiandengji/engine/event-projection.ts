@@ -98,6 +98,10 @@ export function systemStateView(text:string): {key:string;text:string} | null {
 
 export function packSceneView(key:string, text:string) {
   if (key === 'nativeRpg') return professionView(text);
+  // Only the precise no-current-run sentinel. Active floors, payouts and
+  // any new server fields must survive verbatim.
+  if (key === 'currentTrial' && text === '[当前试炼；历史成绩不能当作本次通关]\n{"source":"server","fresh":false,"status":"unverified","floorCleared":null,"query":"trial.status"}')
+    return '[试炼] 无现读，未验层数。历史不算本次，查trial.status。';
   if (key === 'communication' && text.startsWith('[聊天频道服务端观测] ')) return text
     .replace('[聊天频道服务端观测] ','[频道] ').replace('普通文字：同一实际世界附近 ','同世界近距')
     .replace('!内容为单次全服喊话（本人已获权限）','!单次全服已授权').replace('私聊：本人已获权限，服务端命令 ','私聊已授权 ')
@@ -119,7 +123,8 @@ export function packSceneView(key:string, text:string) {
     .replace(/（历史采样，当前身体\/位置待重读）/gu,'（历史）')
     .replace(/，历史采样位置（非当前位置）=/gu,'，旧址=')
     .replace(/ 恢复见证 (\d{4}-\d\d-\d\dT[^（\n]+)（不是实际复活时间；持久保存=true）。/gu,' 见证@$1，复活时间未知。')
-    .replace(/，采样位置=([^ \n]+) \[(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\]/gu,(_,dim:string,x:string,y:string,z:string)=>
+    .replace(/（旧死亡后已确认存活） (?:恢复见证 [\dT:Z.-]+…$|见证@[\dT:Z.-]+，复活时间未知。)/gu,'（历史存活见证，复活时间未知）')
+    .replace(/(?:，采样位置|，旧址)=([^ \n]+) \[(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\]/gu,(_,dim:string,x:string,y:string,z:string)=>
       [x,y,z].every(n=>Number.isFinite(Number(n)))?'，旧址≈'+dim+' ['+[x,y,z].map(n=>Number(n).toFixed(1)).join(',')+']':_);
   return text;
 }
@@ -134,12 +139,26 @@ const listNumbers=(...values:unknown[])=>values.every(v=>typeof v==='number' && 
 
 export function packetView(text:string):Display | null {
   if(text.length>64_000)return null;
-  const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT) (\{[^\r\n]+\})$/u
+  const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT|MC_PROTECTION) (\{[^\r\n]+\})$/u
     .exec(text.replace(/ ⟨点击「[^」\n]+」→打开链接 [^\n⟩]+⟩$/u,''));
   if(!m)return null;
   try {
     const packet=JSON.parse(m[2]!);
     if(!packet || packet.error || packet.errors || packet.warning || packet.denied)return null;
+    if(m[1]==='MC_PROTECTION'){
+      const r=packet;
+      if (r.schemaVersion!==1 || r.kind!=='building' || !['place','break'].includes(r.action) ||
+          r.status!=='deny' || r.allowed!==false || !plainId(r.reason) || !plainId(r.world) || r.retrySameAction!==false ||
+          ![r.x,r.y,r.z].every(Number.isSafeInteger) || r.detailAvailable!==true ||
+          r.detailCommand!=='/mycli protect '+r.action+' '+r.x+' '+r.y+' '+r.z+' --verbose --json' ||
+          r.nextAction!=='停止操作；取得主人授权或更换目标后重新查询。' ||
+          Object.keys(r).some(k=>!['schemaVersion','kind','action','status','allowed','reason','world','x','y','z',
+            'retrySameAction','nextAction','detailCommand','detailAvailable','suppressedNotices','noticeWindowMs'].includes(k)))return null;
+      const sparse=Object.hasOwn(r,'suppressedNotices') || Object.hasOwn(r,'noticeWindowMs');
+      if(sparse && ![r.suppressedNotices,r.noticeWindowMs].every(n=>Number.isSafeInteger(n) && n>=0))return null;
+      return {text:'[MC_PROTECTION] '+r.world+' '+r.reason+' 拒绝，勿原样重试。'+r.nextAction+' 详情 '+r.detailCommand+
+        (sparse?'（'+r.noticeWindowMs+'ms 内另抑制'+r.suppressedNotices+'条）':'')};
+    }
     if(m[1]==='MC_COMMUNICATION'){
       const c=packet.communication, nodes=c?.permissionNodes;
       if(packet.schemaVersion!==1 || packet.kind!=='communication'||packet.readOnly!==true||packet.scope!=='self'||

@@ -723,9 +723,10 @@ const definition = (hostBody?: HostBody) => ({
         if (busy) idleSinceMs = null;
         else idleSinceMs ??= native.observedAt;
         const work = currentIdleWork(status.facts, now);
+        const meal = work && 'meal' in work && !!work.meal;
         const block = recentBlock && recentBlock.at <= native.observedAt
           && native.observedAt - recentBlock.at <= 10 * 60_000 ? recentBlock : undefined;
-        const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(work?.goal || work?.blockedBuild || block || (hostBody && bodyIntention(status.facts))) });
+        const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(meal || work?.goal || work?.blockedBuild || block || (hostBody && bodyIntention(status.facts))) });
         if (cue) {
           const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
           const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
@@ -741,13 +742,13 @@ const definition = (hostBody?: HostBody) => ({
               : '没有空格，先核对 mc_bag 再决定腾位。') + '不要丢弃光标物品或反复查询仓储。');
           const challenge = status.facts?.options?.options.find(o => o.id === 'core.revisit-challenge');
           const key = challenge?.source.observedAt;
-          if (!cursor && !boat && !block && challenge && key && offeredChallenge !== key) {
+          if (!meal && !cursor && !boat && !block && challenge && key && offeredChallenge !== key) {
             offeredChallenge = key;
             contextLines.push(`可选的旧挑战（${key}）：${challenge.evidence[0]}。有兴趣时用 mc_options {intent:"explore"} 查历史位置，先想这次要验证什么。已有约定优先。`);
           }
           if (boat) contextLines.push(`仍在船上（实体 ${boat.id}），船已停稳。按目标判断下一步，先确认能否驾驶及船的归属，不要默认离船或收船。`);
           if (block) contextLines.push(`最近未完成的原生动作 ${block.id}。现场条件没有改善时，避免原样重试。`);
-          if (!hostBody && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
+          if (!hostBody && !meal && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
           void worldHost.pushEvent({
             type: OBSERVATION, ts, source: context.id, origin: 'external',
             senderKey: context.id,

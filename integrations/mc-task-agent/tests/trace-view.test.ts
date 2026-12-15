@@ -256,3 +256,53 @@ test('keeps task guidance and counts, avoids merging exceptions and restricts ta
   assert.equal(pack({extra:true}),undefined);
   assert.equal(pack({allocated:{example:['unknown']}}),undefined);
 });
+
+test('a repeated intent only reuses identical labels, never blockers, unknown lines, revisions or authority',()=>{
+  const h=new DisplayedScene();
+  const goals=(rev=3,note='供料待核')=>'登记意图，进度待核对，变化时用 mc_goal 订正。目标:#1 v2 施工 里程碑:1/3 下一步:找木料 · #1 v2当前 #2 v'+rev+'阻 · #2 v'+rev+'阻塞:'+note+' · #2 v'+rev+' 备用计划\n原条件待查';
+  assert.match(shown(h,scoped(1,{goals:goals()})),/备用计划/u);
+  const d=shown(h,scoped(2,{goals:goals(3,'需凭证')}));
+  assert.match(d,/#1 v2 1\/3 续:找木料/u);
+  assert.match(d,/需凭证.*\n原条件待查/u);
+  assert.doesNotMatch(d,/备用计划/u);
+  assert.match(shown(h,scoped(3,{goals:goals(4)})),/#2 v4 备用计划/u);
+  assert.match(shown(h,scoped(4,{goals:goals(4)},4000,{bodyRun:'next'})),/施工.*备用计划/u);
+  assert.match(shown(h,scoped(5,{goals:goals(4)},405000)),/施工.*备用计划/u);
+});
+
+test('only a matching trusted label can be reused before expiry',()=>{
+  const h=new DisplayedScene();
+  const next=(n:number, at=n*1000, patch={})=>scoped(n,{place:'草地 脚下草 @('+n+',2,3) 主世界 朝东'},at,patch);
+  assert.match(shown(h,next(1)),/Sample · area:a/u);
+  assert.match(shown(h,next(2)),/地形同前 @\(2,2,3\)/u);
+  assert.match(shown(h,next(3,91000)),/Sample · area:a/u);
+  assert.match(shown(h,next(4,92000,{bodyRun:'two'})),/Sample · area:a.*\n草地/u);
+  h.reset();
+  assert.match(shown(h,next(5,93000,{bodyRun:'two'})),/Sample · area:a/u);
+  const other=next(6,94000,{bodyRun:'two'});
+  other.text=other.text.replace('Sample','Other');
+  assert.match(shown(h,other),/Other · area:a/u);
+});
+
+test('trial and protection packets require exact unverified or denied state, retain instructions and all changes',()=>{
+  const h=new DisplayedScene();
+  const trial=(f:boolean)=>'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify({source:'server',fresh:f,status:'unverified',floorCleared:null,query:'trial.status'});
+  assert.match(shown(h,scoped(1,{currentTrial:trial(false)})),/未验层数.*trial.status/u);
+  assert.match(shown(h,scoped(2,{currentTrial:trial(true)})),/fresh":true/u);
+  const make=(patch:Record<string,unknown>)=>'[MC 系统] MC_PROTECTION '+JSON.stringify({schemaVersion:1,kind:'building',action:'place',status:'deny',
+    allowed:false,reason:'outside_area',world:'area:a',x:1,y:2,z:-3,retrySameAction:false,nextAction:'停止操作；取得主人授权或更换目标后重新查询。',
+    detailCommand:'/mycli protect place 1 2 -3 --verbose --json',detailAvailable:true,...patch});
+  assert.match(projectedSystemPacket(make({})).systemProjection!.text,/outside_area 拒绝.*停止操作.*place 1 2 -3/u);
+  for(const patch of [{allowed:true},{extra:true},{subject:'other'},{x:2},{suppressedNotices:1},{retrySameAction:true}])
+    assert.deepEqual(projectedSystemPacket(make(patch)),{});
+  const plain=event(6,make({}),{systemState:true},'mc-task-agent.chat');
+  assert.equal(shown(h,plain),plain.text);
+});
+
+test('movement notifications retain both positions and unknown cause, including identical-looking player text',()=>{
+  const s='位置突然变了:从 (1, 2, 3) 更新到 (2, 3, 4),相差 2 格。这是服务端位置更新，原因与发起者未由此事件确认；可能是自己发起的移动/传送，也可能是外部影响，须对照原动作与服务端回执。';
+  const v=shown(new DisplayedScene(),event(1,s));
+  assert.match(v,/服务端移位 \(1, 2, 3\)→\(2, 3, 4\).*发起者未知/u);
+  const player=event(2,s,{},'mc-task-agent.chat');
+  assert.equal(shown(new DisplayedScene(),player),player.text);
+});

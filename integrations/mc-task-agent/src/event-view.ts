@@ -94,13 +94,14 @@ function localEntities(value:string):string {
       '「$1」（协议类型：$2）(敌意待核#$3)')
 
     .replace(mobName,'$3 Lv$1 HP$2')
+    .replace(/(\d+(?:\.\d+)?) 格附近的([^，。]+?)（entityId=(\d+)）/gu,'$1格附近$2#$3')
     .replace(/（entityId=(\d+)）/gu,'#$1')
     .replace(/（entityId=(\d+)，生命 ([\d./]+)）/gu,'#$1 HP$2')
     .replace(/「([^」\n]+)」（协议类型：([^）\n]+)）（敌对种类，攻击意图未确认，entityId=(\d+)，名字「\1」，UUID=[a-fA-F0-9-]*…$/gu,'「$1」（协议类型：$2）(敌意待核#$3)…')
     .replace(/（敌对种类，攻击意图未确认，entityId=/gu,'（敌意待核#')
     .replace(/([东西南北])边(上方|下方)? (\d+(?:\.\d+)?) 格(?:附近)?有/gu,'$1$2$3格 ')
     .replace(/外观非身份#/gu,'外观未核#')
-    .replace(/掉落物：/gu,'掉落 ');
+    .replace(/掉落物：/gu,'掉落 ')
 }
 
 function travelHint(value:string) {
@@ -131,15 +132,21 @@ function compactPart(key:string,value:string,delta:boolean):string {
       .replace(/，备注:[^\n]*?(?=；[A-Za-z0-9_.-]+\((?:在线|离线)|\n|$)/gu,'…')
       .replace(/\(在线\)：/gu,'：').replace(/熟悉(\d+)\/100，好感(-?\d+)/gu,'熟$1/好感$2');
   }
-  if(key==='ownBase')return value.split('清理改造自家区域时：')[0]!;
+  if(key==='ownBase')return value.split('清理改造自家区域时：')[0]!
+    .replace(/^\[(?:本人)?自建基地\/结构\] 当前位于\/靠近你自己的建筑区域：周边自建账本 /u,'[附近自建账本] ');
   if(key==='life')return localEntities(value);
   if(key==='travelOptions')return travelHint(value);
   if(key==='place')return value.replace(/^生物群系：/u,'').replace('，脚下是',' 脚下').replace('，站在格 ',' @')
     .replace('，主世界，世界 minecraft:overworld。',' 主世界 ')
+    .replace(/@\((-?\d+), (-?\d+), (-?\d+)\) 主世界 /gu,'@($1,$2,$3) 主世界 ')
     .replace('我站着没动，面朝','静止朝').replace('我正原地作业，面朝','原地作业朝')
     .replace(/我正朝([东南西北]{1,2})走着，面朝\1。/gu,'向$1走。');
-  if(key==='body')return value.replace(/（生命 ([\d./]+)）/u,' HP$1').replace(/（饥饿 ([\d./]+)）/u,' 饥饿$1');
+  if(key==='body')return value
+    .replace(/^(?:快撑不住了|伤得不轻|受了一点伤)（生命 ([\d./]+)），(?:饿了|快饿坏了)（饥饿 ([\d./]+)）。$/u,'HP$1 饥饿$2')
+    .replace(/（生命 ([\d./]+)）/u,' HP$1').replace(/（饥饿 ([\d./]+)）/u,' 饥饿$1')
+    .replace(/^(?:还算精神|受了点伤|快撑不住了|伤得不轻) (HP[\d./]+)，(?:饿了|快饿坏了|有点饿) (饥饿[\d./]+)。$/u,'$1 $2');
   if(key==='queue')return value.replace('手上没有在做的事','空闲').replace('后面没有排着的了','无排队')
+    .replace(/,我在 \((-?\d+), (-?\d+), (-?\d+)\)/gu,' @($1,$2,$3)')
     .replace('正在做任务#','进行#').replace('后面排着 ','排队 ').replace('整单已跑','整单')
     .replace(/去水平坐标 /gu,'水平').replace(/去坐标 /gu,'到')
     .replace(/「([^」;]+)」\(第 1\/1 步:\1,已跑 (\d+)s\)/gu,'「$1」$2s')
@@ -159,6 +166,7 @@ function compactPart(key:string,value:string,delta:boolean):string {
 
 function compactStep(text:string):string {
   return text.replace('本次只满足水平接近条件，高度未作为到达条件','仅水平到达，未核高度')
+    .replace(/^(到了 )\((-?\d+), (-?\d+), (-?\d+)\)/u,'$1($2,$3,$4)')
     .replace('沿现有通路到达，未挖掘或垫脚','未挖未垫')
     .replace(/本次满足目标 (\([-\d,. ]+\)) 的 (\d+) 格邻域条件，未精确站上目标格；精确站位用 exact:true/gu,'$1的$2格邻域，非精确站位')
     .replace('目标那一格站不进人:它和四周都被方块占着','目标不可站，周围均被占')
@@ -167,9 +175,14 @@ function compactStep(text:string):string {
     .replace(/目标附近有能容身的空位 (\([-\d,. ]+\))，但脚下缺少支撑；没有核实到该高度可站立的落点/u,'$1 缺支撑，未验落脚')
     .replace('高度未知且只需水平接近时用二维 [x, z]；要精确站上地表，先核对实际脚部高度','水平用[x,z]，精确先核脚部Y')
     .replace(/;探路到 (\([-\d,. ]+\)):\n以下仅为路径试算，未执行；步数是规划路点数，不是实际已走步数。是否移动以身体位置与原生终态为准。/u,'；试算$1未执行')
+    .replace(/;仅水平到达，未核高度;未挖未垫/gu,'，仅水平，未验高，未挖垫')
     .replace('，一次应只消耗一个；饥饿','；饥饿')
     .replace('先核对当前背包、主手和饥饿读数，不重复使用结果未知的食物','查背包/主手/饥饿，勿盲重吃')
     .replace('先核对当前条件、可见目标或可达入口，避免照原参数再试。','条件不变勿重试。')
+    .replace(/前方为长距离水路（已观测连续水面约 (\d+) 格且延伸至视野边缘），/gu,'连续水面约$1格至视野边缘，')
+    .replace('不要空身直接下水硬游。你随身已有 ','勿硬游。已带')
+    .replace('，无需再造船；先走到水边干燥岸点 ','，勿再造。先到干岸')
+    .replace('当前无船且随身木料不足（无足够同木种木料）','无船且同种木料不足')
     .replace('不要空身用 goto 下海硬游，请先沿陆路寻找木材造船、改沿干岸绕行；如确需下水涉险请显式使用 swim。','先岸上造船/绕岸。冒险下水用 swim。');
 }
 
@@ -204,6 +217,21 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
       .replace('按已同步物品和当前注册表识别，随身常规口粮 ','随身常规口粮')
       .replace('原料和未知物品不算现成口粮；没有自动代选危险或特殊食物。请结合当前任务、食物帮助与现场选择进食或补给。原任务仍保留；需要插入短行动时用 afterCheckpoint，不要为了查看状态撤销赶路，也不要把受理当成吃到了。','原料未计，风险/特殊未自动选。保留原任务，插入用afterCheckpoint，受理≠进食。')
       .replace('个进食未确认，已暂停自动使用；命名变体未扣减时不能仅凭饥饿变化重试。请核对背包，优先换用其他口粮或补给。','个进食未确认已暂停，未扣减勿重试，查包换食物。')});
+    if (/^生命 [\d./]+，饥饿 [\d./]+，包里的食物：/u.test(body)) {
+      return one({text:body.replace('包里的食物：','随身')
+        .replace('原版风险参考：河豚原版必定附加中毒 II 60 秒、饥饿 III 15 秒和反胃 I 15 秒；不能当作普通安全生鱼，原版没有可消毒的熟河豚配方。','原版河豚必定中毒II 60s、饥饿III和反胃I各15s，无熟制消毒配方')});
+    }
+    if (/^位置突然变了:从 \(-?[\d.]+, -?[\d.]+, -?[\d.]+\) 更新到 \(-?[\d.]+, -?[\d.]+, -?[\d.]+\),相差 [\d.]+ 格。/u.test(body)) {
+      return one({text:body.replace('位置突然变了:从 ','服务端移位 ').replace(' 更新到 ','→')
+        .replace('这是服务端位置更新，原因与发起者未由此事件确认；可能是自己发起的移动/传送，也可能是外部影响，须对照原动作与服务端回执。','原因和发起者未知，核对原回执。')});
+    }
+    if (/^\[(?:旅途发现|水路交通复核|旅途进度) journey:[\d:]+｜采样 [\dT:Z.-]+\] /u.test(body)) {
+      return one({text:body
+        .replace('这些线索不证明村庄边界、入口可达或探索已完成。','边界、可达及完成待核。')
+        .replace('【P1 高价值发现】赶路时可主动权衡是否值得停下来看：若选择顺路短途探索（如查看村庄/箱子/遗迹），用 mc_do 的 queue:"afterCheckpoint" 插入一小段；安全落脚后让位，之后按原任务ID自动续程。若当前目标更紧迫，可记下坐标继续赶路；不要用 stop/now 撤掉原旅途，也不要把这些线索当成新的强制目标。','P1 可选顺路探查用 mc_do queue:"afterCheckpoint" 落脚后插入再续程，或记下继续，勿stop/now撤原程。')
+        .replace('这是局部接触水的实测，不证明整段海域可通航。当时 goto 正在游泳，不会自动造船或驾驶。先核对现在的乘坐与附近船，已乘船就继续 ride.to，能复用先复用。','局部触水≠全程可航。当时goto在游，不能造船或开船。先核对乘坐和附近船，优先复用，已乘用ride.to。')
+        .replace('也可 mc_options {"intent":"water"} 读取现有船、材料和工具或 mc_script routine:{op:"read",id:"boat_trip"} 读取放船→上船→分段驾驶流程。','查 mc_options water 或 mc_script boat_trip。')});
+    }
     if (m.queryNotice===true) {
       const compact=readNotice(body);
       if (compact) return one({text:compact});
@@ -222,12 +250,12 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
   }
   if (e.type===OBSERVATION && m.idleReadinessCue) return one({text:body
     .replace(/最近未完成的原生动作 ([a-f0-9]{8})-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:([1-9]\d*)。现场条件没有改善时，避免原样重试。/u,'上次#$2 @$1未完成，条件未变勿重试。')
-    .replace(/^当前无执行中或排队的身体任务，距首次空闲采样约 ([^。]+)。若现场仍适合，可以按现有计划和授权继续下一步。/u,'空闲约$1，按当前授权和现场判断。')
-    .replace('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。','按最新回执续未完成部分，参数错当轮纠正，尊重停止与等待。')});
+    .replace(/^当前无执行中或排队的身体任务，距首次空闲采样约 ([^。]+)。若现场仍适合，可以按现有计划和授权继续下一步。/u,'空闲约$1，按现况和授权。')
+    .replace('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。','按回执纠错续做，遵守暂停和等待。')});
   if (e.type===SYSTEM && m.systemState===true && pack) {
     const packet=record(m.systemProjection);
     if(typeof packet.text==='string' && packet.text.length>0 && packet.text.length<=900 &&
-        /^\[MC 系统\] MC_(?:RPG|COMMUNICATION|WAYPOINT_LIST|WAYPOINT_RESULT) \{/u.test(body)) {
+        /^\[MC 系统\] MC_(?:RPG|COMMUNICATION|WAYPOINT_LIST|WAYPOINT_RESULT|PROTECTION) \{/u.test(body)) {
       return one({text:packet.text,...(typeof packet.key==='string'?{key:packet.key}:{}),
         ...(typeof packet.at==='number'?{at:packet.at}:{})});
     }
@@ -239,10 +267,79 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
   if (e.type===OBSERVATION || (e.type===SYSTEM && m.systemState===true)) return one({text:body});
 }
 
+
+/** Compare only stamped fields of the same live connection. Keep safety,
+ * provenance, progress, blockers and every changed coordinate in the delta.
+ * A returned string is only a view. The cache always holds the original. */
+function sceneDelta(key:string, full:string, old:string):string {
+  if (key==='state:goals' && full.startsWith('[意图待核] 目标:#') && old.startsWith('[意图待核] 目标:#')) {
+    const [row,...extra]=full.split('\n'), prev=old.split('\n')[0]!;
+    const now=row!.split(' · '), before=new Set(prev.split(' · '));
+    // Only a complete inactive label that is still present on the versioned
+    // board can be redundant. Never elide blockers, new revisions or free text.
+    const board=now.find(s=>/^#\d+ v\d+当前(?: #\d+ v\d+[候阻])*$/u.test(s));
+    if(!board)return full;
+    const kept=now.filter(line=>{
+      const id=/^(#\d+ v\d+) [^#\n]+$/u.exec(line)?.[1];
+      return !id || !before.has(line) || !(board.includes(' '+id+'候') || board.includes(' '+id+'阻'));
+    });
+    const current=now[0]!;
+    if (current===prev.split(' · ')[0] && /^\[意图待核\] 目标:#\d+ v\d+ .+ 里程碑:\d+\/\d+ 下一步:\S/u.test(current)) {
+      kept[0]=current.replace(/^(\[意图待核\] )目标:(#\d+ v\d+) .+? 里程碑:(\d+\/\d+) 下一步:/u,'$1$2 $3 续:');
+    }
+    return [kept.join(' · '),...extra].join('\n');
+  }
+  if(key==='state:companions' && full.startsWith('[伙伴现况]') && old.startsWith('[伙伴现况]')) {
+    // Staleness changes are not sightings. Keep names, identity, timestamps,
+    // location and status on the first sample. Preserve new witnesses.
+    const tag='\n[伙伴旧采样]\n', a=full.split(tag),b=old.split(tag);
+    if(a.length===2 && b.length===2 && (a[1]===b[1] || a[1]!.includes('（历史）')) &&
+       a[1]!.replace('（历史）','')===b[1]!.replace('（历史）',''))return a[0]+ '\n旧采样未变，非现况。';
+  }
+  if (key==='state:place') {
+    const place=/^([^\n]+ 脚下[^\n@]+) @\(-?\d+,-?\d+,-?\d+\) 主世界 /u;
+    const terrain=place.exec(full)?.[1];
+    if(terrain && place.exec(old)?.[1]===terrain) return '地形同前'+full.slice(terrain.length);
+  }
+  if (key==='state:travelOptions' && full.startsWith('[水路候选]') && old.startsWith('[水路候选]')) {
+    const advice='goto不驾船，详查mc_options water。';
+    let text=full.endsWith(advice)&&old.endsWith(advice) ? full.slice(0,-advice.length) : full;
+    const boat=/核权\+空位后近身ride boat entityId:(\d+)，收自有空船勿pickup，站稳留包位，眼≤3脚≤4.5，单独ride recover:true核入包，近身一次受阻即停。$/u.exec(text);
+    if(boat && old.includes(boat[0]) && text.includes('boat#'+boat[1]+' ')) {
+      text=text.slice(0,boat.index)+'收船条件同前，勿重复。';
+    }
+    const land='站稳造船，窄流可游。';
+    if (text.includes(land) && old.includes(land) && text.includes('水中不能放台造船，已知干岸')) {
+      text=text.replace('水中不能放台造船，已知干岸','上岸造船，干岸').replace(land,'。');
+    }
+    return text || full;
+  }
+  if (key==='state:explorationPulse' && full.startsWith('[探索] ') && old.startsWith('[探索] ')) {
+    const tag='；八向';
+    const start=full.indexOf(tag);
+    if(start>0 && full.endsWith('路线未验。') && old.endsWith(full.slice(start)))return full.slice(0,start)+'；前沿同前，路线未验。';
+  }
+  return full;
+}
+
 /** One short-lived baseline per World instance, only for generated scene
  * readings. No chat, task receipts, untyped text or command acknowledgements.
  * Handoff, transition and expiry invalidate it before any subsequent comparison. */
 export class DisplayedScene {
+  private delivered?: {scope:string; label:string; at:number};
+  /** Use a short label only after the same, trusted scope was actually shown.
+   * Respect original labels on world/connection changes and every 90 seconds. */
+  label(view:View, label:string) {
+    const meta=view.e.meta, at=Date.parse(view.e.ts??'');
+    if(!meta?.bodyRun || !meta.contextScope || !meta.world || !Number.isFinite(at)){
+      this.delivered=undefined;
+      return label;
+    }
+    const prior=this.delivered;
+    if(prior && prior.scope===view.scope && prior.label===label && at>=prior.at && at-prior.at<90_000)return '[MC] ';
+    this.delivered={scope:view.scope,label,at};
+    return label;
+  }
   private scope?:string;
   private fields=new Map<string,{text:string,at:number}>();
   private sampled=0;
@@ -250,6 +347,7 @@ export class DisplayedScene {
   private details=new Map<string,{text:string;at:number}>();
   reset(){
     this.scope=undefined;
+    this.delivered=undefined;
     this.fields.clear();
     this.sampled=0;
     this.lastBlock=undefined;
@@ -327,13 +425,9 @@ export class DisplayedScene {
         reduced=true;
       } else {
         const full=part.text;
-        if(prior && at-prior.at<150_000 && part.key==='state:companions' && meta.serverPack==='qiandengji') {
-          const tag='\n[伙伴旧采样]\n';
-          const previous=prior.text.indexOf(tag), current=full.indexOf(tag);
-          if(previous>0 && current>0 && full.slice(current)===prior.text.slice(previous)) {
-            part.text=full.slice(0,current)+'\n旧采样未变，非现况。';
-            reduced=true;
-          }
+        if(prior && at-prior.at<150_000 && (part.key!=='state:companions'||meta.serverPack==='qiandengji')){
+          part.text=sceneDelta(part.key,full,prior.text);
+          if (part.text!==full) reduced=true;
         }
         this.fields.set(part.key,{text:full,at:part.text===full?at:prior!.at});
       }
@@ -366,9 +460,9 @@ export function projectMinecraftBatch(events: readonly ProjectableEvent[], histo
       latest.set(key,part);
     }
   }
-  let lastScope='';
+  let lastScope='',lastLabel='';
   for (const v of views) {
-    if(!v){history?.reset();lastScope='';continue;}
+    if(!v){history?.reset();lastScope='';lastLabel='';continue;}
     history?.apply(v);
     const remaining=v.parts.filter(p=>!p.omit);
     if (!remaining.length) { changes.set(v.e.cursor,null); continue; }
@@ -376,10 +470,16 @@ export function projectMinecraftBatch(events: readonly ProjectableEvent[], histo
     // key may be shortened only when metadata agrees with the printed one.
     const label=v.e.meta?.world==='minecraft:overworld' && v.prefix.endsWith(' · minecraft:overworld] ')
       ? v.prefix.replace('[Minecraft · ','[MC ').replace(' · minecraft:overworld] ',' · overworld] ') : v.prefix;
-    const prefix=v.scope===lastScope?'[MC] ':label;
+    const prefix=v.scope===lastScope && lastLabel===label?'[MC] ':history?.label(v,label) ?? label;
     const body=(v.header ? v.header+'\n':'')+remaining.map(p=>p.text).join('\n');
-    if (prefix+body!==v.e.text) changes.set(v.e.cursor,prefix+body);
+    // Keep the source unambiguous without repeating the producer name twice.
+    const output=prefix==='[MC] ' && v.e.meta?.systemState===true && v.e.type===SYSTEM && /^\[MC (?:插件|系统)\] /u.test(body)
+      ? body
+      : prefix==='[MC] ' && v.header && body.startsWith('[当前现场·变化]\n')
+      ? '[MC现场变化]\n'+body.slice('[当前现场·变化]\n'.length) : prefix+body;
+    if (output!==v.e.text) changes.set(v.e.cursor,output);
     lastScope=v.scope;
+    lastLabel=label;
   }
   return changes;
 }
