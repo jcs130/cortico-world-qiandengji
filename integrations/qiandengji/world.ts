@@ -124,7 +124,7 @@ export const MYMC_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [...MINE
 })), {
   name: 'mymc_skills',
   tags: ['read'],
-  description: 'Read this connection\'s observed native available profession spells, common spells, learnable nodes and prepared click skill; pass id for its membership and any historical detail. Current details and conditions use mymc_query skills.info; mymc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mymc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.',
+  description: 'mymc_skills {} lists observed profession spells, common spells, learnable nodes and prepared click skill. Check membership, e.g. mymc_skills {"id":"flight"}. Current details and conditions use mymc_query skills.info; mymc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mymc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.',
   parameters: { type: 'object', properties: { id: { type: 'string', description: 'Optional stable spell ID, e.g. flight or frostnova.' } }, required: [] },
 }, {
   name: 'mymc_guide',

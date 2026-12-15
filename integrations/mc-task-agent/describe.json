@@ -5940,7 +5940,7 @@
     },
     {
       "name": "mc_skills",
-      "description": "Read this connection's observed native available profession spells, common spells, learnable nodes and prepared click skill; pass id for its membership and any historical detail. Current details and conditions use mc_query skills.info; mc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.",
+      "description": "mc_skills {} lists observed profession spells, common spells, learnable nodes and prepared click skill. Check membership, e.g. mc_skills {\"id\":\"flight\"}. Current details and conditions use mc_query skills.info; mc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.",
       "parameters": {
         "type": "object",
         "properties": {
