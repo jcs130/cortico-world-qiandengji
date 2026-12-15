@@ -23,10 +23,10 @@ import { PositionVoiceBindings } from './voice-speaker-binding.ts';
 import { NumenNearbyJoin, type NumenNearbyMessage } from './numen-nearby.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
-import { hasExecutionFeedbackContext } from 'agent-mc-world/context';
+import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-world/context';
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
-import { companionFields, companionPayload, companionTerminology, censusLine, presentCensus } from './companion-view.ts';
+import { companionFields, companionPayload, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
 import { QIANDENGJI_COMPANIONS_TOOL, MaidState, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
 import { createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
@@ -217,6 +217,11 @@ protected readonly trialSearch = new TrialSearchState();
     const native=await super.queryServer(args,signal);
     const display=native.data&&presentCensus(native.text,native.data);
     const result:ToolOutcome=display?{...native,...display}:native;
+    if(args.query==='journal'&&!result.failed&&result.data?.phase==='replied'&&!result.data.reused){
+      const who=this.cooperationIdentity();
+      const note=who&&this.cooperationParty?.intent.journalHint(result.data.reply,who.uuid,Date.now());
+      if(note)return {...result,text:note+' '+result.text};
+    }
     if(args.query==='party.status'&&!result.failed&&result.data?.phase==='replied'){
       const reply=result.data.reply,who=this.cooperationIdentity();
       const recent=who&&this.cooperationParty.recentlyGathered(who.scope,Date.now());
@@ -854,7 +859,18 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         }))return;
       }
     }
-    if(type==='minecraft.chat'&&feedback?.kind==='server-message'&&!args[4])args[1]=censusLine(text);
+    if(type==='minecraft.chat'&&feedback?.kind==='server-message'&&(!args[4]||args[4]==='server-extension')&&
+       typeof body!=='string'&&!options?.meta?.senderUuid&&!options?.meta?.uname&&
+       (options?.meta?.channel===undefined||options.meta.channel==='system')&&hasExecutionFeedbackContext(text,feedback)){
+      const shown=companionNotice(censusLine(text));
+      if(shown!==text){
+        // The host verifies the exact text before condensing a party packet.
+        // Bind that view only after validating the original; keep its hash too.
+        args[1]=shown;
+        args[3]={...options,meta:{...options?.meta,serverOriginalSha256:feedback.originalSha256,
+          executionFeedback:executionFeedbackContext(shown)}};
+      }
+    }
     super.emit(...args);
   }
   private playerQueries?: { uuid: string; scope:string; definitions: typeof QIANDENGJI_SERVER_QUERIES };
@@ -871,7 +887,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   protected override combatHealingUrgent(bot: Bot) { return this.selfHealAvailable && this.combatSpells.wantsHeal(bot.health ?? 0); }
   private lastEntryDenial?:{scope:string;note:string;at:number};
   private companionSeatIssue(text:string,to:unknown){
-    if(!/入队|进队|加入.*队伍|队友|玩家/u.test(text))return;
+    if(!/入队|进队|加入.*队伍|队友|玩家|委托/u.test(text))return;
     const known=this.maids?.summary?.();
     if(!known?.length)return;
     const players=Object.keys(this.bridge?.bot?.players??{}).map(name=>name.toLowerCase());

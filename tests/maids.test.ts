@@ -682,3 +682,20 @@ it('publishes one companion tool and reads a legacy packet without leaking imple
   expect(readServerGuide('companions').text).not.toMatch(/mc_maids|maidId|女仆/);
   expect(readServerGuide('maids')).toEqual(readServerGuide('companions'));
 });
+
+it('projects only verified system notices and binds both original and displayed content',()=>{
+  const f=maidSpeechFixture();
+  const raw='[MC 系统] [女仆·恢复] Example 已再次确认原UUID存活；观察于 2026-01-02，不是实际复活时间。当前状态用 /qdmaid context '+id+' 查询；勿按旧墓碑重复复活。';
+  const original=executionFeedbackContext(raw);
+  try{
+    f.emit(raw,original);
+    const out=(f.pushEvent.mock.calls as unknown as [{text:string;meta:Record<string,unknown>}][])[0][0];
+    expect(out.text).toContain('[伙伴·恢复]');
+    expect(out.meta.serverOriginalSha256).toBe(original.originalSha256);
+    expect(out.meta.executionFeedback).toEqual(executionFeedbackContext(out.text));
+    f.emit(raw,executionFeedbackContext('another source'));
+    expect(f.pushEvent).toHaveBeenLastCalledWith(expect.objectContaining({text:raw}),expect.anything());
+    (f.engine as any).emit('minecraft.chat',raw,false,{meta:{channel:'public',chatBody:raw,executionFeedback:original}});
+    expect(f.pushEvent).toHaveBeenLastCalledWith(expect.objectContaining({text:raw}),expect.anything());
+  }finally{f.dispose();}
+});
