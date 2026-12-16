@@ -139,6 +139,10 @@ test('exposes mixed retrieval, structured memory, and exact method promotion in 
   assert.match(memory.description, /action:"remember".*kind, summary, content, source.*top level/u);
   assert.match(memory.description, /action:"revise".*id\+expectedRevision/u);
   assert.match(memory.description, /agent_note.*user_report.*hypothesis/u);
+  assert.match(memory.description, /action:"revise".*(?:four|四项).*id\+expectedRevision/iu);
+  assert.match(memory.description, /user_report.*speaker (?:AND|和) reference/u);
+  const act=worldTools.find(tool=>tool.name==='mc_do')!;
+  assert.match(act.description, /steps.*skill.*standalone explore/u);
   assert.match(params('mc_script'), /"promote"/u);
   assert.match(params('mc_script'), /"candidates"/u);
   assert.equal(tools.filter(tool => tool.name === 'mc_choose').length, 1);

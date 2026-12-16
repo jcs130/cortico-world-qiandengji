@@ -168,6 +168,7 @@ describe('服务器玩法按需资料', () => {
     for (const topic of ['missing', '../ENV_PROMPT', '../../package.json', '', null, 1, ['trial'], { id: 'trial' }]) {
       const outcome = readServerGuide(topic);
       expect(outcome.failed).toBe(true);
+      expect(outcome).toMatchObject({data:{status:'invalid_arguments',code:'arguments.guide_topic',executed:false}});
       expect(outcome.text).toContain(serverGuideIndex());
       expect(outcome.text).not.toContain('packageManager');
     }

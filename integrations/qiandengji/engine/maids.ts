@@ -30,10 +30,22 @@ parameters.properties.playerWindowSlot={type:'integer',minimum:9,maximum:44,
 export const QIANDENGJI_COMPANIONS_TOOL:Omit<ToolDef,'handler'>={...COMPANION_TOOL,parameters,
   readOnlyCall: args => maidReadAction(args.action,args),
   description:'伙伴与玩家分开。list 查自己的伙伴，nearby 找附近伙伴。context、inventory、tasks 读取现状。follow、stay、sit、recall、chat 等写操作要用查到的 companionId 和已保存的唯一 requestId（1–48 位英文字母、数字、下划线或短横线）。已发或结果不明时，只用 receipt 加原 companionId、operationId（原 requestId）核实，勿重发。follow 是让伙伴跟我走。我要去伙伴身边时查 nearby 或 context 核实同世界的当前位置，再用 goto。 '
-    +'chat 由伙伴实际回应。排队、pending 或 unknown 不能当作已答复。transfer put 要用本人窗口槽 playerWindowSlot（主包 9–35、快捷栏 36–44），先用 mc_bag {detail:"slots"} 核对。'
+    +'chat 仅传 action:"chat"、companionId、requestId、text（1–140 字纯文本）。nearby 不传半径。pending 或 unknown 不能当作已答复。transfer put 要用本人窗口槽 playerWindowSlot（主包 9–35、快捷栏 36–44），先用 mc_bag {detail:"slots"} 核对。'
     +'先查 workshop 的工位、配方、单次产出和 currentOrder。确认支持后再 make。任务、交谈、背包和恢复说明见 mc_guide topic:companions。'
     +' 农务从 tasks 选有权限的地块。inventoryAccess 区分可用容量与空槽。equip 交换装备后查 inventory。make 每条连接每个 requestId 只排一次，断线后仍以原 operationId 加 operationAction:make 查 receipt，核对 status、goalCompleted、实物数量和库存。'
     +'未加载不代表死亡，不自动重建。附近直呼名字时按 context.conversation 的范围和频道交谈。brain 无 choice 只读，选择已观测的模式是写操作。伙伴操作不用公屏或 mc_cast 代发。'};
+
+/** Local validation only. A command handed to a transport can still arrive. */
+export function companionInputHint(args:Record<string,unknown>,error:unknown):string {
+  const message=companionTerminology(error instanceof Error ? error.message : String(error));
+  const prefix='伙伴操作未提交。';
+  if (args.action==='nearby') return prefix+'附近查询只需 {"action":"nearby"}，由服务器决定范围。';
+  if (args.action==='receipt') return prefix+'receipt 要传原 companionId 和原 operationId（写入时的 requestId），可补原 operationAction。';
+  if (message.includes('exact companionId')) return prefix+'companionId 必须是 list 或 nearby 实查的完整伙伴 UUID。';
+  if (args.action==='chat') return prefix+'仅传 action:"chat"、companionId、已保存的唯一 requestId 和 text（1–140 字纯文本）。用 receipt 加原 companionId、operationId 核实已发内容，不要重发。';
+  if (args.action==='context') return prefix+'context 查询只需 action 和实查的 companionId。';
+  return prefix+message;
+}
 
 export function companionInventoryCorrection(args:Record<string,unknown>):string|undefined {
   if(args.action!=='inventory'&&args.action!=='transfer')return;

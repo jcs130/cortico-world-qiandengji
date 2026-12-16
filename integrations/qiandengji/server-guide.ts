@@ -40,13 +40,13 @@ export function serverGuideIndex(): string {
 }
 
 /** Templates remain intact so the World can render them from its current envPromptVars. */
-export function readServerGuide(topic?: unknown): { text: string; failed?: true } {
+export function readServerGuide(topic?: unknown): { text: string; failed?: true; data?: {status:'invalid_arguments';code:'arguments.guide_topic';executed:false} } {
   if (topic === undefined || topic === 'index') return {
     text: `千灯纪玩法索引。资料包 ${QIANDENGJI_PACK.id}@${QIANDENGJI_PACK.version}，维护者资料；用 mymc_guide 的 topic 读取相关全文，规则与命令以当次服务端回执为准。\n${serverGuideIndex()}`,
   };
   if (topic === 'maids') topic = 'companions'; // prior saved guide links
   const entry = MYMC_GUIDE_TOPICS.find((candidate) => candidate.id === topic);
-  if (!entry) return { failed: true, text: `玩法主题无效。省略 topic 查看索引，或使用以下主题：\n${serverGuideIndex()}` };
+  if (!entry) return { failed: true, data:{status:'invalid_arguments',code:'arguments.guide_topic',executed:false}, text: `玩法主题无效。省略 topic 查看索引，或使用以下主题：\n${serverGuideIndex()}` };
   const text = readFileSync(new URL(`./guides/${entry.id}.md`, import.meta.url), 'utf8').trim();
   return { text: `# 千灯纪 · ${entry.title}\n\n资料记录来源与操作建议；规则、位置和状态以当前服务端回执为准。\n\n${text}` };
 }

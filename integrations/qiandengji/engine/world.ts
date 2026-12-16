@@ -31,7 +31,7 @@ import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
 import { companionFields, companionPayload, companionReadText, companionItemReadout, companionSearchText, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
-import { QIANDENGJI_COMPANIONS_TOOL, MaidState, verifiedModeReceipt, dialogueWaitMs, companionInventoryCorrection, lastObservedCompanionSlot, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
+import { QIANDENGJI_COMPANIONS_TOOL, MaidState, verifiedModeReceipt, dialogueWaitMs, companionInputHint, companionInventoryCorrection, lastObservedCompanionSlot, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
 import { commandForCompanion, createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
 import { type MinecraftWorldOptions, type IdentityObservation } from 'agent-mc-world/extension';
@@ -1206,12 +1206,13 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       native = maidArguments(args);
       entry = maidCommand(native);
     } catch(error) {
+      const invalid={status:'not_dispatched',code:'arguments.companion',reason:'invalid_arguments',
+        sent:false,terminal:true,retryable:false,goalCompleted:false};
       const fix=companionInventoryCorrection(args);
       if(fix){
         const slot=this.recentTakeEvidence(args);
         const evidence=slot?`上次实查 slot=${slot.slot} 有 ${slot.item}×${slot.count}，库存会变，取放前核对。`:'';
-        return {text:evidence+fix,failed:true,data:{status:'not_dispatched',reason:'invalid_arguments',
-          goalCompleted:false,...(slot?{lastObservedSlot:slot}:{})}};
+        return {text:evidence+fix,failed:true,data:{...invalid,...(slot?{lastObservedSlot:slot}:{})}};
       }
       if(error instanceof Error&&error.message==='writes require a retained requestId'){
         // The wire validator also rejects a malformed optional ID on reads.
@@ -1221,9 +1222,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           : (args.action==='recall'?'召回会让伙伴移到身边。':'')+
             '只看状态用 context。确需执行时传 companionId，并提前保存本次写操作的唯一 requestId（1–48 位英文字母、数字、下划线或短横线）。有过提交或结果不明时，用 receipt 加原 companionId 和 operationId（原 requestId）查询，勿重发。';
         return {text:'伙伴 '+String(args.action)+' 未提交。'+detail,
-          data:{status:'not_dispatched',reason:'invalid_request_id',goalCompleted:false},failed:true};
+          data:{...invalid,code:'arguments.companion_request_id',reason:'invalid_request_id'},failed:true};
       }
-      return {text:companionTerminology(String(error)),failed:true};
+      return {text:companionInputHint(args,error),data:invalid,failed:true};
     }
     const port = this.maidPort, bot = this.bridge?.bot;
     if (!port || !bot) return {text:'伙伴接口未连接，请连接后按原编号查询。',failed:true};
@@ -1234,7 +1235,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     this.companionBagRead=undefined;
     const previous = this.maidWrites.get(entry.requestId);
     if (previous && previous.entry.command !== entry.command) {
-      return {text:'requestId 已用于不同操作，请查原 operationId 的回执。',failed:true};
+      return {text:'requestId 已用于不同操作，本次未提交。请用 receipt 加原 companionId 和 operationId 查原回执，勿重发。',
+        data:{status:'not_dispatched',code:'request_id_conflict',previousRequest:'preserved',
+          sent:false,terminal:true,retryable:false,goalCompleted:false},failed:true};
     }
     const mode = isCompanionMode(entry.action);
     if (previous && (entry.order || ((mode || entry.action === 'chat') && previous.submission !== 'not_dispatched'))) return this.maidSubmission(previous,undefined,true);
@@ -1298,12 +1301,22 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
 
     if (entry.action === 'chat') {
-      write.submission = 'unknown';
+      write.submission = 'dispatching';
+      delete write.reason;
       write.chatScope=this.dialogueScope(bot);
+      let attempted=false;
       try {
-        const result = await this.paceConnectedCommand(bot, ctx.signal, () => { bot.chat(commandForCompanion(entry,port.companionFields)); return null; });
+        const command=commandForCompanion(entry,port.companionFields);
+        const result = await this.paceConnectedCommand(bot, ctx.signal, () => {
+          if (ctx.signal?.aborted || this.maidPort !== port || this.maidWrites.get(entry.requestId) !== write
+              || write.chatScope !== this.dialogueScope(bot))
+            return {failed:true as const,text:'连接已更换或请求已取消。'};
+          attempted=true;
+          bot.chat(command);
+          return null;
+        });
         if (result?.failed) {
-          write.submission = 'not_dispatched';
+          write.submission = attempted ? 'unknown' : 'not_dispatched';
           write.reason = result.text;
           return this.maidSubmission(write, result);
         }
@@ -1315,10 +1328,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         const hint=bot===this.bridge?.bot&&this.cooperationIdentity()
           ?this.cooperationParty?.intent.companionChat(native.text,Date.now(),this.progressHere()?.cooperation()?.companionWitness!==undefined):undefined;
         return this.maidSubmission(write, { text: '已提交对话指令，尚未确认送达伙伴。'+(hint??'') });
-      } catch (error) {
-        write.submission = 'not_dispatched';
-        write.reason = String(error);
-        return this.maidSubmission(write, { text: `伙伴对话指令发送失败：${String(error)}`, failed: true });
+      } catch {
+        // No blind retry after the packet may have left. Preserve the original
+        // request key for the read path, even on an exception after bot.chat.
+        write.submission=attempted ? 'unknown' : 'not_dispatched';
+        write.reason=attempted ? 'transport_result_unknown' : 'dispatch_cancelled';
+        return this.maidSubmission(write,{text:attempted ? '伙伴对话发送结果未知，请按原编号核实。' : '伙伴对话未发出。',failed:true});
       }
     }
     let step:SkillCall;
@@ -1537,7 +1552,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       ? (duplicate ? '同一请求未重发。' : '') + '查询成功不等于对话送达，认准 data.status。'
       : '队列受理、发送和制作完成分别核对。';
     const next = status === 'dispatching'
-      ? '原编号正在等候发送，无需重发或查询服务端。'
+      ? (duplicate?'同一请求未重发。':'') + '原编号正在等候发送，无需重发或查询服务端。'
       : status === 'not_dispatched'
       ? (mode ? '伙伴模式未提交，请核对原连接与失败原因。' : chat ? '未提交对话。先核对连接与失败原因。' : '未进入身体队列。请根据原因处理；能力未知时先查 workshop。')
       : `${advice}用 mc_companions {action:"receipt",companionId:"${entry.maidId}",operationId:"${entry.operationId}",operationAction:"${entry.action}"} 查询原结果，保留原 ID。`;
