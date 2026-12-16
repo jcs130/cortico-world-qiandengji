@@ -72,12 +72,77 @@ function destinationIndex(text:string) {
   }
 }
 
+// Only display verified field shapes. The raw packet is still required for
+// settlement, progress and rescue checks. Never coalesce different arena runs,
+// revisions, recipients, life transitions or changing mob counts.
+function dungeonStatus(text:string) {
+  const fields=text.slice('[MC 系统] MC_DUNGEON status '.length).split(' ');
+  const slots='participant selfState globalActive globalState startAvailability canStart activityType activityLabel globalDifficulty challengeTier selectedDifficulty difficultyMode recommendedDifficulty adventurerRank globalFloor maxFloor selfFloor remainingMobs trackedMobs missingMobs outsideMobs downed anomaly searchAdvice lastOutcome lastFloor lastReason lastRunParticipant recipient';
+  const data=new Map<string,string>();
+  for(const token of fields){
+    const m=/^([A-Za-z]+)=([a-zA-Z0-9_:.+\-\p{Script=Han}]{1,96})$/u.exec(token);
+    if(!m||data.has(m[1]!))return null;
+    data.set(m[1]!,m[2]!);
+  }
+  const v=(k:string)=>data.get(k);
+  const active=v('participant')==='true';
+  const keys=(slots+(active?' run revision':'')).split(' ');
+  if(keys.length!==data.size || !keys.every(k=>data.has(k)) ||
+    v('activityType')!=='trial_tower'||v('activityLabel')!=='试炼塔'||
+    !['canStart','lastRunParticipant'].every(k=>['true','false'].includes(v(k)!)) ||
+    v('anomaly')!=='none'||v('downed')!=='false'||v('missingMobs')!=='0'||v('outsideMobs')!=='0'||
+    !['maxFloor','selfFloor','globalFloor','adventurerRank','remainingMobs','trackedMobs','challengeTier','lastFloor'].every(k=>/^\d{1,5}$/u.test(v(k)!)))return null;
+  const history='上次 '+v('lastOutcome')+' 层'+v('lastFloor')+' 原因'+v('lastReason')+' 本人参与='+v('lastRunParticipant');
+  let status:string;
+  if(active){
+    if(v('selfState')!=='participating'||v('globalActive')!=='true'||v('startAvailability')!=='in_progress'||
+      v('canStart')!=='false'||v('selfFloor')!==v('globalFloor')||!Number(v('selfFloor'))||
+      !['preparing','fighting','cleared'].includes(v('globalState')!)||!/^\d+$/u.test(v('revision')!)||
+      !uuidString(v('run')))return null;
+    status='本人参战 run='+v('run')+' revision='+v('revision')+' 全服'+v('globalState')+' 不可开场'
+      +' 同层'+v('selfFloor')+'/'+v('maxFloor')+' 余怪'+v('remainingMobs')+' 追踪'+v('trackedMobs')
+      +' 建议'+v('searchAdvice');
+  }else{
+    if(v('participant')!=='false'||v('selfState')!=='not_participating'||v('globalActive')!=='false'||
+      v('globalState')!=='idle'||v('globalDifficulty')!=='none'||v('searchAdvice')!=='stop_no_active_run'||
+      !['selfFloor','globalFloor','remainingMobs','trackedMobs'].every(k=>v(k)==='0'))return null;
+    status='本人未参战，全服空闲 '+v('startAvailability')+' canStart='+v('canStart')+' 最高层'+v('maxFloor');
+  }
+  return {...(active?{}:{key:'trial:'+createHash('sha256').update(text).digest('hex')}),
+    text:'[试炼塔] '+v('recipient')+' '+status+' 未倒地，失踪/越界计数均0。难度'+v('globalDifficulty')
+      +' 阶'+v('challengeTier')+' 所选'+v('selectedDifficulty')+'('+v('difficultyMode')+') 推荐'+v('recommendedDifficulty')
+      +' 冒险等级'+v('adventurerRank')+'。'+history};
+}
+
+function rescueStatus(text:string){
+  const r=JSON.parse(text.slice('[MC 系统] MC_TRIAL_RESCUE_STATE '.length));
+  const base='schema downed radius seconds instruction active team rescueActive participants rescueEnabled lifeState keepInventory downedTeammates rescueNeeded';
+  if (!r||r.schema!==1 || r.downed!==false || r.rescueNeeded!==false || !Array.isArray(r.downedTeammates)
+    || r.downedTeammates.length || r.keepInventory!==true || r.lifeState!=='alive' || !countValue(r.participants)
+    || r.radius!==4 || r.seconds!==10 || typeof r.instruction!=='string' || !r.instruction || r.instruction.length>320 ||
+    /[\p{Cc}\p{Cf}]/u.test(r.instruction))return null;
+  const key='rescue:'+createHash('sha256').update(text).digest('hex');
+  if (r.active===false && r.team==='' && r.rescueActive===false && r.rescueEnabled===false && r.participants===0 && only(r,base)) {
+    return {key,text:'[救援] 本人未参战，存档点与救援未生效。'+r.instruction};
+  }
+  if (r.active!==true || !plainId(r.team) || r.participants<1 || !only(r,base+
+      ' companionRevivesRemaining companionRescueWindowSeconds companionPresent companionVulnerable companionDefeated companionHealth companionCombatWitnessed')
+    || typeof r.rescueActive!=='boolean' || r.rescueEnabled!==r.rescueActive || typeof r.companionPresent!=='boolean'
+    || r.companionDefeated!==false || typeof r.companionCombatWitnessed!=='boolean'
+    || !countValue(r.companionRevivesRemaining) || !countValue(r.companionRescueWindowSeconds))return null;
+  if (r.companionPresent ? (r.companionVulnerable!==false || !Number.isFinite(r.companionHealth) || r.companionHealth<=0)
+    : ('companionHealth' in r || 'companionVulnerable' in r || r.rescueActive))return null;
+  return {text:'[救援] '+r.team+' 参战'+r.participants+'人 本人存活保包，无人倒地，无需救援，'
+    +(r.rescueActive?'救援开启':'救援未启')+' 4格10秒。伙伴'+(r.companionPresent?'在场 生命'+r.companionHealth+' 不可受伤':'未在场')
+    +' 未战败 参战见证='+r.companionCombatWitnessed+' 复起余'+r.companionRevivesRemaining+'次 窗口'+r.companionRescueWindowSeconds+'秒。'+r.instruction};
+}
+
 // A guild board can deliver dozens of individually locked offers. Keep
 // identifiers, exact lock reasons and advertised rewards. A listing is
 // neither a completion nor a payout. Active and available offers keep all
 // conditions; additional fields and new server formats bypass this rule.
 const lockedOffer = /^\[MC 系统\] (tm_[a-z0-9_]{1,75}) ([^[\]\r\n]{1,45}?) · [^[\]\r\n]{1,512} \[(another_contract_active|completed_once|project_completed|skill_required:[a-z0-9_]{1,64}|profession_required:[a-z0-9_]{1,64}|done_today)\] · 声望\+(\d{1,4}) \/ 绿宝石×(\d{1,4})$/u;
-export function systemStateView(text:string): {key:string;text:string;
+export function systemStateView(text:string): {key?:string;text:string;recap?:string;
     series?:{group:string;header:string;row:string;repeated:string;
       index?:{label:string;lookup:string;id:string;bucket:string}}} | null {
   const lock = text.startsWith('[MC 系统] tm_') && lockedOffer.exec(text);
@@ -114,7 +179,8 @@ export function systemStateView(text:string): {key:string;text:string;
           && typeof r.nextAction==='string' && r.nextAction.length<=480 && !/[\p{Cc}\p{Cf}]/u.test(r.nextAction)) {
         const line=`[委托读数] ${r.task} ${r.phase} ${r.progress}/${r.target}，余${r.remaining}。服务端建议 ${r.nextAction} ${r.command}`;
         // No session id. Merge only exact duplicates with identical instructions.
-        return {key:'market:'+createHash('sha256').update(text).digest('hex'),text:line};
+        return {key:'market:'+createHash('sha256').update(text).digest('hex'),text:line,
+          recap:`[委托读数] ${r.task} ${r.phase} ${r.progress}/${r.target}，余${r.remaining}。建议同前 ${r.command}`};
       }
     } catch { return null; }
   }
@@ -122,30 +188,9 @@ export function systemStateView(text:string): {key:string;text:string;
     return {key:'party',text:text.split('若约好组队试炼且尚未通知')[0]!};
   }
   if (text.startsWith('[MC 系统] MC_TRIAL_RESCUE_STATE ')) {
-    try {
-      const r = JSON.parse(text.slice('[MC 系统] MC_TRIAL_RESCUE_STATE '.length));
-      if (r.schema === 1 && r.active === false && r.downed === false && r.rescueActive === false && r.participants === 0)
-        return {key:'trial-rescue',text:'[救援] 本人未参战，存档点和救援未生效。'};
-    } catch { /* Incomplete packets remain visible. */ }
+    try { return rescueStatus(text); } catch { return null; }
   }
-  if (text.startsWith('[MC 系统] MC_DUNGEON status ')) {
-    const data = new Map(text.trim().split(/\s+/u).slice(4).map(t => {
-      const at = t.indexOf('=');
-      return [t.slice(0,at),t.slice(at+1)];
-    }));
-    const v=(k:string)=>data.get(k);
-    // Active matches, inconsistent diagnostics and unknown protocol versions
-    // always take the detailed path. A previous result is never current proof.
-    if (v('participant') === 'false' && v('selfState') === 'not_participating' &&
-        v('globalActive') === 'false' && v('globalState') === 'idle' && v('downed') === 'false' &&
-        v('anomaly') === 'none' && v('activityType') && v('recipient') &&
-        ['selfFloor','globalFloor','remainingMobs','trackedMobs','missingMobs','outsideMobs'].every(k=>v(k)==='0')) {
-      return {key:'idle:'+v('recipient')+':'+v('activityType'),
-        text:'[副本] '+v('activityType')+' 本人未参战，全服空闲。'+
-          ['startAvailability','canStart','challengeTier','selectedDifficulty','difficultyMode','recommendedDifficulty','adventurerRank','maxFloor',
-            'lastOutcome','lastFloor','lastReason','lastRunParticipant'].filter(k=>v(k)).map(k=>k+'='+v(k)).join(' ')};
-    }
-  }
+  if (text.startsWith('[MC 系统] MC_DUNGEON status ')) return dungeonStatus(text);
   return null;
 }
 
@@ -335,28 +380,71 @@ function tradeView(r:Record<string,unknown>):Display|null {
   return text.length<=900?{text}:null;
 }
 
-function recycleView(r:Record<string,unknown>):Display|null {
-  if(r.schemaVersion!==1 || !uuidString(r.requestId) || r.reason!=='ok'||r.success!==true || r.queryOnly!==true
-    || r.pending!==false || r.currency!=='金币' || r.balanceAvailable!==true || !countValue(r.balance)
-    || r.balanceCommand!=='/mycli trade wallet' || r.walletAlias!=='/mycli arena wallet') return null;
-  const common='schemaVersion requestId action queryOnly success reason item quantity balance pending currency balanceAvailable balanceCommand walletAlias';
-  const account=' 余额'+r.balance+'金币，非待对账 #'+r.requestId;
-  if(r.action==='recycle_list_end' && only(r,common+' page pages total') && r.item===null && r.total===r.quantity
-    && countValue(r.total) && countValue(r.page) && r.page>0 && countValue(r.pages) && r.pages>=r.page)
-    return {text:'[回收清单页尾·只读] 页'+r.page+'/'+r.pages+' 总条目'+r.total+account};
-  if(r.action!=='recycle_list' || !only(r,common+' source slot unitPrice') || r.quantity!==0
-    || !countValue(r.slot) || !countValue(r.unitPrice) || !(r.source==='bag' ? r.slot<=35 : r.source==='chest' && r.slot>=1 && r.slot<=540)) return null;
-  const item=r.item as Record<string,unknown>;
-  if(!item || typeof item!=='object' || !only(item,'id quantity name enchantments damage maxDurability remainingDurability componentHash serializedItemBase64')
+const economyCommon='schemaVersion requestId action queryOnly success reason item quantity balance pending currency balanceAvailable balanceCommand walletAlias';
+const validRecycleSlot=(source:unknown,slot:unknown)=>countValue(slot)
+  && (source==='bag'?slot<=35:source==='chest' && slot>=1 && slot<=540);
+
+// Never unpack the opaque item or turn display text into a command. The original
+// packet (including the item blob) stays in the body journal under its cursor.
+function economyItem(input:unknown) {
+  const item=input as Record<string,unknown>;
+  if (!item || typeof item!=='object' || !only(item,'id quantity name enchantments damage maxDurability remainingDurability componentHash serializedItemBase64')
     || !plainId(item.id) || !shortName(item.name) || !countValue(item.quantity) || !item.quantity
     || !countValue(item.damage) || !countValue(item.maxDurability) || !countValue(item.remainingDurability)
     || item.remainingDurability+item.damage!==item.maxDurability || !Array.isArray(item.enchantments)
     || typeof item.componentHash!=='string' || !/^[0-9a-f]{64}$/i.test(item.componentHash)
     || typeof item.serializedItemBase64!=='string' || !/^[a-zA-Z\d+/]+=*$/u.test(item.serializedItemBase64)) return null;
   const enchants=JSON.stringify(item.enchantments);
-  if(enchants.length>300)return null;
-  return {text:'[回收清单·只读非成交] '+r.source+'槽'+r.slot+' '+item.id+' '+JSON.stringify(item.name)+'×'+item.quantity+
-    ' 耐久'+item.remainingDurability+'/'+item.maxDurability+' 附魔'+enchants+' 参考单价'+r.unitPrice+account+' 组件'+item.componentHash};
+  if (enchants.length>300) return null;
+  return {quantity:item.quantity, component:item.componentHash,
+    label:item.id+' '+JSON.stringify(item.name)+'×'+item.quantity+
+      ' 耐久'+item.remainingDurability+'/'+item.maxDurability+' 附魔'+enchants};
+}
+
+function economyView(r:Record<string,unknown>):Display|null {
+  if (r.schemaVersion!==1 || !uuidString(r.requestId) || r.currency!=='金币' || r.balanceAvailable!==true || !countValue(r.balance)
+    || r.balanceCommand!=='/mycli trade wallet' || r.walletAlias!=='/mycli arena wallet') return null;
+  const common=economyCommon;
+  const account=' 余额'+r.balance+'金币，非待对账 #'+r.requestId;
+  if (r.action==='recycle_list_end' && r.queryOnly===true && r.success===true && r.reason==='ok' && r.pending===false
+    && only(r,common+' page pages total') && r.item===null && r.total===r.quantity
+    && countValue(r.total) && countValue(r.page) && r.page>0 && countValue(r.pages) && r.pages>=r.page)
+    return {text:'[回收清单页尾·只读] 页'+r.page+'/'+r.pages+' 总条目'+r.total+account};
+  const item=economyItem(r.item);
+  // Unknown fields, unsettled money, errors or conflicting amounts retain
+  // their full semantics. These views describe a single receipt, never merge.
+  if (!item || r.success!==true) return null;
+  const component=' 组件'+item.component;
+  if (r.action==='recycle_list' && r.queryOnly===true && r.reason==='ok' && r.pending===false
+    && only(r,common+' source slot unitPrice') && r.quantity===0 && countValue(r.unitPrice) && validRecycleSlot(r.source,r.slot))
+    return {text:'[回收清单·只读非成交] '+r.source+'槽'+r.slot+' '+item.label+
+      ' 参考单价'+r.unitPrice+account+component};
+  if (r.queryOnly!==false || r.quantity!==item.quantity) return null;
+  if (r.action==='quote' && r.pending===false && r.reason==='ok' && uuidString(r.quoteId)
+    && only(r,common+' quoteId source slot price expiresAt validForSeconds confirmCommand refreshCommand maxOutstandingQuotes')
+    && validRecycleSlot(r.source,r.slot) && countValue(r.price)
+    && countValue(r.expiresAt) && r.expiresAt>0 && countValue(r.validForSeconds) && r.validForSeconds>0
+    && countValue(r.maxOutstandingQuotes) && r.maxOutstandingQuotes>0
+    && r.confirmCommand==='/mycli trade recycle sell '+r.quoteId
+    && r.refreshCommand==='/mycli trade recycle quote '+r.source+' '+r.slot+' '+r.quantity)
+    return {text:'[回收报价·未成交] '+r.source+'槽'+r.slot+' '+item.label+' 报价'+r.price+'金币，期限'+r.validForSeconds+
+      '秒，expiresAt='+r.expiresAt+'，上限'+r.maxOutstandingQuotes+'份。确认命令（仅一次）'+r.confirmCommand+
+      '，重询 '+r.refreshCommand+account+component};
+  if (r.action==='sell' && r.pending===false && r.reason==='ok' && uuidString(r.quoteId)
+    && only(r,common+' quoteId requestedQuantity requestedCredit earned')
+    && r.requestedQuantity===r.quantity && countValue(r.earned) && r.requestedCredit===r.earned)
+    return {text:'[回收成交] '+item.label+' 入账'+r.earned+'金币，已用报价 '+r.quoteId+account+component};
+  if (r.action==='buy' && r.reason==='queued_for_personal_chest' && r.pending===true
+    && only(r,common+' quoteId offerId daily transactionId requestedSpend pendingCount spent paymentPending deliveryStatus destination transferredToInventory nextAction nextSafeRead')
+    && typeof r.transactionId==='string' && r.transactionId.startsWith('shop:') && uuidString(r.transactionId.slice(5))
+    && r.quoteId===r.transactionId && plainId(r.offerId) && typeof r.daily==='boolean' && countValue(r.spent)
+    && r.requestedSpend===r.spent && r.paymentPending===false && countValue(r.pendingCount) && r.pendingCount>0
+    && r.deliveryStatus==='queued' && r.destination==='pending_rewards' && r.transferredToInventory===false
+    && r.nextSafeRead==='arena stash summary' && r.nextAction==='arena stash collect')
+    return {text:'[购买已扣款·待入个人箱] '+item.label+' 扣'+r.spent+'金币，余额'+r.balance+'金币。待入箱'+r.pendingCount+
+      '，未进背包，勿重复买。先查 arena stash summary，领取命令 arena stash collect。商品'+r.offerId+' daily='+r.daily+
+      ' 交易及报价 '+r.transactionId+' #'+r.requestId+component};
+  return null;
 }
 
 function storageMoveView(r:Record<string,unknown>):Display|null {
@@ -388,7 +476,7 @@ export function packetView(text:string):Display | null {
     const packet=JSON.parse(m[2]!);
     if(!packet || packet.error || packet.errors || packet.warning || packet.denied)return null;
     if(m[1]==='MC_TRADE')return tradeView(packet);
-    if(m[1]==='MC_ARENA_ECONOMY')return recycleView(packet);
+    if(m[1]==='MC_ARENA_ECONOMY')return economyView(packet);
     if(m[1]==='MC_INVENTORY_BATCH')return storageMoveView(packet);
     if(m[1]==='MC_INVENTORY_TIDY'){
       const r=packet;

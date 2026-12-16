@@ -42,13 +42,13 @@ export class ContractRelease {
   }
   // Display only. Timer expiry alone never permits a withdrawal.
   actionGates(viewer?:Session,now=Date.now()){
-    const gates:{tool:string;until:number}[]=[];
+    const gates:{tool:string;until:number;occupied?:true}[]=[];
     if(!viewer)return gates;
     const scope=key(viewer), p=this.pending, a=this.active;
     if(p?.session===scope && now>=p.asked && now-p.asked<reviewMs)
       gates.push({tool:'command:abandon',until:p.asked+reviewMs});
     if(a?.session===scope && now>=a.at && now-a.at<slotFreshMs)
-      gates.push({tool:'command:accept',until:a.at+slotFreshMs});
+      gates.push({tool:'command:accept',occupied:true,until:a.at+slotFreshMs});
     return gates;
   }
   admission(command:string,viewer?:Session,now=Date.now()){

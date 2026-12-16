@@ -12,6 +12,7 @@ type Feedback = { outcomeKind:string; code?:string; redundantPoll?:boolean; term
 const hooks = client as {
   actionFeedback?(r:Reply): Feedback;
   actionStateText?(q:unknown, readiness:unknown, at?:number, prefix?:string, active?:{stepCount:number}, menu?:{observationPaused?:boolean}): string|null;
+  unavailableVoiceChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
   unavailableNoteChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
 };
 export const { plannerAttribution } = decisions as {
@@ -22,10 +23,32 @@ export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown
   return hooks.actionStateText?.(facts?.liveQueue, facts?.readiness, undefined, undefined, active,
     pauseRead ? {observationPaused:true} : undefined) ?? null;
 }
+/** An attached body can temporarily lose its location after respawn.
+ * Never reuse the previous world's queue, or describe missing telemetry as idle. */
+export function requestBodyState(
+  status:{connection?:{ready?:boolean}|null; facts?:{liveQueue?:unknown;readiness?:unknown}|null}|undefined,
+  pauseRead=false, active?:{stepCount:number},
+) {
+  if(status?.connection?.ready!==true)return '[STATE] busy_task=?\n连接或位置待同步，旧坐标和窗口不可用，等现场更新。';
+  return requestStateText(status.facts,pauseRead,active) ?? '[STATE] busy_task=?\n任务队列待同步，不能据此判断空闲。';
+}
+/** Pause new playback only. Keep request-ID reads available while speaking. */
+export function voiceRestriction(facts: unknown, now=Date.now()) {
+  return hooks.unavailableVoiceChoices?.(row(facts).readiness,now);
+}
 /** Optional SDK capability, ignored on earlier hosts. Keep all reads, even
  * when two writes were already rejected against the same observed budget. */
 export function noteRestriction(facts: unknown, now=Date.now()) {
   return hooks.unavailableNoteChoices?.(row(facts).readiness,now);
+}
+// Layout tools keep the complete data in the SDK and put the verified
+// unchanged bit in feedback. Forward that bit to the same menu policy as
+// other observations. Never derive sameness from prose, coordinates or time.
+export function disclosureSample(data:unknown,feedback?:Feedback,failed=false):unknown {
+  if(failed || feedback?.code!=='same_layout' || feedback.outcomeKind!=='ok_reused' || feedback.redundantPoll!==true) return data;
+  const packet=row(data);
+  if(packet.protocol!=='agent-mc-scene-graph/v1' && packet.protocol!=='agent-mc-camp-layout/v1')return data;
+  return {...packet,query_anchor:packet.origin,status:'unchanged',changed:false};
 }
 export function replyFeedback(reply:Reply & {feedback?:Feedback}) { return reply.feedback; }
 const row = (v: unknown): Row => v && typeof v === 'object' ? v as Row : {};

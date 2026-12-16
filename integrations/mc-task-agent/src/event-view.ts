@@ -4,7 +4,7 @@ import { SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from './observation.ts';
 export interface ProjectableEvent {
   cursor:number; ts?:string; source:string; type:string; text:string; meta?:Record<string,unknown>;
 }
-type Part = { key?:string; text:string; series?:{group:string;header:string;row:string;repeated?:string;
+type Part = { key?:string; text:string; recap?:string; series?:{group:string;header:string;row:string;repeated?:string;
     index?:{label:string;lookup:string;id:string;bucket:string}}; at?:number; omit?:boolean; scene?:boolean; expired?:boolean };
 type View = { e:ProjectableEvent; scope:string; prefix:string; parts:Part[]; header?:string };
 type Span = [key:string,length:number];
@@ -393,6 +393,7 @@ function sceneDelta(key:string, full:string, old:string):string {
  * readings. No chat, task receipts, untyped text or command acknowledgements.
  * Handoff, transition and expiry invalidate it before any subsequent comparison. */
 export class DisplayedScene {
+  private instruction?:{scope:string;key:string;at:number};
   private lastSeries?:{scope:string; keys:string; at:number};
   private indexScope?:string;
   private indexRows=new Map<string,string>();
@@ -461,6 +462,7 @@ export class DisplayedScene {
   private details=new Map<string,{text:string;at:number}>();
   reset(){
     this.scope=undefined;
+    this.instruction=undefined;
     this.lastSeries=undefined;
     this.indexScope=undefined;
     this.indexRows.clear();
@@ -471,6 +473,18 @@ export class DisplayedScene {
     this.details.clear();
   }
   apply(view:View):void {
+    // Only the pack can mark verbatim status repeats. Never cache the short
+    // version as the reference. New sessions, handoffs and changed fields
+    // require a full reading, even if the numerical progress did not change.
+    if(this.instruction && view.scope!==this.instruction.scope)this.instruction=undefined;
+    const instruction=view.parts.length===1 ? view.parts[0] : undefined;
+    if(instruction?.recap && instruction.key && !instruction.omit){
+      const meta=view.e.meta, stamp=Date.parse(view.e.ts??''), prior=this.instruction;
+      if (!meta?.bodyRun || !meta.world || !meta.contextScope || !Number.isFinite(stamp))this.instruction=undefined;
+      else if(prior && prior.scope===view.scope && prior.key===instruction.key && stamp>=prior.at &&
+          stamp-prior.at<120_000 && instruction.recap.length<instruction.text.length)instruction.text=instruction.recap;
+      else this.instruction={scope:view.scope,key:instruction.key,at:stamp};
+    }
     if(!view.header && view.e.type!==EVIDENCE && !(view.e.meta?.idleReadinessCue && view.e.meta?.bodyRun) && !view.parts.some(p=>p.key==='nativeRpg:profile')) return;
     const meta=view.e.meta, at=Date.parse(view.e.ts??'');
     if(!meta?.bodyRun || !meta.world || !meta.contextScope || !Number.isFinite(at)){

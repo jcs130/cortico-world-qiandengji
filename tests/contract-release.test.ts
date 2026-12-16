@@ -68,7 +68,7 @@ it('mirrors review and busy slots only within the verified session and does not 
   expect(reply).not.toMatch(/场地|材料|建造/);
   expect(reply).toContain('本阶段要求');
   expect(g.actionGates(viewer,3000)).toEqual([
-    {tool:'command:abandon',until:92000},{tool:'command:accept',until:121000}]);
+    {tool:'command:abandon',until:92000},{tool:'command:accept',occupied:true,until:121000}]);
   for(const other of [undefined,{...viewer,worldKey:'elsewhere'},{...viewer,ownerUuid:'other'},{...viewer,revision:2},{...viewer,connection:2}])
     expect(g.actionGates(other,3000)).toEqual([]);
   expect(g.actionGates(viewer,0)).toEqual([]);
