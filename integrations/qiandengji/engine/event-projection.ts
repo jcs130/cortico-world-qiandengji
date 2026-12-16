@@ -78,15 +78,28 @@ function destinationIndex(text:string) {
 // conditions; additional fields and new server formats bypass this rule.
 const lockedOffer = /^\[MC 系统\] (tm_[a-z0-9_]{1,75}) ([^[\]\r\n]{1,45}?) · [^[\]\r\n]{1,512} \[(another_contract_active|completed_once|project_completed|skill_required:[a-z0-9_]{1,64}|profession_required:[a-z0-9_]{1,64}|done_today)\] · 声望\+(\d{1,4}) \/ 绿宝石×(\d{1,4})$/u;
 export function systemStateView(text:string): {key:string;text:string;
-    series?:{group:string;header:string;row:string;repeated:string}} | null {
+    series?:{group:string;header:string;row:string;repeated:string;
+      index?:{label:string;lookup:string;id:string;bucket:string}}} | null {
   const lock = text.startsWith('[MC 系统] tm_') && lockedOffer.exec(text);
   if (lock) {
     const [,id,title,requirement,rep,emeralds] = lock;
     return { key:'guildOffer:'+createHash('sha256').update(text).digest('hex'),
       series:{group:'locked:'+requirement,repeated:'[委托索引] 锁定条目与上次一致',
         header:'[委托索引 '+requirement+'] 以下均锁定，末两数为奖励预览 声望/绿宝石',
+        index:{id:id!,bucket:requirement!,label:'[委托索引] 锁定',lookup:'奖励仅预览。历史明细 mc_messages {query:"tm_",limit:20}，过期重查。'},
         row:id+' '+title+' '+rep+'/'+emeralds},
       text:'[委托索引] ' + id + ' ' + title + ' [' + requirement + '] 奖励预览 声望+' + rep + ' 绿宝石×' + emeralds };
+  }
+  if (text.startsWith('[MC 插件] 【背包快满】')) {
+    // Preserve both full command forms. Never turn server suggestions into
+    // claims of a deposit or permission for a destructive action.
+    const m=/^\[MC 插件\] 【背包快满】随身背包只剩 (\d+) 格。个人箱 (\d+)\/(\d+) 格，余 (\d+) 格。箱内 (\d+) 件（武器及法器 (\d+)、防具 (\d+)、消耗品 (\d+)、其他 (\d+)）。 建议 \/mycli inventory store，整批成功远程存入只耗2魔力。若只存一类，可先存「([^「」\n]{1,48})」×(\d+)，用 \/mycli arena stash putslot (\d+) \11。 清杂物 \/mycli inventory clean，捐余物 \/mycli inventory donate；均可加 --dry-run。$/u.exec(text);
+    if(!m)return null;
+    const [,free,used,total,rest,count,weapons,armor,consumables,other,item,n,slot]=m;
+    return {key:'stash:hint:'+createHash('sha256').update(text).digest('hex'),
+      text:'[快满] 包余'+free+'格 箱'+used+'/'+total+'格余'+rest+' 共'+count+'件 武/法'+weapons+' 防具'+armor+' 消耗'+consumables+' 其他'+other
+        +'。建议 /mycli inventory store（整批成功2魔力）或「'+item+'」×'+n+' /mycli arena stash putslot '+slot+' '+n
+        +'。清杂 /mycli inventory clean 捐余 /mycli inventory donate 均可--dry-run。'};
   }
   const index = destinationIndex(text);
   if (index) return {key:'guildIndex:'+text, text:index};
@@ -178,12 +191,28 @@ const listNumbers=(...values:unknown[])=>values.every(v=>typeof v==='number' && 
 
 export function packetView(text:string):Display | null {
   if(text.length>64_000)return null;
-  const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT|MC_PROTECTION) (\{[^\r\n]+\})$/u
+  const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT|MC_PROTECTION|MC_INVENTORY_TIDY) (\{[^\r\n]+\})$/u
     .exec(text.replace(/ ⟨点击「[^」\n]+」→打开链接 [^\n⟩]+⟩$/u,''));
   if(!m)return null;
   try {
     const packet=JSON.parse(m[2]!);
     if(!packet || packet.error || packet.errors || packet.warning || packet.denied)return null;
+    if(m[1]==='MC_INVENTORY_TIDY'){
+      const r=packet;
+      // Do not conflate an unchanged automatic pass with a successful move,
+      // destructive cleanup, manual attempt, preview, or error.
+      const uuid=(v:unknown)=>typeof v==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(v);
+      if (r.schemaVersion!==1 || !uuid(r.playerUuid) || !uuid(r.requestId) || r.action!=='tidy'
+        || r.success!==true || r.reason!=='unchanged' || r.serverOperator!==false || r.dryRun!==false
+        || r.automatic!==true || r.discardCommon!==false || r.changed!==false
+        || !Number.isSafeInteger(r.beforeOccupied) || r.beforeOccupied<0 || r.beforeOccupied>36
+        || r.beforeOccupied!==r.afterOccupied || r.freedSlots!==0 || r.mergedItems!==0
+        || !Array.isArray(r.discarded) || r.discarded.length || r.nextCommand!=='/mycli trade recycle list --json'
+        || Object.keys(r).some(k=>!['schemaVersion','playerUuid','action','success','reason','serverOperator',
+          'requestId','dryRun','automatic','discardCommon','changed','beforeOccupied','afterOccupied',
+          'freedSlots','mergedItems','discarded','nextCommand'].includes(k))) return null;
+      return {text:'[自动整理] 仍占'+r.beforeOccupied+'/36格，未合并、未销毁。回收候选 '+r.nextCommand};
+    }
     if(m[1]==='MC_PROTECTION'){
       const r=packet;
       if (r.schemaVersion!==1 || r.kind!=='building' || !['place','break'].includes(r.action) ||
