@@ -5,7 +5,7 @@ export interface ProjectableEvent {
   cursor:number; ts?:string; source:string; type:string; text:string; meta?:Record<string,unknown>;
 }
 type Part = { key?:string; text:string; recap?:string; series?:{group:string;header:string;row:string;repeated?:string;
-    index?:{label:string;lookup:string;id:string;bucket:string}}; at?:number; omit?:boolean; scene?:boolean; expired?:boolean };
+    listing?:{id:string;digest:string};index?:{label:string;lookup:string;id:string;bucket:string}}; at?:number; omit?:boolean; scene?:boolean; expired?:boolean };
 type View = { e:ProjectableEvent; scope:string; prefix:string; parts:Part[]; header?:string };
 type Span = [key:string,length:number];
 const movable = new Set(['place','clock','body','life','queue','worker','goals','goalMaterials','currentTrial','travelOptions',
@@ -213,7 +213,10 @@ export function projectedSystemPacket(text:string) {
   return view ? {systemProjection:view} : {};
 }
 
-function render(e:ProjectableEvent,partition:number):View | undefined {
+interface DeliveryState {
+  source:string; bodyRun:string; world:string; contextScope:string; readiness:unknown; now:number;
+}
+function render(e:ProjectableEvent,partition:number,live?:DeliveryState):View | undefined {
   const m=e.meta;
   if (!m?.scope || m.playerPresence || m.taskOutcome && e.type!==EVIDENCE) return;
   // A full working scene also includes ordinary environmental measurements.
@@ -283,6 +286,8 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
     }
     if (pack) {
       const rpg=nativeStateView(body);
+      if (rpg?.unboundText && m.bodyRun && m.realm && !m.world && m.contextScope===null)
+        return one({text:rpg.unboundText});
       if (rpg) return one(rpg);
       const compact=body.replace(mobName,'$3 Lv$1 HP$2')
         .replace(/^(「[^」\n]{1,65}」)（协议类型：([^）\n]{1,20})）在([东西南北]{1,2})边 ([\d.]+) 格。$/u,'$1($2) $3$4格');
@@ -313,7 +318,9 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
       return one({text:packet.text,...(typeof packet.key==='string'?{key:packet.key}:{}),
         ...(typeof packet.at==='number'?{at:packet.at}:{})});
     }
-    const s=systemStateView(body) ?? packetView(body);
+    const delivery=live && live.source===e.source && live.bodyRun===m.bodyRun && live.world===m.world &&
+      live.contextScope===m.contextScope && !!m.bodyRun && !!m.contextScope && !!m.world ? live : undefined;
+    const s=systemStateView(body,delivery) ?? packetView(body);
     if (s) return one(s);
   }
   // Reuse just the scope label for the same producer. All content and
@@ -404,6 +411,30 @@ export class DisplayedScene {
   private instructionScope?:string;
   private instructions=new Map<string,{key:string;at:number}>();
   private lastSeries?:{scope:string; keys:string; at:number};
+  private listings=new Map<string,{keys:string;at:number;end:number}>();
+  // Retain the most recent whole run of rows per family. Do not promote
+  // individual rows to "latest state" since A -> B -> A must remain visible.
+  listingNotice(rows:View[]):string|undefined {
+    const first=rows[0], series=first?.parts[0]?.series, m=first?.e.meta;
+    if (!first || !series?.listing) return;
+    const at=Date.parse(first.e.ts??''), ids=new Set<string>();
+    const prior=this.listings.get(series.group);
+    this.listings.delete(series.group);
+    if(!m?.bodyRun || !m.world || !m.contextScope || !Number.isFinite(at) ||
+       rows.length<4 || rows.length>64 || !rows.every((r,i)=>{
+         const s=r.parts[0]?.series, ref=s?.listing;
+         if(!ref || ids.has(ref.id) || s?.group!==series.group || r.parts[0]?.omit ||
+             r.scope!==first.scope || r.prefix!==first.prefix || r.e.cursor!==first.e.cursor+i ||
+             !(Math.abs(Date.parse(r.e.ts??'')-at)<=5000)) return false;
+         ids.add(ref.id);
+         return true;
+       })) return;
+    const keys=JSON.stringify([first.scope,first.prefix,...rows.map(r=>r.parts[0]!.series!.listing!.digest)]);
+    const same=prior && prior.keys===keys && first.e.cursor>prior.end && at>=prior.at && at-prior.at<300_000;
+    this.listings.set(series.group,{keys,at:same ? prior.at : at,end:rows.at(-1)!.e.cursor});
+    if(this.listings.size>8)this.listings.delete(this.listings.keys().next().value!);
+    if(same)return series.repeated+' ×'+rows.length+'。';
+  }
   private indexScope?:string;
   private indexRows=new Map<string,string>();
   // Coalesce scoped, validated blocks of locked reference data only. Each key is
@@ -473,6 +504,7 @@ export class DisplayedScene {
     this.scope=undefined;
     this.instructionScope=undefined;
     this.instructions.clear();
+    this.listings.clear();
     this.lastSeries=undefined;
     this.indexScope=undefined;
     this.indexRows.clear();
@@ -488,6 +520,7 @@ export class DisplayedScene {
     // require a full reading, even if the numerical progress did not change.
     if(view.scope!==this.instructionScope){
       this.instructions.clear();
+      this.listings.clear();
       this.instructionScope=view.scope;
     }
     const instruction=view.parts.length===1 ? view.parts[0] : undefined;
@@ -588,15 +621,18 @@ export class DisplayedScene {
 
 /** Per-delivery projection. The input archive is immutable. No shared or
  * process-wide cache. Chat and unrecognized events pass through unchanged. */
-export function projectMinecraftBatch(events: readonly ProjectableEvent[], history?:DisplayedScene): ReadonlyMap<number,string|null> {
+export function projectMinecraftBatch(events: readonly ProjectableEvent[], history?:DisplayedScene, live?:DeliveryState): ReadonlyMap<number,string|null> {
   const changes=new Map<number,string|null>();
   const latest=new Map<string,Part>(), views:(View|null)[]=[];
+  // No current restriction is projected back across a delivery containing
+  // a respawn, dimension switch or body handover, even on a round trip.
+  if(live && events.some(e=>e.meta?.worldTransition||e.meta?.bodyTransition))live=undefined;
   let partition=0;
   for (const e of events) {
     if(e.meta?.worldTransition||e.meta?.bodyTransition) views.push(null);
     const b=record(e.meta?.bossBar);
     if (e.meta?.worldTransition || e.meta?.bodyTransition || (b.reason && b.reason!=='progress' && b.reason!=='timer')) partition++;
-    const v=render(e,partition);
+    const v=render(e,partition,live);
     if (!v) {
       if(e.type===SNAPSHOT)views.push(null);
       continue;
@@ -640,14 +676,16 @@ export function projectMinecraftBatch(events: readonly ProjectableEvent[], histo
     history?.apply(v);
     if(history && index>repeatEnd && v.parts.length===1 && v.parts[0]?.series?.repeated) {
       const rows=[v];
+      const family=v.parts[0].series.listing ? v.parts[0].series.group : undefined;
       for (let j=index+1;j<views.length;j++) {
         const next=views[j];
         if(!next?.parts[0]?.series?.repeated || next.parts.length!==1 || next.e.cursor!==rows.at(-1)!.e.cursor+1 ||
+          (next.parts[0].series.listing ? next.parts[0].series.group : undefined)!==family ||
           next.scope!==v.scope || next.prefix!==v.prefix || order.get(next.e.cursor)!==order.get(v.e.cursor)!+rows.length) break;
         rows.push(next);
       }
       repeatEnd=index+rows.length-1;
-      const notice=rows.length>=6 ? history.seriesNotice(rows) : undefined;
+      const notice=family ? history.listingNotice(rows) : rows.length>=6 ? history.seriesNotice(rows) : undefined;
       if(notice){
         for(const row of rows.slice(0,-1)) row.parts[0]!.omit=true;
         const summary=rows.at(-1)!.parts[0]!;

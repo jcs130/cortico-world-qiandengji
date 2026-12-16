@@ -972,3 +972,111 @@ test('only a proved original recall refusal closes the accepted operation',()=>{
   assert.notEqual(companionRecallRefusal(refused,'other')?.taskId,link.taskId);
   assert.notEqual(companionRecallRefusal({...refused,companionId:'other'},'session')?.taskId,link.taskId);
 });
+
+test('an initial unbound profession does not stand in for the first actual world reading',()=>{
+  const time='2026-01-01T02:00:00.000Z';
+  const body='[原生 RPG 最近观测] mcagent:state.profession '+time+'；职业 测试；RPG战斗等级 3\n'+
+    '[职业技能现读] mcagent:state.profession '+time+'；职业可用：sample\n'+
+    '[职业成长] 天赋点与天赋树尚未读取。';
+  const first=event(1,body,{realm:'realm',world:undefined,contextScope:null});
+  const bound=event(2,body,{realm:'realm',contextScope:'ctx'});
+  const raw=JSON.stringify([first,bound]);
+  const changes=render([first,bound],new DisplayedScene());
+  assert.match(changes.get(1)!,/世界未确认/);
+  assert.doesNotMatch(changes.get(1)!,/职业 测试/);
+  assert.match(changes.get(2)!,/职业 测试/);
+  assert.equal(JSON.stringify([first,bound]),raw);
+  const mixed={...first,text:first.text+'\n[额外消息] untouched'};
+  assert.match(render([mixed]).get(1)??mixed.text,/untouched/);
+});
+
+function previews(cursor:number,variant=0,offset=0,kind='daily',count=4) {
+  return Array.from({length:count},(_,i)=>{
+    const daily=kind==='daily',life=kind==='life';
+    const id=(daily?'db_20260101_':'')+kind+'_'+i;
+    const reward=life?'公会声望+3 [another_contract_active]':'声望+8 / 绿宝石×3 '+(daily?'[可接]':'[规划|可接]');
+    const body='[MC 系统] '+id+' 名称'+i+' · 采集 '+(i===0?variant+1:1)+' 份材料 · '+reward;
+    return {...event(cursor+i,body,{realm:'realm',contextScope:'ctx',systemState:true},SYSTEM),
+      ts:new Date(1750000000000+offset+i).toISOString()};
+  });
+}
+test('independent board previews require complete ordered rows and refresh changed conditions, expiry and scope',()=>{
+  const h=new DisplayedScene();
+  const display=(rows:ProjectableEvent[])=>{
+    const before=JSON.stringify(rows);
+    const changes=render(rows,h);
+    assert.equal(JSON.stringify(rows),before);
+    return rows.map(e=>changes.has(e.cursor)?changes.get(e.cursor):e.text).join('\n');
+  };
+  const original=display(previews(1));
+  assert.match(original,/采集 1 份材料/);
+  assert.match(original,/绿宝石×3 \[可接\]/);
+  assert.match(display(previews(10,0,20,'life')),/another_contract_active/);
+  assert.match(display(previews(20,0,30,'permanent')),/\[规划\|可接\]/);
+  assert.match(display(previews(30,0,40)),/奖励预览未变 ×4/);
+  assert.match(display(previews(40,0,50,'life')),/奖励预览未变 ×4/);
+  assert.match(display(previews(50,1,60)),/采集 2 份材料/);
+  assert.match(display(previews(60,0,70)),/采集 1 份材料/);
+  assert.match(display(previews(70,0,300_080)),/采集 1 份材料/);
+  assert.match(display(previews(80,0,300_090).map(e=>({...e,meta:{...e.meta,world:'other'}}))),/采集 1 份材料/);
+  assert.match(display(previews(90,0,300_100)),/采集 1 份材料/);
+  h.reset();
+  assert.match(display(previews(100,0,300_110)),/采集 1 份材料/);
+});
+test('partial, interrupted, untrusted and unscoped boards stay readable at their own cursors',()=>{
+  const h=new DisplayedScene();
+  render(previews(1),h);
+  const partial=previews(10,0,20,'daily',3);
+  const split=previews(20,0,30);
+  split[1]!.text+=' 领奖失败';
+  const unknown=previews(30,0,40).map(e=>({...e,meta:{...e.meta,contextScope:null}}));
+  const untrusted=previews(40,0,50).map(e=>({...e,meta:{...e.meta,systemState:false}}));
+  const repeatedId=previews(50,0,60);
+  repeatedId[3]!.text=repeatedId[2]!.text;
+  const other=previews(60,0,70).map(e=>({...e,meta:{...e.meta,serverPack:'vanilla'}}));
+  for (const events of [partial,split,unknown,untrusted,repeatedId,other]) {
+    const changes=render(events,h);
+    for(const e of events) {
+      const text=changes.has(e.cursor)?changes.get(e.cursor):e.text;
+      assert.match(text??'',/采集 1 份材料/);
+      if (e.cursor===21) assert.match(text!,/领奖失败/);
+      if (e.cursor>=40 && e.cursor<=43) assert.equal(text,e.text);
+    }
+  }
+});
+
+test('occupied slot outranks generic accept banners only for this live body and world',()=>{
+  const now=1750000000000;
+  const banner='[MC 系统] /mycli guild engineering <ID> 看步骤与坐标；guild accept <ID> 接单；guild verify 验收；guild claim 交付。';
+  const rows=[...previews(1),event(5,banner,{systemState:true,contextScope:'ctx'},SYSTEM)];
+  const occupied={tool:'command:accept',occupied:true,until:now+5_000};
+  const live={source:'world',bodyRun:'body-a',world:'area:a',contextScope:'ctx',readiness:{at:now,gates:[occupied]},now};
+  const before=JSON.stringify(rows);
+  const text=(state:Parameters<typeof render>[2],events=rows,history=new DisplayedScene())=>{
+    const changes=render(events,history,state);
+    return events.map(e=>changes.has(e.cursor)?changes.get(e.cursor):e.text).join('\n');
+  };
+  const h=new DisplayedScene();
+  const msg=text(live,rows,h);
+  assert.match(msg,/已有在办/);
+  assert.match(msg,/db_20260101_daily_3 名称3/);
+  assert.match(msg,/guild verify/);
+  assert.doesNotMatch(msg,/guild accept|可接|绿宝石/);
+  assert.equal(JSON.stringify(rows),before);
+  assert.match(text(undefined,previews(10),h),/绿宝石/);
+  for(const patch of [{source:'other'},{world:'area:b'},{contextScope:'else'},{bodyRun:'else'},
+    {now:now-1},{now:now+1500},{readiness:{at:now,gates:[{...occupied,until:now}]}},
+    {readiness:{at:now,gates:[{...occupied,occupied:false}]}},
+    {readiness:{at:now,gates:[{...occupied,tool:'command:abandon'}]}}]) {
+    const raw=text({...live,...patch});
+    assert.match(raw,/guild accept/);
+    assert.match(raw,/绿宝石/);
+    assert.doesNotMatch(raw,/投递时/);
+  }
+  assert.match(text(live,[...rows,event(6,'transition',{worldTransition:true})]),/guild accept/);
+  const changed=previews(24);
+  changed[0]!.text=changed[0]!.text.replace('[可接]','[今日已完成]');
+  assert.match(text(live,changed),/\[今日已完成\]/);
+  changed[1]!.text=changed[1]!.text.replace('[可接]','[已领取]');
+  assert.match(text(live,changed),/\[已领取\]/);
+});

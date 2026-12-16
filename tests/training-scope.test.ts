@@ -23,3 +23,17 @@ describe('server pack evidence for optional offline training triage',()=>{
     expect(rules.hasRuleReference('mc_goal',{target:'contract:foo and prose'})).toBe(false);
   });
 });
+
+it('recognizes pack identifiers only in typed verification sources of goal steps',()=>{
+  for (const op of ['add','revise']) {
+    const goal = (step:unknown)=>({[op]:{plan:[{do:'travel'},step]}});
+    for (const source of ['trial.status','guild.exam.status','contract:join','tm_test','qiandengji:trial']) {
+      for (const verify of [{source}, [{source:'inventory'}, {source}]]) {
+        expect(rules.hasRuleReference('mc_goal',goal({verify}))).toBe(true);
+        expect(rules.hasRuleReference('mc_do',goal({verify}))).toBe(false);
+      }
+      expect(rules.hasRuleReference('mc_goal',goal({do:source,judgment:source,verify:{source:'status',check:source}}))).toBe(false);
+    }
+    expect(rules.hasRuleReference('mc_goal',goal({verify:[null,{},'trial.status',{source:'trial.status now'}]}))).toBe(false);
+  }
+});

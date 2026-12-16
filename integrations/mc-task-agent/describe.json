@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "mc_do",
-      "description": "Use steps with skill. No steps[i].queue. Or standalone explore {\"explore\":{\"direction\":\"east\",\"distance\":32}} without steps/queue. Queue Minecraft actions, get a task ID on acceptance and check the terminal mc-task-agent.evidence event for completion or obstruction. Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. Default submission waits for combat and replaces pending tasks.… mc_tool_help",
+      "description": "Use steps with skill. No steps[i].queue. Or standalone explore {\"explore\":{\"direction\":\"east\",\"distance\":32}} 顶层，勿放步骤或加 queue。定点 explore 只传 at。Queue Minecraft actions, get a task ID on acceptance and check the terminal mc-task-agent.evidence event for completion or obstruction. Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. Default submission waits for combat and replaces pending tasks.… mc_tool_help",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5974,7 +5974,7 @@
     },
     {
       "name": "mc_skills",
-      "description": "mc_skills {} lists observed profession spells, common spells, learnable nodes and prepared click skill. Check membership, e.g. mc_skills {\"id\":\"flight\"}. Current details and conditions use mc_query skills.info; mc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.",
+      "description": "mc_skills {\"id\":\"flight\"} 查单项资格。mc_skills {} 查职业与通用技能、可学项和已准备技能。施放用 mc_cast。 Current details and conditions use mc_query skills.info; mc_combat_tactic reads or composes observed skills. Old MC_SPELL records are explicitly historical. Read mc_query skills.status to refresh eligibility; list membership, preparation, sending and actual effects are separate.",
       "parameters": {
         "type": "object",
         "properties": {
