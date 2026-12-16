@@ -103,17 +103,18 @@ export function systemStateView(text:string): {key:string;text:string;
   }
   const index = destinationIndex(text);
   if (index) return {key:'guildIndex:'+text, text:index};
-  if(text.startsWith('[MC 系统] {"type":"MC_MARKET_STATUS"')) {
+  if(/^\[MC (?:系统|插件)\] \{"type":"MC_MARKET_STATUS"/u.test(text)) {
     try {
       const r=JSON.parse(text.slice('[MC 系统] '.length));
       if(r.schemaVersion===1 && r.type==='MC_MARKET_STATUS' && plainId(r.task) && plainId(r.phase) &&
           Object.keys(r).every(k=>['type','schemaVersion','phase','task','progress','target','remaining','command','nextCommand','summary','nextAction'].includes(k)) &&
           [r.progress,r.target,r.remaining].every(n=>Number.isSafeInteger(n)&&n>=0) && r.remaining>0 && r.target===r.progress+r.remaining &&
           r.summary===`本阶段已记录 ${r.progress}/${r.target}，还差 ${r.remaining}` &&
-          r.command==='/mycli guild status' && r.nextCommand===r.command && typeof r.nextAction==='string' && r.nextAction.length<=250) {
+          (r.command==='/mycli guild status' || r.command==='/mycli arena status') && r.nextCommand===r.command
+          && typeof r.nextAction==='string' && r.nextAction.length<=480 && !/[\p{Cc}\p{Cf}]/u.test(r.nextAction)) {
         const line=`[委托读数] ${r.task} ${r.phase} ${r.progress}/${r.target}，余${r.remaining}。服务端建议 ${r.nextAction} ${r.command}`;
         // No session id. Merge only exact duplicates with identical instructions.
-        return {key:'market:'+createHash('sha256').update(line).digest('hex'),text:line};
+        return {key:'market:'+createHash('sha256').update(text).digest('hex'),text:line};
       }
     } catch { return null; }
   }
@@ -148,7 +149,59 @@ export function systemStateView(text:string): {key:string;text:string;
   return null;
 }
 
+const trialTitle='[当前试炼；历史成绩不能当作本次通关]\n';
+
+/** Only a validated self reading can replace the preview. Keep the literal
+ * source, run and revision. No inference from chat, a stage name, the party
+ * roster, or a previous victory. The decision object and journal are untouched. */
+function trialSummary(text:string):string|null {
+  if(!text.startsWith(trialTitle) || text.length>4096) return null;
+  try {
+    const r=JSON.parse(text.slice(trialTitle.length));
+    if(!r || !only(r,'source run revision participant active canStart worldKey party floor remainingMobs floorCleared observedAtMs guidance terminal fresh status requiresStatusRead query meaning')
+      || r.source!=='MC_TRIAL_STATE' || r.query!=='trial.status' || typeof r.fresh!=='boolean'
+      || r.status!==(r.fresh?'observed':'stale') || r.terminal!==undefined
+      || r.requiresStatusRead!==!r.fresh || typeof r.active!=='boolean' || typeof r.participant!=='boolean'
+      || !(r.run===null||plainId(r.run)) || !(r.revision===null||countValue(r.revision))
+      || !(r.worldKey===undefined||plainId(r.worldKey)) || !countValue(r.floor)
+      || !(r.remainingMobs===null||countValue(r.remainingMobs)) || !countValue(r.observedAtMs)
+      || !(r.canStart===undefined||typeof r.canStart==='boolean')
+      || (r.fresh?typeof r.floorCleared!=='boolean':r.floorCleared!==null||r.canStart!==undefined||r.guidance!==null||r.party!==undefined))return null;
+    if(r.floorCleared && !(r.active && r.participant && r.run && r.revision!==null && r.floor && r.remainingMobs===0))return null;
+    const stamp='@'+r.observedAtMs+' '+(r.worldKey??'世界未定')+' 场次'+(r.run??'未知')+' 版'+(r.revision??'未知');
+    if(!r.fresh)return '[试炼旧采样] '+stamp+'，已过期。参赛、层数、通关及开场条件须重查 trial.status。';
+    const rows=['[试炼采样] '+stamp,(r.active?'进行中':'未在进行')+' '+(r.participant?'本人参赛':'本人未参赛，所在区域另核'),
+      r.floor+'层 余怪'+(r.remainingMobs??'未知')+' '+(r.floorCleared?'本层已清，未验整局':'本层未验通过'),
+      '可开场'+(r.canStart===undefined?'未知':r.canStart?'是':'否')];
+    if(r.party!==undefined) {
+      const p=r.party;
+      if(!r.participant || !r.active || !p || !only(p,'presentCount presentPlayers presentCompanions')
+        || ![p.presentPlayers,p.presentCompanions,p.presentCount].every(countValue)
+        || p.presentCount!==p.presentPlayers+p.presentCompanions)return null;
+      rows.push('本层玩家'+p.presentPlayers+' 伙伴'+p.presentCompanions+'，人数非协作验收');
+    }
+    const g=r.guidance;
+    if(g!==null && g!==undefined) {
+      if(!only(g,'source automaticExecution reason nextAction nextCommand verifyCommand entryTravel') ||
+         g.source!=='server'||g.automaticExecution!==false || (g.reason!==undefined&&!plainId(g.reason)))return null;
+      if(g.reason)rows.push(g.reason);
+      if(g.nextCommand && /^\/mycli [a-z_. -]{1,56}$/u.test(g.nextCommand))rows.push('建议未执行 '+g.nextCommand);
+    }
+    rows.push('历史非凭证，完整条件查 trial.status');
+    const summary=rows.join(' ');
+    return summary.length<=350 ? summary : null;
+  } catch { return null; }
+}
+
+/** The host preview slices at 350, often between canStart and fresh. Restore
+ * the full field only when it belongs to this very preview and can be rendered
+ * without exceeding that budget. Unknown shapes retain the old contract. */
+export function trialArchiveField(preview:string,raw:string):string {
+  return preview.length===350 && raw.length>350 && raw.slice(0,349)+'…'===preview && trialSummary(raw) ? raw : preview;
+}
+
 export function packSceneView(key:string, text:string) {
+  if (key==='currentTrial' && text.length>350) return trialSummary(text)??text;
   if (key === 'nativeRpg') return professionView(text);
   // Only the precise no-current-run sentinel. Active floors, payouts and
   // any new server fields must survive verbatim.
@@ -194,6 +247,93 @@ const listNumbers=(...values:unknown[])=>values.every(v=>typeof v==='number' && 
 const uuidString=(v:unknown)=>typeof v==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(v);
 const countValue=(v:unknown):v is number=>Number.isSafeInteger(v) && Number(v)>=0;
 const only=(r:object,allowed:string)=>Object.keys(r).every(k=>allowed.split(' ').includes(k));
+
+type TrackReading = {
+  id: string; player: string; x: number; y: number; z: number; distance: number; at: number;
+};
+
+/** A tracker title changes on every camera turn. This is a status reading,
+ * not a quest stage transition. Keep raw receipts for replay and the HUD.
+ * This object belongs to one bridge connection, never a global cache. */
+export class TrackingBarCadence {
+  private last?: TrackReading;
+  private sent?: TrackReading;
+  private partition?: string;
+
+  reset() { this.partition=undefined; this.last=undefined; this.sent=undefined; }
+
+  archiveOnly(partition:string, bar:unknown, text:string, at:number):boolean {
+    if (!bar || typeof bar!=='object' || !partition || !Number.isFinite(at)) return false;
+    const b=bar as Record<string,unknown>;
+    if (b.kind!=='status' || typeof b.id!=='string' || !uuidString(b.id)) return false;
+    const m=/^\[Minecraft\] 追踪 ([A-Za-z0-9_]{1,16}) [↑↗→↘↓↙←↖●] (\d{1,8}) 格 · (?:同一高度|[高低] \d{1,4} 格) · (-?\d{1,8}), (-?\d{1,4}), (-?\d{1,8}) 状态条进度为 100%。$/u.exec(text);
+    if (!m || (b.reason!=='stage' && b.reason!=='appeared') || !only(b,'id kind reason')) {
+      if(this.last?.id===b.id) this.reset();
+      return false;
+    }
+    const point:TrackReading={id:b.id,player:m[1]!,distance:Number(m[2]),x:Number(m[3]),y:Number(m[4]),z:Number(m[5]),at};
+    const last=this.last, sent=this.sent;
+    this.last=point;
+    const quiet=this.partition===partition && b.reason==='stage' && last && sent
+      && last.id===point.id && last.player===point.player
+      && at>=last.at && at-last.at<15_000 && at-sent.at<30_000
+      // A sudden distance jump or a new destination is useful immediately.
+      && Math.abs(last.distance-point.distance)<18
+      && Math.hypot(point.x-sent.x,point.y-sent.y,point.z-sent.z)<8
+      // Deliver proximity and separation with hysteresis to avoid edge chatter.
+      && !(point.distance<=6 && sent.distance>6)
+      && !(point.distance>=12 && sent.distance<=6)
+      && !(point.distance<=24 && sent.distance>24)
+      && !(point.distance>=36 && sent.distance<=24);
+    this.partition=partition;
+    if (quiet) return true;
+    this.sent=point;
+    return false;
+  }
+}
+
+function tradeItem(value:unknown):string|null {
+  if(!value || typeof value!=='object') return null;
+  const item=value as Record<string,unknown>;
+  if(!only(item,'id count name details enchantments') || !plainId(item.id) || !shortName(item.name)
+    || !countValue(item.count) || !item.count || item.details!=='' || !item.enchantments
+    || typeof item.enchantments!=='object' || Array.isArray(item.enchantments) || Object.keys(item.enchantments).length) return null;
+  return JSON.stringify(item.name)+'('+item.id+')×'+item.count;
+}
+
+// A four-row listing easily exceeds the host's generic 1k text preview.
+// Only normalize a complete read-only page. Never turn a quote into a receipt
+// or an account UUID into a session entity id.
+function tradeView(r:Record<string,unknown>):Display|null {
+  if(!only(r,'schema type mode query page pages total merchantCount observedAt scope truncated unavailableMerchants shopkeepers nextStep offers')
+    || r.schema!==1 || r.type!=='offers' || r.mode!=='buy' || !shortName(r.query)
+    || r.scope!=='loaded_merchants_only' || r.truncated!==false || r.shopkeepers!=='ready'
+    || r.unavailableMerchants!==0 || !countValue(r.observedAt) || !r.observedAt
+    || !countValue(r.page) || !r.page || !countValue(r.pages) || r.pages<r.page
+    || !countValue(r.total) || !countValue(r.merchantCount) || !Array.isArray(r.offers)
+    || !r.offers.length || r.offers.length>r.total || r.offers.length>4 || !r.merchantCount
+    || r.nextStep!=='trade info <商人ID> 查看，trade locate <商人ID> 定位，步行到场右键交易。') return null;
+  const lines:string[]=[];
+  for(const o of r.offers) {
+    if(!o || typeof o!=='object' || !only(o,'merchantId uuid entityUuid name profession source recipe direction costs result outOfStock remainingUses observedAt priceScope location')
+      || !uuidString(o.uuid) || !uuidString(o.entityUuid) || !shortName(o.name) || !shortName(o.profession)
+      || !countValue(o.recipe) || o.observedAt!==r.observedAt || o.direction!=='player_buys' || typeof o.outOfStock!=='boolean'
+      || !Array.isArray(o.costs) || o.costs.length<1 || o.costs.length>2) return null;
+    const shop=o.source==='shopkeepers';
+    if(o.merchantId!==(shop?'s-':'v-')+o.uuid.slice(0,8) || !(shop
+      ? o.priceScope==='viewer_quote' && !('remainingUses' in o)
+      : o.source==='vanilla' && o.priceScope==='current_recipe_reference' && o.entityUuid===o.uuid && countValue(o.remainingUses))) return null;
+    const pos=o.location, item=tradeItem(o.result), costs=o.costs.map(tradeItem);
+    if(!item || costs.includes(null) || !pos || !only(pos,'world x y z') || !plainId(pos.world)
+      || ![pos.x,pos.y,pos.z].every(Number.isSafeInteger)) return null;
+    lines.push(o.merchantId+' '+JSON.stringify(o.name)+'/'+JSON.stringify(o.profession)+' '+pos.world+' ['+[pos.x,pos.y,pos.z]+'] #'+o.recipe+
+      (shop?' 个人报价':' 配方参考余'+o.remainingUses)+' '+costs.join('+')+'→'+item+(o.outOfStock?' 缺货':' 未报缺货'));
+  }
+  const text='[买入报价·非成交] '+JSON.stringify(r.query)+' 页'+r.page+'/'+r.pages+' 共'+r.total+'项/'+r.merchantCount+
+    '商人 仅已加载，未报不可用，商店就绪 @'+r.observedAt+'\n'+lines.join('\n')+
+    '\n商人ID仅供 trade info/locate。到场右键，use 先近查 target 类型及整数 entityId，勿用商人ID或UUID。';
+  return text.length<=900?{text}:null;
+}
 
 function recycleView(r:Record<string,unknown>):Display|null {
   if(r.schemaVersion!==1 || !uuidString(r.requestId) || r.reason!=='ok'||r.success!==true || r.queryOnly!==true
@@ -241,12 +381,13 @@ function storageMoveView(r:Record<string,unknown>):Display|null {
 
 export function packetView(text:string):Display | null {
   if(text.length>64_000)return null;
-  const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT|MC_PROTECTION|MC_INVENTORY_TIDY|MC_ARENA_ECONOMY|MC_INVENTORY_BATCH) (\{[^\r\n]+\})$/u
+  const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT|MC_PROTECTION|MC_INVENTORY_TIDY|MC_ARENA_ECONOMY|MC_INVENTORY_BATCH|MC_TRADE) (\{[^\r\n]+\})$/u
     .exec(text.replace(/ ⟨点击「[^」\n]+」→打开链接 [^\n⟩]+⟩$/u,''));
   if(!m)return null;
   try {
     const packet=JSON.parse(m[2]!);
     if(!packet || packet.error || packet.errors || packet.warning || packet.denied)return null;
+    if(m[1]==='MC_TRADE')return tradeView(packet);
     if(m[1]==='MC_ARENA_ECONOMY')return recycleView(packet);
     if(m[1]==='MC_INVENTORY_BATCH')return storageMoveView(packet);
     if(m[1]==='MC_INVENTORY_TIDY'){
