@@ -1366,3 +1366,39 @@ test('an archive-only mode or explicit dialogue read closes just the matching ta
     assert.doesNotMatch(JSON.stringify(exit),/hidden dispatch|req-5|sample"/);
   } finally {await world.stop();}
 });
+
+for (const pack of ['none','qiandengji']) test('archive cancelled map work without borrowing destination facts ('+pack+')', async t=>{
+  const {world,host}=fixture(t,false,{},pack);
+  const connect=t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  const push=t.mock.method(host,'pushEvent');
+  await world.start(host);
+  try {
+    const body=connect.mock.calls[0].this as unknown as {journal:{run:string};options:MinecraftClientOptions};
+    const observe=body.options.eventObservers![0];
+    const source=pack==='none'?'minecraft':'mymc';
+    const id='01234567-89ab-4cde-af01-234567890abc:109';
+    const e={run:body.journal.run,source,type:source+'.task',senderKey:'minecraft',origin:'external',
+      cursor:8,ts:new Date().toISOString(),contextDelivery:'archive-only',trigger:'piggyback',
+      nativeId:JSON.stringify(['task',id,'cancelled']),text:'old-location-never-forward',
+      execution:{kind:'task',id,terminal:true,phase:'cancelled',goalCompleted:false,evidence:{receipt:'old-location-never-forward'}},
+      meta:{priorMap:true,taskPhase:'cancelled',internalActionReceipt:true,taskSpeechVisibility:'silent'}} satisfies EventEnvelope;
+    const facts=():never=>{throw new Error('prior task tried to read the destination world');};
+    const matched=()=>push.mock.calls.filter(row=>row.arguments[0].meta?.taskOutcome);
+    for(const bad of [{source:'other'},{senderKey:'other'},{run:'old'},{nativeId:'other'},
+      {meta:{...e.meta,priorMap:false}},{meta:{...e.meta,taskPhase:'completed'}},
+      {execution:{...e.execution,terminal:false}},{execution:{...e.execution,id:id+'9'}}])
+      observe({...e,...bad},facts);
+    assert.equal(matched().length,0);
+    observe(e,facts);
+    assert.equal(matched().length,1);
+    const [event,delivery]=matched()[0].arguments;
+    assert.deepEqual(delivery,{trigger:'piggyback',deliver:false});
+    assert.equal(event.meta?.bodyCursor,8);
+    assert.equal(event.meta?.priorMap,true);
+    assert.equal(event.meta?.world,undefined);
+    assert.equal(event.meta?.contextScope,undefined);
+    assert.deepEqual(event.meta?.taskOutcome,{taskId:id,terminalStatus:'cancelled'});
+    assert.doesNotMatch(JSON.stringify(event),/old-location-never-forward|new-map|minecraft:destination/);
+  }finally{await world.stop();}
+});
