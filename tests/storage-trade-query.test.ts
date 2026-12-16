@@ -258,3 +258,19 @@ it('never admits opens, transfers, purchases, quote mutations or injected comman
   expect(q('storage.stash').matchReply('<Alex> ' + row(1), ['1'], 'ag_fixture')).toBeNull();
   expect(q('storage.stash').matchReply(row(1), ['1'], '')).toBeNull();
 });
+
+it('accepts an omitted recycle page only as page one with complete evidence',()=>{
+  const list=q('trade.recycle.list');
+  expect(list.argumentsSchema).toMatchObject({minItems:0,maxItems:1});
+  expect(list.command([])).toBe('/mycli trade recycle list --json');
+  expect(list.command(['48'])).toBe('/mycli trade recycle list 48 --json');
+  for (const v of [['0'],['-1'],[''],['2','sell'],['quote'],['49']]) expect(list.command(v)).toBeNull();
+  const r=setup('trade.recycle.list',[]);
+  try{
+    expect(r.receive(econ('recycle_list_end',{page:2,pages:2,total:12}))).toBe(false);
+    expect(r.receive(econ('recycle_list_end',{page:1,pages:1,total:1}))).toBe(false);
+    expect(r.receive(econ('recycle_list',{source:'bag',slot:0,unitPrice:4,item}))).toBe(true);
+    expect(r.receive(econ('recycle_list_end',{page:1,pages:1,total:1}))).toBe(true);
+    expect(r.read().data?.reply).toMatchObject({data:{complete:true,items:[{slot:0}]}});
+  }finally{r.close();}
+});

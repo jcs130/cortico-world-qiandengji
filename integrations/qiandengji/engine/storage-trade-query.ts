@@ -272,14 +272,15 @@ function economy(kind: 'shop' | 'recycle' | 'wallet' | 'recycle_status'): Server
   const id = kind === 'recycle_status' ? 'trade.recycle.status' : kind === 'wallet' ? 'trade.wallet' : `trade.${kind}.list`;
   return { id, ...(list ? { maxReplyParts: kind === 'shop' ? 64 : 12 } : {}),
     description: kind === 'shop' ? '只读金币商城目录/数量/单价。arguments:[]；缺装先查 storage.overview → storage.stash，已有可用装备直接取。购买用 /mycli trade shop buy <offerId> <份数>，商品入个人箱/待入箱队列。'
-      : kind === 'recycle' ? '只读可回收装备，arguments:["页码1–48"]。chest 是个人箱全局槽，按槽号÷54向上取整查 storage.stash 对应页，需自用可 /mycli arena stash take <槽> 1。只卖多余装备，先 /mycli trade recycle quote <source> <slot> <数量> 再 sell <quoteId>。'
+      : kind === 'recycle' ? '只读可回收装备，省略页码读第1页，arguments:["页码1–48"]。chest 是个人箱全局槽，按槽号÷54向上取整查 storage.stash 对应页，需自用可 /mycli arena stash take <槽> 1。只卖多余装备，先 /mycli trade recycle quote <source> <slot> <数量> 再 sell <quoteId>。'
       : '只读金币余额/待对账状态，arguments:[]；金币不是随身绿宝石。pending/unverified不重试买卖，保留原交易ID与物品证据。',
-    argumentsSchema: kind === 'recycle' ? pageArgs(48) : noArgs,
-    command: args => kind === 'recycle' ? page(args, 48) === null ? null : `/mycli trade recycle list ${args[0]} --json`
+    argumentsSchema: kind === 'recycle' ? pageArgs(48, false) : noArgs,
+    command: args => kind === 'recycle' ? page(args, 48, true) === null ? null
+      : !args.length ? '/mycli trade recycle list --json' : `/mycli trade recycle list ${args[0]} --json`
       : args.length ? null : kind === 'wallet' ? '/mycli arena wallet --json'
       : kind === 'recycle_status' ? '/mycli trade recycle status --json' : '/mycli trade shop list --json',
     matchReply: (text, args, username, parts = []) => {
-      if (!username || (kind === 'recycle' ? page(args, 48) === null : args.length)) return null;
+      if (!username || (kind === 'recycle' ? page(args, 48, true) === null : args.length)) return null;
       const value = json(text, 'MC_ARENA_ECONOMY');
       if (!value || value.schemaVersion !== 1 || value.queryOnly !== true || typeof value.success !== 'boolean'
         || typeof value.requestId !== 'string' || !value.requestId || value.requestId.length > 64) return null;
@@ -297,8 +298,8 @@ function economy(kind: 'shop' | 'recycle' | 'wallet' | 'recycle_status'): Server
       }
       if (value.action !== action + '_end') return null;
       if (kind === 'shop' ? value.quantity !== parts.length
-        : value.page !== Number(args[0]) || !integer(value.total) || !integer(value.pages, 1)
-          || Math.min(12, Math.max(0, value.total - (Number(args[0]) - 1) * 12)) !== parts.length) return null;
+        : value.page !== page(args, 48, true) || !integer(value.total) || !integer(value.pages, 1)
+          || Math.min(12, Math.max(0, value.total - (Number(args[0] ?? '1') - 1) * 12)) !== parts.length) return null;
       return { ok: true, data: { ...compactEconomy(value), complete: true, items: parts } };
     } };
 }
