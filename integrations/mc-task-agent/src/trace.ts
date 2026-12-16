@@ -23,6 +23,15 @@ export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown
   return hooks.actionStateText?.(facts?.liveQueue, facts?.readiness, undefined, undefined, active,
     pauseRead ? {observationPaused:true} : undefined) ?? null;
 }
+/** An attached body can temporarily lose its location after respawn.
+ * Never reuse the previous world's queue, or describe missing telemetry as idle. */
+export function requestBodyState(
+  status:{connection?:{ready?:boolean}|null; facts?:{liveQueue?:unknown;readiness?:unknown}|null}|undefined,
+  pauseRead=false, active?:{stepCount:number},
+) {
+  if(status?.connection?.ready!==true)return '[STATE] busy_task=?\n连接或位置待同步，旧坐标和窗口不可用，等现场更新。';
+  return requestStateText(status.facts,pauseRead,active) ?? '[STATE] busy_task=?\n任务队列待同步，不能据此判断空闲。';
+}
 /** Pause new playback only. Keep request-ID reads available while speaking. */
 export function voiceRestriction(facts: unknown, now=Date.now()) {
   return hooks.unavailableVoiceChoices?.(row(facts).readiness,now);

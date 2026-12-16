@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { requestStateText, noteRestriction, voiceRestriction, disclosureSample, admissionTrace, dialogueOutcome, companionModeOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
+import { requestStateText, requestBodyState, noteRestriction, voiceRestriction, disclosureSample, admissionTrace, dialogueOutcome, companionModeOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
 import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
@@ -863,4 +863,18 @@ test('layout polling forwards the SDK same-layout marker to the request menu whi
     assert.equal(disclosureSample(other,f),other);
     assert.deepEqual(v,copy);
   }
+});
+
+test('an unlocated body never leaks a stale queue or looks idle during respawn',()=>{
+  const live={liveQueue:{observedAt:Date.now(),running:null,hold:null,waiting:[{id:34,skill:'goto'}]}};
+  for (const status of [undefined,{facts:live},{connection:{ready:false},facts:live}]) {
+    const text=requestBodyState(status,true,{stepCount:9});
+    assert.match(text,/^\[STATE\] busy_task=\?\n连接或位置待同步/u);
+    assert.doesNotMatch(text,/none|goto|#34|计数9|暂停观察|暂收起/u);
+    assert.ok(text.length<=80);
+  }
+  const connection={ready:true};
+  assert.match(requestBodyState({connection}),/队列待同步/u);
+  assert.match(requestBodyState({connection,facts:{liveQueue:{...live.liveQueue,observedAt:Date.now()-20000}}}),/队列待同步/u);
+  if(requestStateText(live))assert.equal(requestBodyState({connection,facts:live}),requestStateText(live));
 });

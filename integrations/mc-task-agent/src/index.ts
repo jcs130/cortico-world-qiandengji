@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestStateText, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
+import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
 import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -871,8 +871,9 @@ const definition = (hostBody?: HostBody) => ({
     return {
       id: context.id,
       requestState() {
-        const status = active?.body.status();
-        if (!active || !status?.connection?.ready) return null;
+        if (!active) return null;
+        const status = active.body.status();
+        if (!status.connection?.ready) return requestBodyState(status);
         const origin=active.workerOrigin;
         const summary=origin && origin.run===active.body.journal.run &&
           sameWorkerWorld(origin,observedScope(active.scope,status.facts),status)
@@ -880,7 +881,7 @@ const definition = (hostBody?: HostBody) => ({
         // Never expose a ticket name, untrusted text or another world's owner.
         const plan=origin && summary && summary.id===origin.id && summary.run===origin.run
           ? {stepCount:summary.stepCount} : undefined;
-        return requestStateText(status.facts, active.observations.available() === false, plan);
+        return requestBodyState(status, active.observations.available() === false, plan);
       },
       traceIdentity() {
         const status = active?.body.status();
