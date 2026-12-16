@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { initialCommandSample } from './native-rpg.ts';
 
 /** A display projection only. Never infer quest completion, permissions or
  * the receiving player from prose. This module is not mounted on other servers. */
@@ -55,8 +56,10 @@ export function nativeStateView(text:string): {key:string;text:string;at?:number
     lines[1]!.startsWith('[职业技能现读] '+state[1]+' '+state[2]+'；职业可用：') &&
     lines[2]!.startsWith('[职业成长] 天赋点与天赋树尚未读取。') &&
     lines.every(line=>line.length<=800 && !line.includes('\r'));
+  const status=state[1]==='MC_RPG status' ? initialCommandSample(lines,state[0]) : undefined;
   return {key:'nativeRpg:profile', text:professionView(text), at:Date.parse(state[2]!),
-    ...(bootstrap ? {unboundText:'[职业采样 '+state[2]+'] 当时世界未确认，已归档，不作当前依据。'} : {})};
+    ...(bootstrap || status!==undefined
+      ? {unboundText:'[职业采样 '+state[1]+' '+state[2]+'] 当时世界未确认，已归档，不作当前依据。'+(status??'')} : {})};
 }
 
 // A list entry describes a destination, not arrival, access permission or

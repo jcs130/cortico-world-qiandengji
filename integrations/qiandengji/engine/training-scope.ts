@@ -1,5 +1,8 @@
+import { orderKey } from './order-key.ts';
+import { PLACE_RULE_IDS } from './place-rules.ts';
+
 /** Explicit offline labeling rules. The collector must bind them to the verified server scope.
- * Keep this module dependency-free so a reviewer need not launch the game or import the host. */
+ * Keep this module free of runtime dependencies so a reviewer need not launch the game or import the host. */
 export const QIANDENGJI_PACK_TOOLS = [
   'mc_cast', 'mc_co_build', 'mc_combat_tactic', 'mc_flight_plan', 'mc_guide', 'mc_companions',
   'mc_photo', 'mc_query', 'mc_query_receipt', 'mc_railway', 'mc_skills', 'mc_task_action', 'mc_visual',
@@ -36,11 +39,25 @@ function hasRuleReference(tool: string, args: Data): boolean {
   }
   return false;
 }
+/** For verified tool receipts only. Pass a pack-rule gate to the generic
+ * classifier for these two cases and retain the origin alongside its bucket.
+ * A locally denied repeat did not produce another server transaction. */
+function orderRefusal(trace:{tool?:unknown;args?:unknown;failed?:unknown;code?:unknown;outcomeKind?:unknown}) {
+  const args = record(trace?.args);
+  if (trace?.failed !== true || trace.tool !== 'mc_command' || args?.action !== 'run'
+    || typeof args.command !== 'string' || !orderKey(args.command)) return;
+  if (trace.outcomeKind === 'fail_duplicate' && trace.code === 'shop_order_refused') return 'shop-local-replay';
+  if (trace.outcomeKind === 'fail_precondition'
+    && (trace.code === 'invalid_offer_or_quantity' || trace.code === 'insufficient_balance')) return 'shop-server-refusal';
+}
+
 export const QIANDENGJI_TRACE_RULES = {
+  orderRefusal,
   tools: [...QIANDENGJI_PACK_TOOLS, 'mc_maids'], // historical wire name, never registered
   commandRoots: ['mycli', 'qdcompanion'],
   failureCodes: ['CAST_COOLDOWN', 'site_busy', 'another_contract_active', 'control_changed',
     'COMPANION_NOT_PLAYER','PARTY_MEMBER_UNVERIFIED','TRIAL_ENTRY_GUARD','PARTY_ROSTER_GUARD',
-    'arguments.companion','command_admission','COMPANION_SEAT_RULE'],
+    'arguments.companion','command_admission','COMPANION_SEAT_RULE',
+    ...PLACE_RULE_IDS.map(id => `protection.rule.${id}`)],
   hasRuleReference,
 } as const;
