@@ -1080,3 +1080,22 @@ test('occupied slot outranks generic accept banners only for this live body and 
   changed[1]!.text=changed[1]!.text.replace('[可接]','[已领取]');
   assert.match(text(live,changed),/\[已领取\]/);
 });
+
+test('command sync on login preserves an unbound warning, not a second current profession',()=>{
+  const boot='[原生 RPG 最近观测] MC_RPG status 2026-01-01T00:00:01.000Z；职业 测试；RPG战斗等级 3，经验 1；距下级 9；魔力 1/3；服务端余额 10。RPG等级与原版经验等级分别记录；技能资格查 mc_query {"query":"skills.status"}，完整状态查 mc_query {"query":"status"}。\n'+
+    '[职业成长] 天赋点与天赋树尚未读取。学习点与天赋点独立；学习候选为空不表示天赋或职业进阶已完成。mc_query skills.tree 读天赋；profession.info 加本人职业ID读成长/进阶条件；单项 skills.info。被动无需施法，按目标选择后才用服务端明确的 learn/进阶入口，回查实际点数和能力。\n'+
+    '服务端建议数据（沿用本次状态观察时间，未执行）：'+JSON.stringify({step:'survival',reason:'low_health',nextAction:'检查实况',queryOnly:true,requiresWorldAction:null,missing:null});
+  const first=event(1,boot,{realm:'server',world:undefined,contextScope:null});
+  const bound=event(2,stamp('02'),{realm:'server',contextScope:'scope'});
+  const before=JSON.stringify([first,bound]);
+  const labels=render([first,bound],new DisplayedScene());
+  assert.match(labels.get(1)!,/世界未确认/);
+  assert.match(labels.get(1)!,/low_health/);
+  assert.doesNotMatch(labels.get(1)!,/职业 测试/);
+  assert.match(labels.get(2)!,/职业 样例/);
+  assert.equal(JSON.stringify([first,bound]),before);
+  const current=event(1,boot,{realm:'server',contextScope:'scope'});
+  assert.match(render([current]).get(1)??current.text,/职业 测试/);
+  const other=event(1,boot,{realm:'server',world:undefined,contextScope:null,serverPack:'none'});
+  assert.match(render([other]).get(1)??other.text,/职业 测试/);
+});

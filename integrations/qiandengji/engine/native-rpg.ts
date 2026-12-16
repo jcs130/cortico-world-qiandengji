@@ -234,6 +234,28 @@ export function readNativeRpgPacket(channel: unknown, data: unknown): NativeRpgP
 const names: Record<string, string> = { none: '未选职业', knight: '骑士', mage: '法师', ranger: '游侠',
   cleric: '牧师', beastmaster: '驯兽师', engineer: '工程师' };
 /** Ephemeral connection-local readings; never load old class/money/mana as current. */
+// Match only the status-only bootstrap shape that brief() itself emits.
+// Any new field, extra line or malformed guide must stay visible for review.
+const PROFILE_SUFFIX='。RPG等级与原版经验等级分别记录；技能资格查 mc_query {"query":"skills.status"}，完整状态查 mc_query {"query":"status"}。';
+const GROWTH_SUFFIX='学习点与天赋点独立；学习候选为空不表示天赋或职业进阶已完成。mc_query skills.tree 读天赋；profession.info 加本人职业ID读成长/进阶条件；单项 skills.info。被动无需施法，按目标选择后才用服务端明确的 learn/进阶入口，回查实际点数和能力。';
+const SUGGESTION='服务端建议数据（沿用本次状态观察时间，未执行）：';
+export function initialCommandSample(lines:string[], head:string):string|undefined {
+  if(lines.length<2 || lines.length>3 || lines.some(x=>x.length>3200 || x.includes('\r')))return;
+  const first=lines[0]!;
+  if(!first.startsWith(head)||!first.endsWith(PROFILE_SUFFIX)||
+      lines[1]!=='[职业成长] 天赋点与天赋树尚未读取。'+GROWTH_SUFFIX)return;
+  const facts=first.slice(head.length,-PROFILE_SUFFIX.length);
+  if(!/^职业 [\w\p{Script=Han}:-]{1,64}；RPG战斗等级 \d+，经验 [\d.]+；距下级 [\d.]+；魔力 [\d.]+\/[\d.]+；(?:服务端余额 [\d.]+|经济未就绪或余额未知)$/u.test(facts))return;
+  if(lines.length===2)return '';
+  const notice=lines[2]!;
+  if(!notice.startsWith(SUGGESTION))return;
+  const encoded=notice.slice(SUGGESTION.length);
+  try {
+    const value=guidance(JSON.parse(encoded));
+    if(value && JSON.stringify(value)===encoded)return '\n'+notice;
+  } catch { /* Keep an unrecognised payload in the ordinary view. */ }
+}
+
 export class NativeRpgState {
   private profile: { value: NativeRpgProfile; at: string; source: string } | null = null;
   private learning: { points: number; at: string; skills?: NativeSkills } | null = null;
@@ -336,7 +358,7 @@ export class NativeRpgState {
       ...(n.grantedSpellId ? { grantsActiveSpell: n.grantedSpellId } : { kind: 'passive_attribute_node' }),
       levelAndPointsMet: p.level === undefined ? null : p.level >= n.requiredLevel && this.learning!.points >= n.cost }));
     const current = this.currentAbilities(), available = current?.ids;
-    return head + fields.join('；') + '。RPG等级与原版经验等级分别记录；技能资格查 mc_query {"query":"skills.status"}，完整状态查 mc_query {"query":"status"}。'
+    return head + fields.join('；') + PROFILE_SUFFIX
       + (skills ? `\n职业技能最近观测 ${skills.observedAt}：`
         + `学习候选 ${JSON.stringify(options ?? skills.learnable.slice(0, 6))}`
         + (skills.learnable.length > 6 ? `；另有 ${skills.learnable.length - 6} 项未展开` : '')
@@ -348,8 +370,8 @@ export class NativeRpgState {
       + ([...this.details.values()].some(d => d.invocation === 'command') ? '\n已查专用入口（不是 /mycli cast）：'
         + [...this.details.values()].filter(d => d.invocation === 'command').slice(-4).map(d => `${d.id} → ${d.command}（${d.observedAt}）`).join('；') : '')
       + '\n[职业成长] '+(this.talents?`天赋点 ${this.talents.talentPoints}（${this.talents.observedAt}）；已分配 ${Object.values(this.talents.allocated).reduce((n,a)=>n+a.length,0)} 项，目录 ${Object.keys(this.talents.nodes).length} 项。`:'天赋点与天赋树尚未读取。')
-      + '学习点与天赋点独立；学习候选为空不表示天赋或职业进阶已完成。mc_query skills.tree 读天赋；profession.info 加本人职业ID读成长/进阶条件；单项 skills.info。被动无需施法，按目标选择后才用服务端明确的 learn/进阶入口，回查实际点数和能力。'
-      + (p.guidance ? '\n服务端建议数据（沿用本次状态观察时间，未执行）：' + JSON.stringify(p.guidance) : '');
+      + GROWTH_SUFFIX
+      + (p.guidance ? '\n'+SUGGESTION + JSON.stringify(p.guidance) : '');
   }
   /** Connection-local, class-bound list; no disk history, command or learned conclusion. */
   hasCurrentSkills(): boolean { return !!this.profile?.value.available && !!(this.skills || this.abilitySnapshot); }

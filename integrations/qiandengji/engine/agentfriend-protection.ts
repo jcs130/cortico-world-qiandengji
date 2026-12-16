@@ -1,5 +1,6 @@
 /** 千灯纪 AgentFriend 的单格保护预检。查询只针对实际拟挖/拟放的目标格。 */
 import { Vec3 } from 'vec3';
+import { PLACE_RULE_IDS } from './place-rules.ts';
 import {containsCell,type PublicDenial} from './public-structure.ts';
 export type ProtectAction = 'break' | 'place';
 export type ProtectStatus = 'deny' | 'unknown' | 'allow_likely';
@@ -162,6 +163,7 @@ interface ProtectBot {
 }
 
 export class AgentFriendProtection {
+  readonly placeRuleIds = PLACE_RULE_IDS;
   private readonly cache = new Map<string, { reply: ProtectReply; until: number }>();
   private readonly inflight = new Map<string, Promise<ProtectReply>>();
   private chain: Promise<unknown> = Promise.resolve();

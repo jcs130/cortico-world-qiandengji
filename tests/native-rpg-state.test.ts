@@ -1,3 +1,4 @@
+import { nativeStateView } from '../integrations/qiandengji/engine/event-projection.ts';
 import { OccupiedSiteTracker } from '../integrations/qiandengji/engine/occupied-sites.ts';
 import { TrialSearchState } from '../integrations/qiandengji/engine/trial-search.ts';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -310,4 +311,23 @@ it('keeps legacy spell advice historical as soon as the native backend is seen, 
   expect(catalog.compactIndex()).toContain('待同步'); expect(catalog.discoveryOptions()).toEqual([]);
   catalog.observe('[MC 系统] MC_SPELL_ITEM ' + JSON.stringify(old), at);
   expect(catalog.currentCommandFor('give')).toBeNull(); expect(catalog.readout('give')).toContain('旧 MC_SPELL 历史');
+});
+
+it('distinguishes the early unbound command reading from the first world sample; retains alerts',()=>{
+  for(const guide of [undefined, {step:'survival',reason:'low_health',nextAction:'检查实况',queryOnly:true}]){
+    const state=new NativeRpgState();
+    expect(state.chat(line({...status,guide}),at)).toBe(true);
+    const before=state.brief();
+    const view=nativeStateView(before)!;
+    expect(view.unboundText).toContain('世界未确认');
+    expect(view.unboundText).not.toMatch(/等级3|职业 法师|余额152|\[RPG /);
+    expect(view.text).toContain('[RPG MC_RPG status '+at+']');
+    expect(view.text).toContain('余额152.5');
+    if(guide)expect(view.unboundText).toContain(before.split('\n').at(-1)!);
+    expect(state.brief()).toBe(before);
+    for(const other of [before+'\n外部补充',before.replace('；魔力','；新条件；魔力'),
+        before.replace('[职业成长] ','[未知] '),before.replace('RPG战斗等级','未识别'),before+'\r']) {
+      expect(nativeStateView(other)?.unboundText).toBeUndefined();
+    }
+  }
 });

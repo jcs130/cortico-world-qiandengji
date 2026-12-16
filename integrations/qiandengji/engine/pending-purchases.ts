@@ -1,3 +1,4 @@
+import { orderKey } from './order-key.ts';
 import { zhName } from 'agent-mc-world/extension';
 import type { ToolOutcome } from 'agent-mc-world/contracts';
 
@@ -15,12 +16,6 @@ function sameViewer(a?:Viewer,b?:Viewer) {
 type Dispatch = {serial:number; key?:string; at:number; settled?:true; rejection?:Rejection; notify?:()=>void};
 const shop = /^\/mycli +trade +shop +buy\b/i;
 export function isShopOrder(command:string) { return shop.test(command.trim()); }
-function orderKey(command:string):string|undefined {
-  const m=/^\/mycli +trade +shop +buy +([a-z0-9_]{1,64})(?: +([1-9]\d{0,5}))?$/i.exec(command.trim());
-  if (!m) return;
-  const id=m[1].toLowerCase(), quantity=m[2]??'1';
-  return id+' '+quantity;
-}
 const rejectedOffer='[invalid_offer_or_quantity] 商品ID或份数不正确；未购买。';
 const rejectedHelp='先 /mycli trade shop list 复制ID；/mycli trade shop buy <ID> [份数]。非堆叠装备一次1件，物资每次最多一组。';
 export function shopRejection(text:string):Rejection|undefined {
