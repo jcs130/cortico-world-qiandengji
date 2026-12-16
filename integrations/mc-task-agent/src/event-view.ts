@@ -309,7 +309,7 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
   if (e.type===SYSTEM && m.systemState===true && pack) {
     const packet=record(m.systemProjection);
     if(typeof packet.text==='string' && packet.text.length>0 && packet.text.length<=900 &&
-        /^\[MC 系统\] MC_(?:RPG|COMMUNICATION|WAYPOINT_LIST|WAYPOINT_RESULT|PROTECTION|INVENTORY_TIDY|ARENA_ECONOMY|INVENTORY_BATCH|TRADE) \{/u.test(body)) {
+        /^(?:\[MC 插件\] MC_RPG|\[MC 系统\] MC_(?:RPG|COMMUNICATION|WAYPOINT_LIST|WAYPOINT_RESULT|PROTECTION|INVENTORY_TIDY|ARENA_ECONOMY|INVENTORY_BATCH|TRADE)) \{/u.test(body)) {
       return one({text:packet.text,...(typeof packet.key==='string'?{key:packet.key}:{}),
         ...(typeof packet.at==='number'?{at:packet.at}:{})});
     }
@@ -356,6 +356,14 @@ function sceneDelta(key:string, full:string, old:string):string {
     }
     return [kept.join(' · '),...extra].join('\n');
   }
+  if (key==='state:guildState') {
+    // Compare the entire displayed historical line, including the original
+    // acceptance time. Never remove a current count, requirement or blocker.
+    const lines=full.split('\n'), historical=lines.at(-1);
+    if(historical && lines.length>1 && old.endsWith('\n'+historical) &&
+       /^\d{4}-\d\d-\d\dT[\d:.+Z-]+ \[历史接单·非现阶段\] 已接公会委托：/u.test(historical))
+      return [...lines.slice(0,-1),'历史接单条件同前，非现阶段。'].join('\n');
+  }
   if(key==='state:companions' && full.startsWith('[伙伴现况]') && old.startsWith('[伙伴现况]')) {
     // Staleness changes are not sightings. Keep names, identity, timestamps,
     // location and status on the first sample. Preserve new witnesses.
@@ -393,7 +401,8 @@ function sceneDelta(key:string, full:string, old:string):string {
  * readings. No chat, task receipts, untyped text or command acknowledgements.
  * Handoff, transition and expiry invalidate it before any subsequent comparison. */
 export class DisplayedScene {
-  private instruction?:{scope:string;key:string;at:number};
+  private instructionScope?:string;
+  private instructions=new Map<string,{key:string;at:number}>();
   private lastSeries?:{scope:string; keys:string; at:number};
   private indexScope?:string;
   private indexRows=new Map<string,string>();
@@ -462,7 +471,8 @@ export class DisplayedScene {
   private details=new Map<string,{text:string;at:number}>();
   reset(){
     this.scope=undefined;
-    this.instruction=undefined;
+    this.instructionScope=undefined;
+    this.instructions.clear();
     this.lastSeries=undefined;
     this.indexScope=undefined;
     this.indexRows.clear();
@@ -476,14 +486,23 @@ export class DisplayedScene {
     // Only the pack can mark verbatim status repeats. Never cache the short
     // version as the reference. New sessions, handoffs and changed fields
     // require a full reading, even if the numerical progress did not change.
-    if(this.instruction && view.scope!==this.instruction.scope)this.instruction=undefined;
+    if(view.scope!==this.instructionScope){
+      this.instructions.clear();
+      this.instructionScope=view.scope;
+    }
     const instruction=view.parts.length===1 ? view.parts[0] : undefined;
+    if(instruction?.key?.startsWith('stash:hint:') && !instruction.recap)this.instructions.delete('stash');
     if(instruction?.recap && instruction.key && !instruction.omit){
-      const meta=view.e.meta, stamp=Date.parse(view.e.ts??''), prior=this.instruction;
-      if (!meta?.bodyRun || !meta.world || !meta.contextScope || !Number.isFinite(stamp))this.instruction=undefined;
-      else if(prior && prior.scope===view.scope && prior.key===instruction.key && stamp>=prior.at &&
-          stamp-prior.at<120_000 && instruction.recap.length<instruction.text.length)instruction.text=instruction.recap;
-      else this.instruction={scope:view.scope,key:instruction.key,at:stamp};
+      const meta=view.e.meta, stamp=Date.parse(view.e.ts??'');
+      // Two independent, bounded families. A changed reading replaces the
+      // old one, so even A -> B -> A cannot drop the last instructions.
+      const family=instruction.key.split(':',1)[0]!;
+      const prior=this.instructions.get(family);
+      if (!meta?.bodyRun || !meta.world || !meta.contextScope || !Number.isFinite(stamp) ||
+          (family!=='market' && family!=='stash')) this.instructions.clear();
+      else if(prior && prior.key===instruction.key && stamp>=prior.at && stamp-prior.at<120_000 &&
+          instruction.recap.length<instruction.text.length)instruction.text=instruction.recap;
+      else this.instructions.set(family,{key:instruction.key,at:stamp});
     }
     if(!view.header && view.e.type!==EVIDENCE && !(view.e.meta?.idleReadinessCue && view.e.meta?.bodyRun) && !view.parts.some(p=>p.key==='nativeRpg:profile')) return;
     const meta=view.e.meta, at=Date.parse(view.e.ts??'');
@@ -556,7 +575,7 @@ export class DisplayedScene {
         reduced=true;
       } else {
         const full=part.text;
-        if(prior && at-prior.at<150_000 && (part.key!=='state:companions'||meta.serverPack==='qiandengji')){
+        if(prior && at-prior.at<150_000 && ((part.key!=='state:companions'&&part.key!=='state:guildState')||meta.serverPack==='qiandengji')){
           part.text=sceneDelta(part.key,full,prior.text);
           if (part.text!==full) reduced=true;
         }

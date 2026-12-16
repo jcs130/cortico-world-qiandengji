@@ -521,3 +521,40 @@ it('accepts only a coherent attempt key, and defers to a real teammate once they
   receive('MC_TRIAL_STATE '+JSON.stringify(preview));
   expect(w.cooperationGate(enter)).toBeNull();
 });
+
+it('samples only active admission timers without querying, rebinding or extending expiry',()=>{
+  vi.useFakeTimers();
+  try {
+    const {w,goals,solo,ready,receive}=rig();
+    const at=Date.now();
+    const timers=()=>w.extensionActionGates(Date.now());
+    const soloGate=()=>timers().find((g:{tool:string})=>g.tool==='command:solo.apocalypse');
+    goals.pop();
+    solo('3');
+    expect(soloGate()).toBeUndefined();
+    solo('4',['靴子']);
+    const until=at+15*60_000;
+    expect(soloGate()?.until).toBe(until);
+    vi.advanceTimersByTime(5000);
+    expect(soloGate()?.until).toBe(until);
+    ready('adventure',['靴子']);
+    expect(soloGate()).toBeUndefined();
+    ready('apocalypse');
+    expect(soloGate()).toBeUndefined();
+    ready('apocalypse',['靴子']);
+    expect(soloGate()?.until).toBe(until);
+    w.locateTrip={scope:self.scope,at,until:at+12_000};
+    w.extensionCommandSubmitted(invite);
+    expect(timers()).toEqual([{tool:'command:locate.tp',until:at+12_000},{tool:'command:invite',until:Date.now()+180_000}]);
+    w.cooperationIdentity=()=>({...self,scope:'changed'});
+    expect(timers()).toEqual([]);
+    w.cooperationIdentity=()=>self;
+    vi.advanceTimersByTime(180_001);
+    expect(timers()).toEqual([{tool:'command:solo.apocalypse',until}]);
+    receive(decorated);
+    expect(soloGate()).toBeUndefined();
+    vi.advanceTimersByTime(15*60_000);
+    expect(timers()).toEqual([]);
+    expect(w.readPartyOnce).not.toHaveBeenCalled();
+  } finally {vi.useRealTimers();}
+});
