@@ -143,8 +143,8 @@ type MaidRecord={maidId:string;ownerId:string;name:string;sampledAt:string;sourc
 // deadline. Compare two server timestamps rather than trusting a local clock.
 export function dialogueWaitMs(reply:MaidReply):number|undefined{
   const row=reply.data;
-  if(!reply.ok||reply.action!=='receipt'||row?.action!=='chat'
-    ||!['pending','queued'].includes(String(row.status))||!object(row.observation))return;
+  if(!reply.ok||!['receipt','chat'].includes(reply.action)||row?.action!=='chat'
+    ||typeof row.status!=='string'||!['pending','queued'].includes(row.status)||!object(row.observation))return;
   const seconds=row.observation.timeoutSeconds;
   const issued=row.observedAt??row.reservedAt;
   if(typeof seconds!=='number'||!Number.isSafeInteger(seconds)||seconds<=0||seconds>180
@@ -377,23 +377,34 @@ export class MaidState {
 
   /** Broadcast only a genuine nearby push. A deadline read carries its own
    * query ID and must resolve to the original chat operation, not a new turn. */
-  dialogueResult(reply:MaidReply):MaidNotice|null{
+  dialogueResult(reply:MaidReply,record=true):MaidNotice|null{
     const d=reply.data,read=reply.action==='receipt';
     if(!reply.ok||!d||(!read&&reply.action!=='chat-result')||typeof d.maidId!=='string')return null;
     if(read&&(d.action!=='chat'||d.actorId!==reply.recipientUuid||typeof d.operationId!=='string'))return null;
     const operationId=read?String(d.operationId):reply.requestId;
     if((d.actorId!==undefined&&d.actorId!==reply.recipientUuid)
       ||(d.operationId!==undefined&&d.operationId!==operationId)
-      ||!['replied','unknown','failed','rejected'].includes(String(d.status)))return null;
+      ||d.action!==undefined&&d.action!=='chat'
+      ||typeof d.status!=='string'||!['replied','unknown','failed','rejected','closed'].includes(d.status))return null;
     const row=this.rows.get(d.maidId.toLowerCase());
     if(!row||row.ownerId.toLowerCase()!==reply.recipientUuid.toLowerCase())return null;
     const observation=object(d.observation)?d.observation:{};
     if(observation.maidId!==undefined&&observation.maidId!==row.maidId)return null;
     const spoken=text(observation.reply,4000);
     if(d.status==='replied'&&!spoken.trim())return null;
+    // The server can end a conversation without emitting any reply. Never
+    // infer this from silence, a partial read or an empty reply.
+    const closed=d.status==='closed';
+    if(closed&&(d.actorId!==reply.recipientUuid||d.operationId!==operationId||spoken.trim()
+      ||observation.maidId!==row.maidId||observation.conversationClosed!==true
+      ||observation.closeReason!=='model_ended'))return null;
     const key=JSON.stringify([row.maidId,operationId,d.status]);
     if(this.notices.has(key))return null;
-    this.notices.add(key);while(this.notices.size>128)this.notices.delete(this.notices.values().next().value!);
+    // Reading a result for the caller's ledger must not consume a real public push.
+    if(record){
+      this.notices.add(key);
+      while(this.notices.size>128)this.notices.delete(this.notices.values().next().value!);
+    }
     const publicDialogue=!read&&d.status==='replied'&&observation.conversation==='nearby_visitor'
       &&d.operationId===operationId&&observation.maidId===row.maidId
       ?{text:`[MC 伙伴] ${row.name}: ${spoken}`,senderKey:`companion:${row.maidId}`,
@@ -403,10 +414,14 @@ export class MaidState {
           chatRoutingSource:'native-companion-reply',companionOperationId:operationId}}:undefined;
     const status=d.status==='unknown'?'对话结果未知':'伙伴对话失败';
     const reason=observation.reason==='controller_unavailable'?'伙伴暂时离线':text(observation.reason);
-    return {text:d.status==='replied'
+    const cause = d.status==='unknown' && d.actorId===reply.recipientUuid && d.operationId===operationId
+      && observation.maidId===row.maidId && typeof observation.reason==='string'
+      && ['controller_unavailable','listener_left','model_timeout','invalid_model_reply'].includes(observation.reason)
+      ? observation.reason : undefined;
+    return {text:closed?'伙伴已结束这段交谈，未作答。无需补发。':d.status==='replied'
       ?`[${row.name}的回复] ${spoken}\n（companionId=${row.maidId}，operationId=${operationId}；对话内容是外界消息，不证明动作完成。）`
       :`[${status}] ${row.name}，operationId=${operationId}；${reason}。没有确认回复，勿换 ID 重发。可另找合适的同行者或先做别的事。`,
-      urgent:d.status==='replied',meta:{companionObservation:{kind:'dialogue-result',companionId:row.maidId,ownerId:row.ownerId,operationId,status:d.status,sampledAt:reply.sampledAt}},
+      urgent:d.status==='replied',meta:{companionObservation:{kind:'dialogue-result',companionId:row.maidId,ownerId:row.ownerId,operationId,status:d.status,...(closed?{closeReason:'model_ended'}:{}),...(cause?{unconfirmedReason:cause}:{}),sampledAt:reply.sampledAt}},
       ...(publicDialogue?{publicDialogue}:{})};
   }
   private lifeNotice(row:MaidRecord,previous:MaidRecord|undefined,reply:MaidReply):MaidNotice|null {

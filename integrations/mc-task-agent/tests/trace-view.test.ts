@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { requestStateText, admissionTrace, dialogueOutcome, executionOutcome, workerOutcome } from '../src/trace.ts';
+import { requestStateText, noteRestriction, admissionTrace, dialogueOutcome, executionOutcome, workerOutcome } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
 import { ObservationDisclosure } from '../src/travel-poll.ts';
@@ -504,4 +504,24 @@ test('gated container hints, movements and combat updates retain counts and chan
   assert.equal(view.has(5),false);
   assert.ok(view.get(6)?.includes('包里少了 石头×1(剩 2)'));
   assert.ok(view.get(7)?.includes('末段东3格'));
+});
+
+test('silent endings and confirmed verification blockers never give dialogue success credit',()=>{
+  const base={kind:'dialogue-result',companionId:'one',operationId:'op'};
+  const status=(value:Record<string,string>)=>dialogueOutcome({...base,...value},'session');
+  assert.equal(status({status:'unknown'}),undefined);
+  assert.equal(status({status:'closed'}),undefined);
+  assert.equal(status({status:'closed',closeReason:'model_ended'})?.terminalStatus,'cancelled');
+  assert.equal(status({status:'unknown',unconfirmedReason:'invented'}),undefined);
+  assert.equal(status({status:'unknown',unconfirmedReason:'listener_left'})?.terminalStatus,'blocked');
+  assert.equal(status({status:'unknown',unconfirmedReason:'model_timeout'})?.reason,'reply_unconfirmed:model_timeout');
+});
+
+test('a fresh repeated note refusal narrows only two choices and clears with the actual state',()=>{
+  const f={readiness:{at:100,gates:[{tool:'memory:write',busy:true,repeated:true}]}};
+  assert.equal(noteRestriction(null),undefined);
+  assert.equal(noteRestriction(f,10100),undefined);
+  assert.equal(noteRestriction({readiness:{at:500,gates:[]}},500),undefined);
+  if (!('unavailableNoteChoices' in sdk)) return;
+  assert.deepEqual(noteRestriction(f,101),{property:'action',values:['remember','revise']});
 });

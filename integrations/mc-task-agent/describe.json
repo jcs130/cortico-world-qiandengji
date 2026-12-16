@@ -3636,7 +3636,7 @@
     },
     {
       "name": "mc_memory",
-      "description": "remember kind, summary, content, source at top level. summary<=180, content<=6000. source:{\"kind\":\"agent_note\"} or user_report with speaker+reference or hypothesis. topic only for help. Avoid repeat writes. Help: mc_tool_help {\"name\":\"mc_memory\",\"full\":true}.",
+      "description": "remember kind, summary, content, source at top level. summary<=180, content<=6000. revise needs all four + id+expectedRevision. source:{\"kind\":\"agent_note\"} or user_report with speaker+reference or hypothesis. topic only for help. Help: mc_tool_help {\"name\":\"mc_memory\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -4558,7 +4558,7 @@
     },
     {
       "name": "mc_help",
-      "description": "Find skill manuals by name or query. Empty arguments list skills.",
+      "description": "Action manual for mc_do. {\"skill\":\"use\"} or {\"skills\":[\"eat\",\"take\"]} (max 4), or query alone. {} lists actions. For tool parameters use mc_tool_help with name.",
       "parameters": {
         "type": "object",
         "properties": {
