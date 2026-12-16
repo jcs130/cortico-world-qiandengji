@@ -3,7 +3,7 @@ import { MESSAGE_TOOL, MINECRAFT_TOOL_DECLS, explorationActions, minecraftLifeTo
 import * as minecraftClient from 'agent-mc-world/client';
 import { deferToolParameters, compactToolSchema, MINECRAFT_CHOICE_DECL, type CompactCatalogOptions } from 'agent-mc-world/client';
 import { MYMC_TOOL_DECLS } from '#qiandengji';
-import { SERVER_TOOLS } from '#qiandengji/engine';
+import { QIANDENGJI_PACK_TOOLS, SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
@@ -49,7 +49,7 @@ const detailedToolNames = new Set([
   'mc_goal', 'mc_svc', 'mc_voice', 'mc_tool_help',
 ]);
 
-type OutlineNode = {description?:string; type?:string; enum?:readonly unknown[]; properties?:Record<string,OutlineNode>; required?:string[]; items?:OutlineNode};
+type OutlineNode = {description?:string; type?:string; enum?:readonly unknown[]; anyOf?:readonly OutlineNode[]; properties?:Record<string,OutlineNode>; required?:string[]; items?:OutlineNode};
 // Publish only choices actually available from the loaded SDK. Active engagement
 // and reacting after taking damage are different settings.
 const policySchema = MINECRAFT_TOOL_DECLS.find(tool => tool.name === 'mc_policy')?.parameters as OutlineNode | undefined;
@@ -57,6 +57,9 @@ const engagement = policySchema?.properties?.fight?.enum;
 const engagementHint = engagement?.length ? 'fight:' + engagement.join('|') + '. ' : '';
 const goalSchema = MINECRAFT_TOOL_DECLS.find(tool => tool.name === 'mc_goal')?.parameters as OutlineNode | undefined;
 const revisionSchema = goalSchema?.properties?.revise;
+const goalCheck = goalSchema?.properties?.add?.properties?.plan?.items?.properties?.verify;
+const gearHint = goalCheck?.anyOf?.some(probe => probe.properties?.source?.enum?.includes('equipment'))
+  ? ' Verify worn items with equipment(slot,item).' : '';
 const planGuide = (minecraftClient as {GOAL_PLAN_OUTLINE?:string}).GOAL_PLAN_OUTLINE;
 const revisionHint = revisionSchema?.properties?.restartAttempt
   ? ' Only for a verified new attempt, revise the same slot with target, restartAttempt:true and a new plan. Prior progress does not transfer.'
@@ -64,7 +67,7 @@ const revisionHint = revisionSchema?.properties?.restartAttempt
 const discoveryDescriptions: Record<string, string> = {
   mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason' + (revisionSchema?.required?.includes('reason') ? '' : '?') + '}, milestone:{slot,step,judgment}, step starts at 1. Put query results in judgment. Omit evidenceId unless copied from this step’s recorded landmark. '
     + 'Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. '
-    + 'done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.' + revisionHint,
+    + 'done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.' + revisionHint + gearHint,
   mc_knowledge: 'source:all searches skills, guides, memories and methods. Details by ID.',
   mc_chat: 'Game text. {text} public, {text,to} private, {text,reply:true} same verified whisper. When mc_chat cooldown is shown, skip proactive public sends. Never retry or switch channels to bypass it. Movement continues.',
   mc_memory: 'action:"remember": kind, summary, content, source at top level. action:"revise" needs all four + id+expectedRevision. summary<=180, content<=6000. source:{"kind":"agent_note"} or user_report + speaker AND reference or hypothesis. topic only for help.',
@@ -101,8 +104,15 @@ function projectTool(name: string, description: string, parameters: unknown, lim
   // Some wide nodes contain per-action or nested array contracts. Keep the
   // exact wire shape whenever collapse would change any advertised constraint.
   const result = isDeepStrictEqual(compact.schema, exact.schema) ? compact : exact;
-  if (name !== options.helpTool && (result === exact || denseCompactNames.has(name)) && !result.description.includes(options.helpTool)) {
-    result.description += ` Help: mc_tool_help {"name":"${name}","full":true}.`;
+  // Publish one worked example at the help entry. Shorten only the SDK's
+  // generated link for this tool, never an authored instruction or a schema.
+  const link = `…（完整说明与参数：mc_tool_help {"name":"${name}"}）`;
+  if (name === options.helpTool) {
+    result.description += ' Example: mc_tool_help {"name":"mc_goal","full":true}.';
+  } else if (result.description.endsWith(link)) {
+    result.description = result.description.slice(0, -link.length) + '… mc_tool_help';
+  } else if ((result === exact || denseCompactNames.has(name)) && !result.description.includes(options.helpTool)) {
+    result.description += ' mc_tool_help';
   }
   return result;
 }
@@ -118,7 +128,7 @@ const declarations: Array<(typeof MINECRAFT_TOOL_DECLS)[number]> = [
       ...tool, handler: async () => { throw new Error('Metadata only'); },
     });
     return { ...tool, parameters,
-      description: 'Use steps for every skill OR standalone explore {"explore":{"direction":"east","distance":32}} without steps/queue. ' + tool.description };
+      description: 'Use steps with skill. No steps[i].queue. Or standalone explore {"explore":{"direction":"east","distance":32}} without steps/queue. ' + tool.description };
   }),
   MESSAGE_TOOL,
   minecraftLifeTool(),
@@ -180,11 +190,7 @@ export const outlines = new Map(worldTools.flatMap(tool => {
 
 // Extra tools come from the mounted server pack's declarations. They are
 // advertised by the extension, and selected at runtime only for this body.
-const qiandengjiNames = new Set([
-  'mymc_cast', 'mymc_co_build', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_companions',
-  'mymc_photo', 'mymc_query', 'mymc_query_receipt', 'mymc_railway', 'mymc_skills', 'mymc_task_action',
-  'mymc_visual',
-]);
+const qiandengjiNames = new Set<string>(QIANDENGJI_PACK_TOOLS.map(name => 'my' + name));
 const nativeDeclarations = [...MYMC_TOOL_DECLS];
 for (const tool of SERVER_TOOLS) {
   const name = tool.name.replace(/^mc_/u, 'mymc_');

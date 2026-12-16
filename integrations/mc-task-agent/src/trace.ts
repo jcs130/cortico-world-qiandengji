@@ -117,7 +117,7 @@ export function executionOutcome(native: Reply['execution'], projected?:unknown)
   // A verified subgoal can advance on a partial task. A terminal, a judgment
   // or goalCompleted alone never supplies this label.
   const witnessed = native.kind==='task' && (milestone.advanced===false || (
-    milestone.advanced===true && ['position','inventory','block'].includes(String(milestone.source)) &&
+    milestone.advanced===true && ['position','inventory','block','equipment'].includes(String(milestone.source)) &&
     [milestone.slot,milestone.revision,milestone.step].every(v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0)));
   return { taskId:native.id, terminalStatus, ...(skills ? {skill:skills} : {}),
     ...(witnessed?{goalMilestoneAdvanced:milestone.advanced===true}:{}),
@@ -135,6 +135,16 @@ export function companionModeOutcome(observation: unknown, run: string): Facts |
   if (c.effectsApplied!==false) return;
   if (c.status==='cancelled') return {...task,terminalStatus:'cancelled',reason:'mode_cancelled'};
   if (c.status==='failed' || c.status==='rejected') return {...task,terminalStatus:'failed',reason:'mode_'+c.status};
+}
+
+/** Pre-journal refusal is a terminal failure of the original request, not
+ * an arrival or a new task for the follow-up lookup. */
+export function companionRecallRefusal(observation: unknown, run: string): Facts | undefined {
+  const c=row(observation), target=id(c.companionId), op=id(c.operationId);
+  if (c.kind!=='recall-rejection' || c.action!=='recall' || !target || !op || c.goalCompleted!==false ||
+      c.status!=='rejected' || c.error!=='control_changed' || typeof c.sampledAt!=='string' || !Number.isFinite(Date.parse(c.sampledAt))) return;
+  return {taskId:companionId(run,target,op),skill:'companion.recall',terminalStatus:'failed',
+    reason:'control_changed',goalMilestoneAdvanced:false};
 }
 
 export function dialogueOutcome(observation: unknown, run: string): Facts | undefined {

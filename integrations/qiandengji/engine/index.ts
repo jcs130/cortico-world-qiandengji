@@ -12,3 +12,4 @@ export { CombatSpells } from './combat-spells.ts';
 export { parseSkillsPayload, VIEWER_STATE_CHANNEL } from './viewer-state.ts';
 export { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 export { trialBodyState, TRIAL_DOWNED_REASON } from './trial-body-state.ts';
+export { QIANDENGJI_PACK_TOOLS, QIANDENGJI_TRACE_RULES } from './training-scope.ts';

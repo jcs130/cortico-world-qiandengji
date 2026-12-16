@@ -100,10 +100,10 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
     const mounted = exposed.find(tool => tool.name === name)!;
     assert.ok(JSON.stringify(mounted.parameters).length <= JSON.stringify(previous.schema).length, name);
   }
-  const activeDirect28 = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
-  const direct28Chars = exposed.filter(t => activeDirect28.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
-  assert.ok(direct28Chars < 56000, `Expected active 28 tools < 56000 chars, got ${direct28Chars}`);
-  const packChars = exposed.filter(t => !activeDirect28.has(t.name) && t.name !== 'mc_desktop_result' && t.name !== 'mc_choose')
+  const activeDirect = new Set(baseRequired.filter(n => n !== 'mc_desktop_result'));
+  const directChars = exposed.filter(t => activeDirect.has(t.name)).reduce((s, t) => s + JSON.stringify(t).length, 0);
+  assert.ok(directChars < 56000, `Expected ${activeDirect.size} active tools < 56000 chars, got ${directChars}`);
+  const packChars = exposed.filter(t => !activeDirect.has(t.name) && t.name !== 'mc_desktop_result' && t.name !== 'mc_choose')
     .reduce((s, t) => s + JSON.stringify(t).length, 0);
   assert.ok(packChars < 22000, `Expected Qiandengji pack tools < 22000 chars, got ${packChars}`);
   const description = (name: string) => exposed.find(tool => tool.name === name)?.description ?? '';
@@ -113,6 +113,11 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   assert.match(description('mc_svc'), /No body lease/);
   assert.match(description('mc_tool_help'), /full:true returns the exact selected node in structured data/);
   assert.match(description('mc_blueprint_submit'), /mc_tool_help/);
+  assert.match(description('mc_tool_help'), /mc_tool_help \{"name":"mc_goal","full":true\}/);
+  assert.match(description('mc_do'), /No steps\[i\]\.queue\./);
+  for (const tool of exposed) assert.ok(!tool.description.endsWith(`…（完整说明与参数：mc_tool_help {"name":"${tool.name}"}）`));
+  const goalContract = exposed.find(t=>t.name==='mc_goal')!.parameters;
+  assert.equal(description('mc_goal').includes('equipment(slot,item)'), JSON.stringify(goalContract).includes('"equipment"'));
 });
 
 test('a fresh World starts disabled with an empty custom connection and a compatible advanced profile field', () => {

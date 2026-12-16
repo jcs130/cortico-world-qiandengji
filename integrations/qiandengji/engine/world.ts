@@ -72,6 +72,7 @@ type MaidWrite = {
   checked?: boolean;
   chatScope?: string;
   modeDispatch?: { scope: string; at: number };
+  queueScope?: string;
   resolved?: boolean;
   serverDeadline?: boolean;
   pending?: { at:number; deadline:number; sampledAt:string };
@@ -80,7 +81,7 @@ type MaidWrite = {
 };
 export const SERVER_TOOLS: ReadonlyArray<Omit<ToolDef,'handler'>> = [QIANDENGJI_CAST_TOOL, COMBAT_TACTIC_TOOL, {
     name: 'mc_skills', tags: ['read'],
-    description: 'mc_skills {} lists observed native available profession spells, common spells and learnable nodes. mc_skills {"id":"flight"} checks membership only; a learnable/passive node is not a castable spell. No queries, point spending, preparation or casting are performed. Unknown cost/cooldown/effect remain null. Read mc_query skills.info for the current full definition, mc_combat_tactic for observed combat constraints and Agent-authored combinations, and actual server receipts for effects.',
+    description: 'mc_skills {} reads observed spells and learnable nodes. Use mc_cast with spell to act. mc_skills {"id":"flight"} checks membership only; a learnable/passive node is not a castable spell. No queries, point spending, preparation or casting are performed. Unknown cost/cooldown/effect remain null. Read mc_query skills.info for the current full definition, mc_combat_tactic for observed combat constraints and Agent-authored combinations, and actual server receipts for effects.',
     parameters: { type: 'object', properties: { id: { type: 'string', pattern: '^[a-z][a-z0-9_:-]{0,63}$' } } },
   }, SERVER_QUERY_DECLARATION, QIANDENGJI_COMPANIONS_TOOL, CO_BUILD_TOOL];
 const STATUS_READ='/mycli status --json';
@@ -419,27 +420,32 @@ protected readonly trialSearch = new TrialSearchState();
     this.rpgProgress.bind(world??'');
     return world?this.rpgProgress:undefined;
   }
-  protected override setGoal(args:Record<string,unknown>):string {
+  protected override setGoal(...request:Parameters<TacticalMinecraftWorld['setGoal']>):string {
+    // The optional refusal observer is call-local and absent on older SDKs.
+    const [args,markPackRejection]=request as [Record<string,unknown>,(()=>void)?];
     const edit=args.revise;
     for(const op of [args.block,edit,args.add]){
       if(!record(op))continue;
       for(const field of [op.reason,op.text]){
         if(typeof field!=='string')continue;
         const issue=this.partyMemberIssue(field);
-        if(issue)return '[mc_goal 失败] 未写入。'+issue+' 受阻原因可只写未到场或待核。';
+        if(issue){markPackRejection?.();return '[mc_goal 失败] 未写入。'+issue+' 受阻原因可只写未到场或待核。';}
       }
     }
     if(record(edit)&&typeof edit.text==='string'&&typeof edit.slot==='number'){
       const current=this.goalTable().list.find(g=>g.slot===edit.slot);
       if(current&&(current.revision??1)===edit.expectedRevision&&this.rpgProgress?.revisionConflict(current,{
         kind:current.kind,text:edit.text,target:edit.target===null||typeof edit.target==='string'?edit.target:current.target
-      }))return '#'+edit.slot+' 未修订：原目标的服务器验收场次不能改成另一类任务。先核对当前目标和任务日志，再保留或撤下旧单，勿重复登记。';
+      })){
+        markPackRejection?.();
+        return '#'+edit.slot+' 未修订：原目标的服务器验收场次不能改成另一类任务。先核对当前目标和任务日志，再保留或撤下旧单，勿重复登记。';
+      }
     }
     const op=record(edit)?edit:record(args.add)?args.add:undefined;
     const key=typeof op?.blueprint==='string'?op.blueprint.trim():'';
     const card=key?this.shelterCard():undefined;
     const before=activeShelter(card)?new Map(this.goals().list.map(g=>[g.slot,g.revision??1])):undefined;
-    const receipt=super.setGoal(args);
+    const receipt=super.setGoal(...request);
     const drafts=!Object.keys(args).length&&this.progressHere()?duplicateContractAdvice(this.goalTable().list):undefined;
     if(before&&activeShelter(card)){
       const linked=this.shelterGoals(card).find(g=>g.blueprint===key && before.get(g.slot)!==(g.revision??1));
@@ -1099,7 +1105,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
                 text='未开场。阻碍未变化，不重试开场或反复查询。保留原目标，先另做补给、探索或已接的事，收到队友或入场条件变化再查。';
               else this.lastEntryDenial={scope:who.scope,note,at:now};
             }
-            return {failed:true,text,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
+            return {failed:true,text,data:{status:'not_dispatched',code:entry?'TRIAL_ENTRY_GUARD':'PARTY_ROSTER_GUARD',sent:false,terminal:true,retryable:false}};
           }
           if(entry)this.lastEntryDenial=undefined;
           if(isShopOrder(command)&&this.pendingPurchases)
@@ -1123,7 +1129,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       return {...tool,handler:async(args,ctx)=>{
         if(tool.name==='mc_chat'&&args.reply!==true&&args.replyToMessageId===undefined){
           const issue=this.companionAddressIssue(args.to)??(typeof args.text==='string'?this.companionCommandIssue(args.text):undefined);
-          if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
+          if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',code:'COMPANION_NOT_PLAYER',sent:false,terminal:true,retryable:false}};
         }
         if(tool.name==='mc_chat'&&args.reply===true&&args.to===undefined&&args.replyToMessageId===undefined&&this.numenPrivate?.pending())
           return {failed:true,text:'近期有伙伴私信。请用原消息 replyToMessageId 与 reply:true 指定回复，或明确私聊游戏账号；不能用上一次玩家私聊推测收件人。'};
@@ -1138,7 +1144,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           const conflict=this.partyMemberIssue(args.text,typeof args.to==='string'?args.to.trim():undefined);
           if(conflict)return {failed:true,text:'未发送。'+conflict,data:{status:'not_dispatched',code:'PARTY_MEMBER_UNVERIFIED',sent:false,terminal:true,retryable:false}};
           const issue=this.companionSeatIssue(args.text,args.to);
-          if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
+          if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',code:'COMPANION_SEAT_RULE',sent:false,terminal:true,retryable:false}};
         }
         if((tool.name==='mc_chat'||args.action==='speak')&&typeof args.text==='string'&&claimsPartyEntry(args.text)){
           ctx.signal?.throwIfAborted();
@@ -1243,7 +1249,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           sent:false,terminal:true,retryable:false,goalCompleted:false},failed:true};
     }
     const mode = isCompanionMode(entry.action);
-    if (previous && (entry.order || ((mode || entry.action === 'chat') && previous.submission !== 'not_dispatched'))) return this.maidSubmission(previous,undefined,true);
+    // A queued command can outlive the tool call. Reusing its ID must never
+    // send it again, even if the server rejected it before journal reservation.
+    if (previous && (entry.order || previous.submission !== 'not_dispatched')) return this.maidSubmission(previous,undefined,true);
 
     if(entry.action==='chat'&&typeof native.text==='string'){
       const name=this.maids?.addresses?.().find(row=>row.maidId===entry.maidId)?.name;
@@ -1355,6 +1363,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       return this.maidSubmission(write,{text:length?'伙伴指令超过长度上限，未发送。':'伙伴指令未通过本地校验，未发送。',failed:true});
     }
     const steps:SkillCall[] = [step];
+    write.queueScope=this.dialogueScope(bot);
+    delete write.reply;
     write.submission = 'unknown';
     let result: string | ToolOutcome;
     try {
@@ -1366,6 +1376,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     const outcome = typeof result === 'string' ? {text:result} : result;
     write.submission = outcome.failed ? 'not_dispatched' : 'queued';
+    if (outcome.failed) {
+      delete write.queueScope;
+      delete write.reply;
+    } else this.closeRejectedRecall(write,bot); // May have arrived synchronously during admission.
     return this.maidSubmission(write,outcome);
   }
 
@@ -1449,6 +1463,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const stored = entry.action === 'receipt' && entry.operationId ? this.maidWrites.get(entry.operationId) : undefined;
     const original = stored && stored.entry.maidId === entry.maidId ? stored : undefined;
     if (original) {
+      if (original.queueScope && original.queueScope!==this.dialogueScope(bot))
+        return this.unavailableMaidRead(entry,'world_changed');
       if (original.modeDispatch && original.modeDispatch.scope!==this.dialogueScope(bot))
         return this.unavailableMaidRead(entry,'world_changed');
       if (original.entry.action==='chat' && original.chatScope!==this.dialogueScope(bot))
@@ -1562,6 +1578,24 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return {...outcome,text:[outcome?.text,`伙伴 operationId=${entry.operationId} · ${status}。`,next].filter(Boolean).join('\n'),
       data:{...outcome?.data,companionOperation:operation},...(['not_dispatched','unknown'].includes(status ?? '') ? {failed:true as const} : {})};
   }
+  // The server rejects a native-controlled recall before reserving a journal
+  // row. Only the authenticated *original* push proves that refusal. A later
+  // receipt_missing, a command transport result or a timeout never does.
+  private closeRejectedRecall(write:MaidWrite,bot:Bot) {
+    const {entry,reply}=write;
+    if (entry.action!=='recall' || !entry.maidId || entry.operationId!==entry.requestId
+      || write.submission!=='queued' || write.resolved || !reply || reply.ok!==false || reply.error!=='control_changed'
+      || reply.data?.effectsApplied===true || reply.data?.arrived===true || reply.data?.replayed===true
+      || !this.bridge?.connected || this.bridge.bot!==bot || this.maidWrites.get(entry.requestId)!==write
+      || write.queueScope!==this.dialogueScope(bot) || !matchesMaidReply(reply,entry)
+      || reply.recipientUuid.toLowerCase()!==(bot.player?.uuid??bot._client?.uuid)?.toLowerCase())return;
+    write.resolved=true;
+    this.emit('minecraft.event','伙伴召回被服务器拒绝。',false,{deliver:false,trigger:'piggyback',
+      meta:{receiptSource:'server-push',companionObservation:{kind:'recall-rejection',action:entry.action,
+        companionId:entry.maidId,operationId:entry.requestId,status:'rejected',error:reply.error,
+        sampledAt:reply.sampledAt,goalCompleted:false}}});
+  }
+
   private closeModeRequest(write:MaidWrite,reply:MaidReply,bot:Bot) {
     const dispatch=write.modeDispatch;
     if(!dispatch || write.resolved || write.submission!=='sent' || this.bridge?.bot!==bot || !this.bridge.connected
@@ -1581,6 +1615,8 @@ protected observeMaidReply(reply:MaidReply):void {
     // A late result must not populate the new world's NPC identity, social
     // state, caption stream or operation ledger. Unsolicited speech has no
     // corresponding local command and retains the native checks.
+    if (original?.queueScope && reply.action===original.entry.action && (!bot || original.queueScope!==this.dialogueScope(bot)
+      || reply.recipientUuid.toLowerCase()!==(bot.player?.uuid??bot._client?.uuid)?.toLowerCase())) return;
     if (original?.entry.action==='chat' && (reply.action==='chat'||reply.action==='chat-result')) {
       if (!bot || !this.bridge?.connected || original.chatScope!==this.dialogueScope(bot)) {
         this.stopDialogueCheck(original);
@@ -1592,8 +1628,10 @@ protected observeMaidReply(reply:MaidReply):void {
       this.closeModeRequest(original,reply,bot);
     this.voiceBindings?.observeNearby(reply);
     seedMaidReply(bot, reply);
-    if (!reply.ok && original && matchesMaidReply(reply,original.entry))
+    if (!reply.ok && original && !original.resolved && matchesMaidReply(reply,original.entry)) {
       original.reply=reply;
+      if (bot && original.queueScope) this.closeRejectedRecall(original,bot);
+    }
     if(reply.ok&&reply.action==='chat'&&original?.entry.action==='chat'&&!original.checked&&bot&&port
       &&reply.data?.operationId===original.entry.requestId&&matchesMaidReply(reply,original.entry)
       &&original.chatScope===this.dialogueScope(bot)){
