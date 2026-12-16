@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestStateText, noteRestriction, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, workerOutcome } from './trace.ts';
+import { requestStateText, noteRestriction, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
@@ -842,7 +842,15 @@ const definition = (hostBody?: HostBody) => ({
       id: context.id,
       requestState() {
         const status = active?.body.status();
-        return status?.connection?.ready ? requestStateText(status.facts, active?.observations.available() === false) : null;
+        if (!active || !status?.connection?.ready) return null;
+        const origin=active.workerOrigin;
+        const summary=origin && origin.run===active.body.journal.run &&
+          sameWorkerWorld(origin,observedScope(active.scope,status.facts),status)
+          ? active.worker?.activeSummary() : undefined;
+        // Never expose a ticket name, untrusted text or another world's owner.
+        const plan=origin && summary && summary.id===origin.id && summary.run===origin.run
+          ? {stepCount:summary.stepCount} : undefined;
+        return requestStateText(status.facts, active.observations.available() === false, plan);
       },
       traceIdentity() {
         const status = active?.body.status();
@@ -1243,8 +1251,10 @@ const definition = (hostBody?: HostBody) => ({
               const priorAttempt = instance.workerOrigin?.attempt;
               const res = await workerTool.handler(args, { role: ctx.role, callId: ctx.callId, signal: ctx.signal, log: ctx.log });
               const base = typeof res === 'string' ? { text: res } : { text: res.text, ...(res.failed ? { failed: true as const } : {}) };
-              if (base.failed && base.text.startsWith('Another goal is running:')) {
-                return { text: '我还在做上一件事，没重复开始。等实际进展。', failed: true, terminalNoRetry: true as const };
+              const signal=workerReadFeedback(res,args.action);
+              if (base.failed && (signal?.trace.outcomeKind==='fail_busy'||base.text.startsWith('Another goal is running:'))) {
+                return { text: '我还在做上一件事，没重复开始。等实际进展。', failed: true, terminalNoRetry: true as const,
+                  ...(signal ? {trace:{...signal.trace,decisionId:ctx.callId}} : {}) };
               }
               if (ctx.role !== 'main' || base.failed || typeof res === 'string') return base;
               const snap = res.data as { id?: string; status?: string } | undefined;
@@ -1257,8 +1267,9 @@ const definition = (hostBody?: HostBody) => ({
                 const stepCount = worker.activeSummary()?.stepCount ?? 0;
                 return {
                   ...base,
-                  text: personalStart(args.action,base.text),
-                  trace: { taskId:attempt, operationId:snap.id, skill:'mc_worker',
+                  text: signal ? base.text+'\n原单仍在执行，结果会送达。无需反复查进度。' : personalStart(args.action,base.text),
+                  ...(signal ? {terminalNoRetry:signal.terminalNoRetry}:{}),
+                  trace: { ...signal?.trace, taskId:attempt, operationId:snap.id, skill:'mc_worker',
                     ...(submitted ? {submitted:true as const} : {}), decisionId:ctx.callId },
                   pendingEventKey: key,
                   ...(isPoll ? { backgroundPoll: { key, progress: stepCount } } : {}),

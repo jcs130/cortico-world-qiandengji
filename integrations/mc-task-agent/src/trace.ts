@@ -11,14 +11,14 @@ type Row = Record<string, unknown>;
 type Feedback = { outcomeKind:string; code?:string; redundantPoll?:boolean; terminalNoRetry?:boolean };
 const hooks = client as {
   actionFeedback?(r:Reply): Feedback;
-  actionStateText?(q:unknown, readiness:unknown): string|null;
+  actionStateText?(q:unknown, readiness:unknown, at?:number, prefix?:string, active?:{stepCount:number}): string|null;
   unavailableNoteChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
 };
 export const { plannerAttribution } = decisions as {
   plannerAttribution?(args:{callId:string; sessionId:string; model:string; revision:string}): OperationAttribution;
 };
-export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown} | null, pauseRead=false) {
-  const state=hooks.actionStateText?.(facts?.liveQueue, facts?.readiness) ?? null;
+export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown} | null, pauseRead=false, active?:{stepCount:number}) {
+  const state=hooks.actionStateText?.(facts?.liveQueue, facts?.readiness,undefined,undefined,active) ?? null;
   // Tool-menu rotation alone does not tell a model why a familiar read
   // disappeared. Never replace a safety gate or claim the world is unchanged.
   if(!state || !pauseRead)return state;
@@ -123,6 +123,15 @@ export function dialogueOutcome(observation: unknown, run: string): Facts | unde
   return { ...key, terminalStatus, reason:String(c.status) };
 }
 
+/** A running snapshot alone is not proof of a redundant read. */
+export function workerReadFeedback(res:unknown,action:unknown){
+  const reply=row(res), f=row(reply.feedback), snap=row(reply.data);
+  if(action==='status'&&!reply.failed&&snap.status==='running'&&typeof snap.id==='string'&&snap.id.trim()
+     &&f.code==='worker_status_unchanged'&&f.outcomeKind==='ok_reused'&&f.redundantPoll===true&&f.terminalNoRetry===true)
+    return {terminalNoRetry:true as const,trace:{outcomeKind:'ok_reused' as const,code:'worker_status_unchanged',redundantPoll:true as const}};
+  if(reply.failed===true&&f.code==='worker_busy'&&f.outcomeKind==='fail_busy'&&f.terminalNoRetry===true)
+    return {terminalNoRetry:true as const,trace:{outcomeKind:'fail_busy' as const,code:'worker_busy'}};
+}
 export function workerOutcome(attempt: string | undefined, status: string, durationMs?:number, reason?:string): Facts | undefined {
   if (!attempt) return;
   // 'reported' is a model claim without a verified goal predicate.

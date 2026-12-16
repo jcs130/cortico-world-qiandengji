@@ -419,3 +419,28 @@ it('uses a canonical typed balance for the exact read alias, never for quotes or
   expect(wallet.commandRoute).toEqual({optionalFormatFlag:'--json',fixedReadAliases:['/mycli trade wallet']});
   expect(definitions.filter(d=>JSON.stringify(d.commandRoute)?.includes('fixedReadAliases')).map(d=>d.id)).toEqual(['trade.wallet']);
 });
+
+it('preserves stash window intent and points only a busy unsent page to the corresponding read',async()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never});
+  const read=vi.fn();
+  Object.assign(engine,{queryServer:read,rosterGuard:()=>null});
+  const busy={failed:true,text:'busy',data:{reason:'body_busy',sent:false}};
+  const send=vi.fn(async()=>busy);
+  const base=vi.spyOn(Object.getPrototypeOf(QiandengjiEngine.prototype),'tools')
+    .mockReturnValue([{name:'mc_command',handler:send}]);
+  try {
+    const cmd=engine.tools().find(t=>t.name==='mc_command')!;
+    const run=(line:string)=>cmd.handler({action:'run',command:'/mycli arena stash '+line},{} as never);
+    for (const n of ['1','3','10']) {
+      const result=await run('page '+n);
+      expect(result).toMatchObject({failed:true,data:busy.data});
+      expect((result as {text:string}).text).toContain('{"query":"storage.stash","arguments":["'+n+'"]}');
+    }
+    for (const suffix of ['take 1 5','page 0','page 11','pages','page 4 extra']) expect(await run(suffix)).toBe(busy);
+    const accepted={...busy,failed:false,text:'sent',data:{reason:'',sent:true}};
+    send.mockResolvedValueOnce(accepted);
+    expect(await run('page 1')).toBe(accepted);
+    expect(send).toHaveBeenCalledTimes(9);
+    expect(read).not.toHaveBeenCalled();
+  } finally {base.mockRestore();}
+});
