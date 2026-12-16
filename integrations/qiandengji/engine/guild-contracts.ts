@@ -266,6 +266,10 @@ export class GuildContracts {
       row.names=[...new Set([...row.names,...title])].slice(0,12);
       // A name alone cannot revive a timed-out attempt. A market status
       // also names the task key on the same authenticated connection.
+      if(stage&&text.startsWith('阶段已交付，继续：')&&row.partyObserved!==undefined){
+        delete row.partyObserved;
+        this.latest=now;
+      }
       if(this.current(now))this.latest=row.seen=now;
       this.ready=undefined;return;
     }
@@ -284,13 +288,21 @@ export class GuildContracts {
        v.worldKey!==undefined&&v.worldKey!==world||v.scope!==undefined&&v.scope!=='self')return;
     if(!delivery&&v.type==='MC_MARKET_STATUS'&&v.task===row.id&&v.command==='/mycli guild status'&&
       Number.isSafeInteger(v.progress)&&Number.isSafeInteger(v.target)&&Number(v.target)>0&&
-      (v.runId===undefined||v.runId===row.run))this.latest=row.seen=now;
+      (v.runId===undefined||v.runId===row.run)){
+      this.latest=row.seen=now;
+      if(v.progress===v.target)delete row.partyObserved;
+    }
     if(!this.current(now))return;
     if(!delivery&&v.type==='MC_MARKET_CHECK'){
       this.ready=v.task===row.id&&v.ready===true&&v.phase==='ready_to_submit'&&v.reason==='ready'&&
         (v.runId===undefined||v.runId===row.run)&&
         v.command==='/mycli guild claim'&&Number.isSafeInteger(v.target)&&Number(v.target)>0&&v.progress===v.target
         ?{at:now,amount:Number(v.target)}:undefined;
+      // Readiness supersedes the old prerequisite; it is not settlement.
+      if(this.ready&&row.partyObserved!==undefined){
+        delete row.partyObserved;
+        this.latest=now;
+      }
       return;
     }
     if(!delivery||!this.ready)return;

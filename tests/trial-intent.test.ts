@@ -2,6 +2,7 @@ import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,describe,expect,it,vi} from 'vitest';
+import {GuildContracts} from '../integrations/qiandengji/engine/guild-contracts.ts';
 import {Cooperation} from '../integrations/qiandengji/engine/cooperation.ts';
 import {attemptScope,RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
@@ -508,6 +509,25 @@ describe('legacy assembly planning without free-form goal matching',()=>{
       [{sourceId:'else'},{}],[{readOnly:false},{}],[{partyRequirement:'unknown'},{}],[{nextCommand:'/mycli guild claim'},{}],
       [{remaining:0},{}],[{missingConditions:['无需至少两位队员一起通关第 2 层。']},{}]]){
       const a=rig();a.goals.push(goal());a.receive(journal(row,page));expect(a.w.extensionGoalRequirement(now)).toBeUndefined();
+    }
+  });
+  it('retires planning-only party cues on an authenticated step advance or readiness without treating it as a reward',()=>{
+    const at=Date.now();
+    const packet={type:'MC_MARKET_CHECK',schemaVersion:1,subjectUuid:uuid,task:id,runId:run,
+      command:'/mycli guild claim',ready:true,phase:'ready_to_submit',reason:'ready',progress:1,target:1};
+    for(const line of ['阶段已交付，继续：临时标题。',JSON.stringify(packet),
+      JSON.stringify({...packet,type:'MC_MARKET_STATUS',command:'/mycli guild status'})]){
+      const c=new GuildContracts(),page=JSON.parse(journal().slice('MC_JOURNAL '.length));
+      c.journal(page,world,at);
+      for(const patch of [{subjectUuid:peer},{runId:'other'},{task:'other'},{worldKey:'minecraft:other'},{progress:0}])
+        c.notice(JSON.stringify({...packet,...patch}),at+10,uuid,world);
+      c.notice('正在进行：临时标题。',at+20,uuid,world);
+      expect(c.partyPlan(at+20)).toMatchObject({id,run});
+      c.notice(line,at+30,uuid,world);
+      c.journal(page,world,at+25);
+      expect(c.partyPlan(at+31)).toBeUndefined();
+      expect(c.current(at+31)).toMatchObject({id,run});
+      expect(c.delivery(goal(),at+31)).toBeUndefined();
     }
   });
   it('expires on the server deadline, settlement, a replacement or a confirmed release',()=>{
