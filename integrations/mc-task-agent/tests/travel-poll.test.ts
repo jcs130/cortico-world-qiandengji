@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { travelPoll, ObservationDisclosure, runningQueueSubscription } from '../src/travel-poll.ts';
+import { travelPoll, ObservationDisclosure, rotatedRead, runningQueueSubscription } from '../src/travel-poll.ts';
 const q = { observedAt: 10000, hold: null, waiting: [], running: { id: 1, stepIndex: 0,
   pos: { x: 40, z: 0 }, travel: { dimension: 'custom', destination: [0,70,0] } } };
 function poll(current: unknown, args = {}) {
@@ -175,4 +175,28 @@ test('a combat burst rotates only the next brief disclosure, without claiming un
   }
   take({},{mode:'sites'});assert.equal(g.available(5100),true);
   take();g.reset();assert.equal(g.available(5001),true);
+});
+
+test('rotating the menu offers an idle alternative only on explicit SDK evidence',()=>{
+  const trace={outcomeKind:'ok_reused'};
+  const read={text:'sample',terminalNoRetry:true as const,trace};
+  let legacy=0;
+  const old={epoch:2,record(){legacy++;return true;},reset(){},available(){return false;}};
+  const f={body:'evidence'};
+  const modern={...old,recordForTurn(epoch:number,scope:string,args:object,data:unknown,facts:unknown){
+    assert.deepEqual([epoch,scope,args,data],[2,'scope',{},'packet']);
+    return facts===f?'alternative' as const:'normal' as const;
+  }};
+  const sample=(m:ObservationDisclosure,input:unknown=f,receipt=read)=>rotatedRead(m,2,'scope',{},'packet',input,receipt);
+  const fallback=sample(old);
+  assert.ok(fallback && 'terminalNoRetry' in fallback && fallback.terminalNoRetry);
+  assert.equal(sample(modern,null),undefined);
+  const next=sample(modern);
+  assert.ok(next && !('terminalNoRetry' in next));
+  assert.match(next.text,/身体空闲/u);
+  assert.equal(next.trace,trace);
+  assert.equal(read.terminalNoRetry,true);
+  const failed=rotatedRead(modern,2,'scope',{},'packet',f,{...read,failed:true});
+  assert.ok(failed && 'terminalNoRetry' in failed && failed.terminalNoRetry);
+  assert.equal(legacy,1);
 });

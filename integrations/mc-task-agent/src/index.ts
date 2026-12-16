@@ -1,5 +1,5 @@
 import { personalActivity, personalStart, splitGameSpeech } from './personal-activity.ts';
-import { runningQueueSubscription, ObservationDisclosure, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
+import { runningQueueSubscription, ObservationDisclosure, rotatedRead, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { blockedWorkProjection } from './blocked-work.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -1150,7 +1150,8 @@ const definition = (hostBody?: HostBody) => ({
             const receiptTurn = reply.control?.turnId ?? turnId;
             if (reply.control?.endTurnRequested && receiptTurn && receiptTurn === instance.turnId
                 && (!turnId || turnId === receiptTurn)) await closeDecisionTurn(instance);
-            const facts = communication ? null : body.status().facts;
+            const statusAfter = communication ? undefined : body.status();
+            const facts = statusAfter?.facts ?? null;
             if (tool.name==='mc_do' && !reply.failed && reply.execution?.kind==='task' &&
                 reply.execution.phase==='accepted' && !reply.execution.terminal) {
               const q=facts?.liveQueue;
@@ -1170,9 +1171,13 @@ const definition = (hostBody?: HostBody) => ({
             // Older hosts ignore this optional receipt field. Never start another
             // RPC or hold the body to determine whether polling can yield.
             if (ctx.role !== 'main') return outcome;
-            if (tool.name === 'mc_observe' && receivedScope?.world
-                && instance.observations.record(readEpoch,JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]),args,disclosureSample(reply.data,feedback,reply.failed))) {
-              return { ...outcome, terminalNoRetry:true as const, text: outcome.text + '\n[现场] 同地重复采样，观察暂收起最多 25 秒。按证据行动或结束本轮，新任务或新消息可提前恢复。' };
+            if (tool.name === 'mc_observe' && receivedScope?.world) {
+              const scope=JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]);
+              const idleEvidence=!reply.failed && feedback?.outcomeKind==='ok_reused'
+                && statusAfter?.connection?.ready && !owner && !instance.workerOrigin ? facts : undefined;
+              const rotated=rotatedRead(instance.observations,readEpoch,scope,args,
+                disclosureSample(reply.data,feedback,reply.failed),idleEvidence,outcome);
+              if (rotated) return rotated;
             }
             if (tool.name === 'mc_chat' && startingEpoch===instance.chatEpoch && !reply.failed &&
                 !args.reply && !args.replyTo && !args.replyToMessageId) {

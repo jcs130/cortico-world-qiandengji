@@ -7,7 +7,7 @@ import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival, stashTakeCommandIssue } from './storage-trade-query.ts';
-import { PendingPurchases } from './pending-purchases.ts';
+import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchases.ts';
 import { TrialEquipment } from './trial-equipment.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
@@ -660,6 +660,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       if(who)this.partySignal={scope:who.scope,at:Date.now(),destination};
     }
     if(/\s(?:recycle|stash|储物)\s/iu.test(command))this.trialEquipment?.submitted(command,this.housingViewer());
+    if (isShopOrder(command)) this.pendingPurchases?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command);
     this.villageOrders?.submitted(command,this.housingViewer());
     if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|verify|cancel|submit)\b/iu.test(command))this.housing?.engineering?.invalidate();
@@ -831,7 +832,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
       ?? (/\s(?:sell|buy)\s/iu.test(command)?this.trialGearCue?.(command):null)
-      ?? (/^\s*\/mycli +trade +shop +buy\b/i.test(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
+      ?? (isShopOrder(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
     if (!denied) this.stashMaterials?.dispatch(command);
     return denied;
   }
@@ -1101,6 +1102,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
             return {failed:true,text,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
           }
           if(entry)this.lastEntryDenial=undefined;
+          if(isShopOrder(command)&&this.pendingPurchases)
+            return this.pendingPurchases.run(command,()=>this.housingViewer(),()=>tool.handler(args,ctx),ctx.signal);
           // "page" is an interactive container. Do not silently turn it into a
           // read, but give the equivalent lookup on a confirmed unsent attempt.
           const page = /^\/mycli arena stash page ([1-9]|10)$/.exec(command)?.[1];
@@ -1158,7 +1161,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       coolingSpells?(at:number): {tool:string;until:number}[];
     });
     const slot=this.contractRelease?.actionGates(this.housingViewer(),now) ?? [];
-    return [...slot,...this.cooperationTimers(now),...(spells?.coolingSpells?.(now) ?? [])];
+    return [...slot,...this.cooperationTimers(now),...(this.pendingPurchases?.actionGates(this.housingViewer(),now)??[]),...(spells?.coolingSpells?.(now) ?? [])];
   }
   /** Preview known admission windows only. Never call cooperationGate here:
    * that path may query party membership, refresh the platform or bind a file. */
@@ -1822,7 +1825,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if(/^(?:chest 槽|【回收|MC_(?:TRIAL_|DUNGEON_START |STASH_|INVENTORY_))/u.test(text))
       this.trialEquipment?.feedback(text,this.housingViewer(),this.bridge?.bot?.username);
     if (text.startsWith('MC_TRAVEL ')) this.landings?.observe(text);
-    if (text.startsWith('MC_STASH_TAKE ') || text.startsWith('【购买成功】') || text.includes('；购买 /mycli trade shop buy '))
+    if (shopRejection(text) || text.startsWith('MC_STASH_TAKE ') || text.startsWith('【购买成功】') || text.includes('；购买 /mycli trade shop buy '))
       this.pendingPurchases?.feedback(text,this.housingViewer());
     if (text.startsWith('MC_')) this.stashMaterials?.feedback(text, this.housingViewer());
     if (text.startsWith('MC_GUILD_EXAM ')&&this.shelterExam){
@@ -2320,7 +2323,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
       const denied = command && (this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
         ??this.villageOrders?.admission(command,this.housingViewer())
-        ??this.contractRelease?.admission(command,this.housingViewer())??this.checkStore(command));
+        ??this.contractRelease?.admission(command,this.housingViewer())
+        ??(index===0&&isShopOrder(command)?this.pendingPurchases?.refusal(command,this.housingViewer())?.text:null)
+        ??this.checkStore(command));
       if (denied) return `第 ${index + 1} 步${denied}`;
       if (step.skill === 'server_travel') {
         const issue = this.landings?.mismatch(step, readWorldIdentity(this.bridge?.bot).key ?? '');

@@ -184,7 +184,9 @@ class LegacyObservationDisclosure {
 
 // Prefer the engine's fresh-evidence and repeat policy. The fallback keeps
 // old installations working until their next SDK upgrade.
-export type ObservationDisclosure = Pick<LegacyObservationDisclosure,'record'|'reset'|'available'|'epoch'>;
+export type ObservationDisclosure = Pick<LegacyObservationDisclosure,'record'|'reset'|'available'|'epoch'> & {
+  recordForTurn?(epoch:number, scope:string, args:Dict, result:unknown, facts:unknown): 'normal'|'yield'|'alternative';
+};
 export const ObservationDisclosure: new () => ObservationDisclosure =
   (client as { ObservationDisclosure?: new () => ObservationDisclosure }).ObservationDisclosure
     ?? LegacyObservationDisclosure;
@@ -203,4 +205,20 @@ export function runningQueueSubscription(run:string,scope:{scope:string;realm?:s
   const {pos,elapsedMs,taskElapsedMs,...step}=r;
   return createHash('sha256').update(JSON.stringify([run,scope.scope,scope.realm,scope.world,
     canonical(step),canonical(q.waiting),canonical(d.last)])).digest('hex');
+}
+
+/** Older SDKs can retire a menu but cannot establish a safe alternative. */
+export function rotatedRead<T extends {text:string; failed?:boolean; terminalNoRetry?:true}>(
+  menu:ObservationDisclosure, epoch:number, scope:string, args:Dict, sample:unknown,
+  idleEvidence:unknown, outcome:T,
+) {
+  const rotation=menu.recordForTurn?.(epoch,scope,args,sample,idleEvidence)
+    ?? (menu.record(epoch,scope,args,sample) ? 'yield' : 'normal');
+  if (rotation==='normal') return;
+  if (rotation==='alternative' && idleEvidence && !outcome.failed) {
+    const {terminalNoRetry:_,...read}=outcome;
+    return {...read,text:outcome.text+'\n[现场] 同地复查无新增。观察已收起，身体空闲。可推进当前目标，需等新消息就 end_turn。'};
+  }
+  return {...outcome,terminalNoRetry:true as const,text:outcome.text+
+    '\n[现场] 同地重复采样，观察暂收起最多 25 秒。按证据行动或结束本轮，新任务或新消息可提前恢复。'};
 }
