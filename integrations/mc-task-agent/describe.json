@@ -1679,7 +1679,7 @@
     },
     {
       "name": "mc_goal",
-      "description": "One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason}, milestone:{slot,step,judgment}, step starts at 1. Put query results in judgment. Omit evidenceId unless copied from this step’s recorded landmark. Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.",
+      "description": "One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason}, milestone:{slot,step,judgment}, step from 1, judgment only. verify auto-advances. evidenceId only from this step’s recorded landmark. Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot to defer. Recheck to resume:slot. done:slot after all milestones. Permanent cancellation only: drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.",
       "parameters": {
         "type": "object",
         "properties": {

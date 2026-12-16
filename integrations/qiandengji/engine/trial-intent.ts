@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {guildContractReleased} from './guild-contracts.ts';
+import {guildContractReleased,matchingTrialWait} from './guild-contracts.ts';
 
 type Row=Record<string,unknown>;
 type Goal={text:string;target?:string|null;at?:number;resumedAt?:number;status?:string;slot:number};
@@ -23,6 +23,15 @@ const maxAge=30*60_000;
 const active=(g:Goal)=>g.status!=='paused'&&g.status!=='blocked';
 const focus=(g:Goal)=>Math.max(g.at??0,g.resumedAt??0);
 const playerRule=(text:string)=>/试炼/u.test(text)&&/(?:[两二2]人(?:都)?在线|[两二2](?:人|名(?:玩家|队友))|至少[一1]位队友|组队(?:一起|共同)?通关|party_clear)/u.test(text);
+// A saved plan is enough to recheck the roster after a restart. Do not
+// infer a server rule, eligibility or journal progress from a local title.
+function teamPlan(text:string) {
+  if (playerRule(text)) return true;
+  if (!/试炼/u.test(text)) return false;
+  return text.split(/[。？！；;\n]/u).some(line =>
+    !/(?:不必|不要|不再|不用|无需|不需|取消|放弃|不要求|并非|不一定|不是|单人|单刷|独自)/u.test(line) &&
+    /(?:需(?:要)?|要求|至少|与|和|找)\s*(?:至少\s*)?[两二2]\s*(?:位(?:队员|队友|玩家)|名队员)\s*(?:都?在线|(?:一起|共同|组队)?(?:通关|过关|完成|参与|进入))/u.test(line));
+}
 const fromFirst=(text:string)=>/(?:从\s*第?\s*[一1]\s*层开始|通关(?:试炼塔?)?\s*第\s*[1-6一二三四五六]\s*层)/u.test(text);
 const practice=(g:Goal)=>active(g)&&!/(?:委托|守约协作|组队|party_clear)/u.test(g.text)
   &&/(?:单人|单刷|独自).{0,10}试炼|试炼.{0,10}(?:单人练习|单刷)/u.test(g.text);
@@ -194,7 +203,7 @@ export class TrialIntent {
     const {accepted,observed,companionContactAt}=this.state;
     const contract=accepted!==undefined&&observed!==undefined&&now>=observed&&now-observed<maxAge;
     const invitation=companionContactAt!==undefined&&now>=companionContactAt&&now-companionContactAt<windowMs;
-    const team=goals.filter(g=>active(g)&&playerRule(g.text)&&!/守约协作/u.test(g.text));
+    const team=goals.filter(g=>active(g)&&teamPlan(g.text)&&!/守约协作/u.test(g.text));
     const since=Math.max(contract?accepted:0,invitation?companionContactAt:0,...team.map(focus));
     if(!contract&&!invitation&&!team.length||goals.some(g=>practice(g)&&focus(g)>since))return;
     const rule=contract?this.freshRule(now):undefined;
@@ -208,6 +217,13 @@ export class TrialIntent {
     // from a goal, or let resume change the actual invitation/assembly clock.
     const slots=new Set(team.map(g=>g.slot));
     if(rule)for(const g of goals)if(active(g)&&g.target==='contract:'+rule.id)slots.add(g.slot);
+    // A reconnect can defer the bound slot pending journal confirmation.
+    // Its separately phrased platform wait still depends on assembly. Attach
+    // only to the planning view. Do not refresh the attempt or invitation time.
+    if(slots.size)for(const g of goals)if(active(g)&&!slots.has(g.slot)){
+      const parent=matchingTrialWait(g,goals);
+      if(parent&&slots.has(parent.slot))slots.add(g.slot);
+    }
     return {companion,attempt:'party-trial:'+(contract?accepted:team[0]?.at??companionContactAt??0),since,slots:[...slots],
       firstFloor:contract&&this.state.firstFloor||team.some(g=>fromFirst(g.text)),
       expiresAt:contract?observed+maxAge:invitation?companionContactAt+windowMs:now+maxAge,

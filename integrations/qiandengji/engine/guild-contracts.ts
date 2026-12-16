@@ -45,9 +45,29 @@ export function unboundContractTitle(g:ContractPlan){
   // separately authenticated row or a unique, already-bound board slot.
   return quotedContract(g)||/^([^:：，,。；;\r\n「」《》“”]{4,64})[：:]\s*\S/u.exec(g.text.trim())?.[1].trim();
 }
+// A platform wait can be a free-form restatement of a specific co-op
+// assignment. Require one bound slot and one matching floor. This is a
+// planning conflict only. It cannot grant eligibility, credit or consent.
+function singleFloor(text:string){
+  const floors=new Set(Array.from(text.matchAll(/第\s*(\d{1,3})\s*层/gu), m=>Number(m[1])));
+  if(floors.size===1&&![...floors].includes(0))return [...floors][0];
+}
+export function matchingTrialWait(g:ContractPlan,others:readonly Slot[]){
+  if(g.target||g.evidenceScope||g.blueprint||g.siteId||g.projectId||g.structureId||
+      g.kind&&!/^(?:quest|task|goal)$/u.test(g.kind)||guildContractGoal(g))return;
+  const text=g.text;
+  if(!text.includes('结伴练习')||!/试炼(?:塔|场)?(?:集合)?平台/u.test(text)||
+    !/(?:等|集合|到场|会合)/u.test(text)||!/组队/u.test(text)||!/(?:通关|过关)/u.test(text)||
+    /(?:个人|私人|约定|另约|下一场|下次|单刷|独自|单人|非委托|不[打再要需]|玩家委托|村民|村庄|托管|\b(?:commission|contract)\b|@)/iu.test(text))return;
+  const floor=singleFloor(text);
+  if(!floor)return;
+  const bound=others.filter(other=>other.target==='contract:tm_companion_trial'&&
+    /^contract:[a-f0-9]{64}$/u.test(other.evidenceScope??'')&&other.text.includes('结伴练习')&&singleFloor(other.text)===floor);
+  if(bound.length===1)return bound[0];
+}
 export function matchingContractSlot(g:ContractPlan,others:readonly Slot[]){
   const title=unboundContractTitle(g);
-  if(!title)return;
+  if(!title)return matchingTrialWait(g,others);
   const matches=others.filter(other=>other.evidenceScope?.startsWith('contract:')&&
     other.target?.startsWith('contract:')&&quotedContract(other)===title);
   return matches.length===1?matches[0]:undefined;
