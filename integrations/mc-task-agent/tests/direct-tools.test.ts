@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { explorationActions, MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
+import * as minecraftClientNamespace from 'agent-mc-world/client';
 import { compactToolSchema } from 'agent-mc-world/client';
 import definition from '../src/index.ts';
 
@@ -180,6 +181,12 @@ test('snapshot projection explains close and rejects pseudo-actions without touc
 test('goal outlines disclose attempt resets only if the installed validator supports them',()=>{
   const native = worldTools.find(t=>t.name==='mc_goal')!;
   const outline = outlines.get('mc_goal')!;
+  if ('GOAL_PLAN_OUTLINE' in minecraftClientNamespace) {
+    assert.match(outline.description,/\{"add":\{"text":.*?"verify":\{"source":"inventory"/);
+    assert.match(outline.description,/"judgment":"/);
+    assert.match(JSON.stringify(outline.parameters), /Keep text and plan inside add/);
+    assert.notEqual(outline.description.indexOf(' Nested constraints and examples:'),-1);
+  }
   const schema = (value:unknown)=>(value as {properties:{revise:{required:string[],properties?:Record<string,unknown>}}}).properties.revise;
   const src=schema(native.parameters);
   const visible=schema(outline.parameters);

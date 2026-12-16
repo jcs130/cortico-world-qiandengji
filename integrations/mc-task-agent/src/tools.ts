@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { MESSAGE_TOOL, MINECRAFT_TOOL_DECLS, explorationActions, minecraftLifeTool } from 'agent-mc-world/extension';
+import * as minecraftClient from 'agent-mc-world/client';
 import { deferToolParameters, compactToolSchema, MINECRAFT_CHOICE_DECL, type CompactCatalogOptions } from 'agent-mc-world/client';
 import { MYMC_TOOL_DECLS } from '#qiandengji';
 import { SERVER_TOOLS } from '#qiandengji/engine';
@@ -48,9 +49,10 @@ const detailedToolNames = new Set([
   'mc_goal', 'mc_svc', 'mc_voice', 'mc_tool_help',
 ]);
 
-type OutlineNode = {type?:string; properties?:Record<string,OutlineNode>; required?:string[]; items?:OutlineNode};
+type OutlineNode = {description?:string; type?:string; properties?:Record<string,OutlineNode>; required?:string[]; items?:OutlineNode};
 const goalSchema = MINECRAFT_TOOL_DECLS.find(tool => tool.name === 'mc_goal')?.parameters as OutlineNode | undefined;
 const revisionSchema = goalSchema?.properties?.revise;
+const planGuide = (minecraftClient as {GOAL_PLAN_OUTLINE?:string}).GOAL_PLAN_OUTLINE;
 const revisionHint = revisionSchema?.properties?.restartAttempt
   ? ' Only for a verified new attempt, revise the same slot with target, restartAttempt:true and a new plan. Prior progress does not transfer.'
   : '';
@@ -146,12 +148,17 @@ export const outlines = new Map(worldTools.flatMap(tool => {
   if (!optionalOutlines.has(tool.name)) return [];
   const original = MINECRAFT_TOOL_DECLS.find(item => item.name === tool.name)!;
   const description = tool.description.replace(/ Exact parameter help: mc_tool_help .*$/u, '');
-  const outline = deferToolParameters({ ...original, description });
+  const useGuide = tool.name==='mc_goal' && revisionHint && !revisionSchema?.required?.includes('reason')
+    && typeof planGuide==='string' && planGuide.length>0;
+  const outline = deferToolParameters({ ...original, description: useGuide ? planGuide : description });
   // The native validator and exact help keep the complete nested schema. Show
   // optimistic concurrency and reset fields from the installed SDK even in
   // deferred presentation. Omitted optional properties must remain legal.
   if (outline && tool.name === 'mc_goal' && revisionHint) {
     const slim = outline.parameters as OutlineNode;
+    if (useGuide && slim.properties?.add?.type==='object') {
+      slim.properties.add = { ...slim.properties.add, description:'ONE JSON object. Keep text and plan inside add. No XML.' };
+    }
     const revision = (tool.parameters as OutlineNode).properties?.revise;
     const props = revision?.properties;
     if (revision && slim.properties?.revise && props?.restartAttempt && props.target && props.plan?.type === 'array') {

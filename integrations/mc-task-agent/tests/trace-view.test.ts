@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { requestStateText, noteRestriction, admissionTrace, dialogueOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
+import { requestStateText, noteRestriction, admissionTrace, dialogueOutcome, companionModeOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
 import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
@@ -727,4 +727,18 @@ test('keeps the whole original trial reading in the ledger and shows a scoped fr
     assert.equal(keep(s),s.slice(0,349)+'…');
   }
   assert.equal(trialArchiveField('earlier scope',raw()),'earlier scope');
+});
+
+test('native mode result matches the original submission but carries no goal or arrival credit',()=>{
+  const mode={operationId:'a1',companionId:'buddy',action:'follow',duplicate:false,status:'sent'};
+  const first=admissionTrace('mc_companions',{}, {text:'sent',data:{companionOperation:mode}},'run');
+  assert.ok('submitted' in first && first.submitted);
+  const ok={...mode,kind:'mode-result',status:'applied',effectsApplied:true,goalCompleted:false};
+  assert.deepEqual(companionModeOutcome(ok,'run'),{
+    taskId:first.taskId,skill:'companion.follow',terminalStatus:'done',reason:'mode_applied',goalMilestoneAdvanced:false});
+  assert.equal(dialogueOutcome(ok,'run'),undefined);
+  assert.notEqual(companionModeOutcome(ok,'next')?.taskId,first.taskId);
+  for (const bad of [{kind:'dialogue-result'},{effectsApplied:false},{goalCompleted:true},{status:'pending'},{action:'recall'}])
+    assert.equal(companionModeOutcome({...ok,...bad},'run'),undefined);
+  assert.equal(companionModeOutcome({...ok,status:'rejected',effectsApplied:false},'run')?.terminalStatus,'failed');
 });

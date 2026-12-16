@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestStateText, noteRestriction, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
+import { requestStateText, noteRestriction, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
 import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -445,6 +445,24 @@ const definition = (hostBody?: HostBody) => ({
         eventObservers: [(event, facts) => {
           if (!current() || event.run !== body.journal.run) return;
           const normalized = hostBody ? hostBodyEvent(event) : packHostEvent(event, serverPack);
+          // Generic archive events intentionally bypass minecraftObservation.
+          // A verified server receipt still belongs in the causal index. Pass
+          // only the outcome to the host journal, never the raw text or a wake.
+          if (serverPack==='qiandengji' && !hostBody && event.type==='mymc.event' && event.source==='mymc'
+              && event.origin==='external' && event.senderKey==='minecraft' && !event.execution
+              && event.contextDelivery==='archive-only' && event.trigger==='piggyback') {
+            const {receiptSource,companionObservation} = event.meta??{};
+            if (receiptSource!=='server-push' && receiptSource!=='explicit-read') return;
+            const taskOutcome=companionModeOutcome(companionObservation,event.run)
+              ?? (receiptSource==='explicit-read' ? dialogueOutcome(companionObservation,event.run) : undefined);
+            if (!taskOutcome) return;
+            const scope=observedScope(instanceScope,facts());
+            void worldHost.pushEvent({type:OBSERVATION,ts:event.ts,source:context.id,origin:event.origin,
+              senderKey:context.id,text:'已记录伙伴操作回执。',meta:{...scope,contextScope:contextScopeKey(scope),
+                taskOutcome,serverPack,receiptSource,nativeType:event.type,bodyRun:event.run,bodyCursor:event.cursor}},
+              {trigger:'piggyback',deliver:false}).catch(error=>log.warn('Receipt indexing failed',{error:String(error)}));
+            return;
+          }
           // A body dimension event invalidates prior context. Its payload is
           // never authoritative for the next level, which comes from facts().
           const bodyTransition = hostBody && event.type === 'minecraft.dimension';
@@ -1149,6 +1167,15 @@ const definition = (hostBody?: HostBody) => ({
             if (tool.name === 'mc_observe' && receivedScope?.world
                 && instance.observations.record(readEpoch,JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]),args,reply.data)) {
               return { ...outcome, terminalNoRetry:true as const, text: outcome.text + '\n[现场] 同地多次扫描，当前读数重复。观察暂收起 25 秒，可依据已有证据行动或结束本轮；新任务或新消息会提前恢复。' };
+            }
+            if (tool.name === 'mc_chat' && startingEpoch===instance.chatEpoch && !reply.failed &&
+                !args.reply && !args.replyTo && !args.replyToMessageId) {
+              const until = reply.meta?.draftQuietUntil;
+              const delivery = reply.meta?.chatDelivery as {status?:unknown;boundary?:unknown} | undefined;
+              if (delivery?.status==='sent' && delivery.boundary==='client-transport'
+                  && typeof until==='number' && Number.isSafeInteger(until) && until>Date.now()) {
+                instance.publicQuietUntil = Math.max(instance.publicQuietUntil??0, Math.min(until,Date.now()+60_000));
+              }
             }
             if (terminalChatNoop(tool.name, reply.data)) {
               const data = reply.data as Record<string, unknown>;
