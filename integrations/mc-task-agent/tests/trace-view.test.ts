@@ -451,3 +451,57 @@ test('a rotated observation menu is visible to the model without fake change cla
   assert.equal(requestStateText({liveQueue:{...f.liveQueue,observedAt:Date.now()-20000}},true),null);
   assert.equal(requestStateText(f),base);
 });
+
+test('large mixed locked boards form an on-demand index at the last source, not a decision or payout',()=>{
+  const list=(start=0,patch={},last=1)=>Array.from({length:15},(_,i)=>({
+    ...event(start+i,'[MC 系统] tm_path_'+i+' 路段'+i+' · 提示文字 ['+(i<7?'another_contract_active':'skill_required:arc')+'] · 声望+8 / 绿宝石×'+(i===12?last:1),
+      {systemState:true,contextScope:'ctx',...patch},SYSTEM),ts:new Date(1750000000000+start+i).toISOString()}));
+  const h=new DisplayedScene();
+  const batch=list(),raw=JSON.stringify(batch),views=render(batch,h);
+  assert.equal(JSON.stringify(batch),raw);
+  for(let i=0;i<14;i++)assert.equal(views.get(i),null);
+  assert.match(views.get(14)!,/锁定 ×15 another_contract_active×7 skill_required:arc×8.*仅预览.*mc_messages/);
+  const change=render(list(15,{},3),h);
+  assert.match(change.get(27)!,/tm_path_12 路段12 8\/3/);
+  const active=list(35);active[6]!.text=active[6]!.text.replace('another_contract_active','in_progress');
+  const split=render(active,h);
+  assert.ok(split.get(36)!.includes('tm_path_1'));
+  assert.ok(split.get(41)!.includes('in_progress'));
+  const alt=list(60);alt[7]!.meta!.world='area:b';
+  assert.ok(render(alt,h).get(61)!.includes('tm_path_1'));
+  const untagged=list(80,{serverPack:'none'});
+  assert.ok(render(untagged,h).get(94)?.includes('tm_path_14'));
+  const unknown=list(105);unknown[4]!.text+=' / 特殊条件';
+  assert.match(render(unknown,h).get(109)!,/特殊条件/);
+});
+
+test('project only the exact unchanged automatic tidy receipt, never changed, manual, destructive or ambiguous results',()=>{
+  const synthetic=(digit:string)=>[8,4,4,4,12].map(n=>digit.repeat(n)).join('-');
+  const original={schemaVersion:1,playerUuid:synthetic('1'),requestId:synthetic('2'),
+    action:'tidy',success:true,reason:'unchanged',serverOperator:false,dryRun:false,automatic:true,discardCommon:false,
+    changed:false,beforeOccupied:35,afterOccupied:35,freedSlots:0,mergedItems:0,discarded:[],nextCommand:'/mycli trade recycle list --json'};
+  const packet=(patch={})=>'[MC 系统] MC_INVENTORY_TIDY '+JSON.stringify({...original,...patch});
+  const v=render([event(1,packet(),{systemState:true},SYSTEM)]).get(1)!;
+  assert.match(v,/自动整理.*35\/36格.*未销毁/);
+  assert.ok(!v.includes(original.requestId));
+  for(const patch of [{afterOccupied:34},{freedSlots:1},{automatic:false},{discardCommon:true},{changed:true},
+    {discarded:[{}]},{dryRun:true},{success:false},{playerUuid:''},{extra:true}])assert.deepEqual(projectedSystemPacket(packet(patch)),{});
+});
+
+test('gated container hints, movements and combat updates retain counts and changes',()=>{
+  const hint='[MC 插件] 【背包快满】随身背包只剩 2 格。个人箱 133/200 格，余 67 格。箱内 900 件（武器及法器 10、防具 4、消耗品 60、其他 826）。 建议 /mycli inventory store，整批成功远程存入只耗2魔力。若只存一类，可先存「种子」×3，用 /mycli arena stash putslot 4 3。 清杂物 /mycli inventory clean，捐余物 /mycli inventory donate；均可加 --dry-run。';
+  const notice=(n:number,s:string)=>event(n,s,{systemState:true},SYSTEM);
+  const combat='还在打:3 只在附近(最近的是蜘蛛),刀 6 次命中 4 次,远程发射 2 次命中 1 次,手里是石剑,生命 13/20。';
+  const batch=[notice(1,hint),notice(2,hint),notice(3,hint.replace('putslot 4 3','putslot 4 1')),
+    event(4,combat),event(5,combat,{},'mc-task-agent.chat'),
+    event(6,'往东走了 5 格,现在在 (1, 3, 6);包里少了 石头×1(剩 2)',{nativeType:'minecraft.world'}),
+    event(7,'往东走了 3 格,现在在 (4, 3, 6)',{nativeType:'minecraft.world'})];
+  const view=render(batch);
+  assert.equal(view.get(1),null);
+  assert.match(view.get(2)!,/余2格.*133\/200格余67.*种子.*putslot 4 3.*--dry-run/);
+  assert.ok(view.get(3)?.includes('putslot 4 1'));
+  assert.match(view.get(4)!,/近蜘蛛.*周围3.*4\/6.*1\/2.*石剑.*13\/20/);
+  assert.equal(view.has(5),false);
+  assert.ok(view.get(6)?.includes('包里少了 石头×1(剩 2)'));
+  assert.ok(view.get(7)?.includes('末段东3格'));
+});

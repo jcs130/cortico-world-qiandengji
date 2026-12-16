@@ -4,7 +4,8 @@ import { SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from './observation.ts';
 export interface ProjectableEvent {
   cursor:number; ts?:string; source:string; type:string; text:string; meta?:Record<string,unknown>;
 }
-type Part = { key?:string; text:string; series?:{group:string;header:string;row:string;repeated?:string}; at?:number; omit?:boolean; scene?:boolean; expired?:boolean };
+type Part = { key?:string; text:string; series?:{group:string;header:string;row:string;repeated?:string;
+    index?:{label:string;lookup:string;id:string;bucket:string}}; at?:number; omit?:boolean; scene?:boolean; expired?:boolean };
 type View = { e:ProjectableEvent; scope:string; prefix:string; parts:Part[]; header?:string };
 type Span = [key:string,length:number];
 const movable = new Set(['place','clock','body','life','queue','worker','goals','goalMaterials','currentTrial','travelOptions',
@@ -253,6 +254,15 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
         .replace('这是局部接触水的实测，不证明整段海域可通航。当时 goto 正在游泳，不会自动造船或驾驶。先核对现在的乘坐与附近船，已乘船就继续 ride.to，能复用先复用。','局部触水≠全程可航。当时goto在游，不能造船或开船。先核对乘坐和附近船，优先复用，已乘用ride.to。')
         .replace('也可 mc_options {"intent":"water"} 读取现有船、材料和工具或 mc_script routine:{op:"read",id:"boat_trip"} 读取放船→上船→分段驾驶流程。','查 mc_options water 或 mc_script boat_trip。')});
     }
+    const resume=/^刚才做到一半的任务#(\d+) 接着做\(第 (\d+) 步:(.+)\)。$/u.exec(body);
+    if(resume) return one({text:'续办#'+resume[1]+' 步'+resume[2]+' '+resume[3]});
+    const skirmish=/^还在打:(\d+) 只在附近\(最近的是([^\n(),]{1,32})\),刀 (\d+) 次命中 (\d+) 次,远程发射 (\d+) 次命中 (\d+) 次,手里是([^\n(),]{1,32}),生命 ([\d./]+)。$/u.exec(body);
+    if(skirmish) {
+      const [,n,mob,melee,hits,fire,hit,hand,hp]=skirmish;
+      return one({text:'战中 近'+mob+' 周围'+n+' 近战命中'+hits+'/'+melee+' 远程命中'+hit+'/'+fire+' 主手'+hand+' HP'+hp});
+    }
+    const injury=/^轻微扣血 ([\d.]+) 点，当前生命仍很稳\(([\d./]+)(\(来自[^\n()]+\))?\)。$/u.exec(body);
+    if(injury)return one({text:'轻伤-'+injury[1]+' HP'+injury[2]+(injury[3]??'')});
     if (m.queryNotice===true) {
       const compact=readNotice(body);
       if (compact) return one({text:compact});
@@ -260,7 +270,8 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
     if (pack) {
       const rpg=nativeStateView(body);
       if (rpg) return one(rpg);
-      const compact=body.replace(mobName,'$3 Lv$1 HP$2');
+      const compact=body.replace(mobName,'$3 Lv$1 HP$2')
+        .replace(/^(「[^」\n]{1,65}」)（协议类型：([^）\n]{1,20})）在([东西南北]{1,2})边 ([\d.]+) 格。$/u,'$1($2) $3$4格');
       if (compact!==body) return one({text:compact});
     }
   }
@@ -269,6 +280,14 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
     // Incremental movement is not a total distance or proof of arrival.
     return one({key:'move',text:body.replace(/^往([东西南北]{1,2})走了 ([\d.]+) 格,现在在 /u,'末段$1$2格 @')});
   }
+  if (e.type===OBSERVATION && (m.nativeType==='minecraft.world'||m.nativeType==='mymc.world') &&
+      /^往[东西南北]{1,2}走了 [\d.]+ 格,现在在 \(-?[\d.]+, -?[\d.]+, -?[\d.]+\);/u.test(body)) {
+    // A move plus an inventory or health delta is not a pure position poll.
+    // In particular, do not coalesce it with a later movement.
+    return one({text:body.replace(/^往([东西南北]{1,2})走了 ([\d.]+) 格,现在在 /u,'末段$1$2格 @')
+      .replace(/;当前生物群系：([^;\n]+)（地形类型）$/u,';群系$1')
+      .replace(/;(?:不饿|有点饿|饿了)\(饥饿 (\d+\/20)\)$/u,';饥饿$1')});
+  }
   if (e.type===OBSERVATION && m.idleReadinessCue) return one({text:body
     .replace(/最近未完成的原生动作 ([a-f0-9]{8})-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:([1-9]\d*)。现场条件没有改善时，避免原样重试。/u,'上次#$2 @$1未完成，条件未变勿重试。')
     .replace(/^当前无执行中或排队的身体任务，距首次空闲采样约 ([^。]+)。若现场仍适合，可以按现有计划和授权继续下一步。/u,'空闲约$1，按现况和授权。')
@@ -276,7 +295,7 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
   if (e.type===SYSTEM && m.systemState===true && pack) {
     const packet=record(m.systemProjection);
     if(typeof packet.text==='string' && packet.text.length>0 && packet.text.length<=900 &&
-        /^\[MC 系统\] MC_(?:RPG|COMMUNICATION|WAYPOINT_LIST|WAYPOINT_RESULT|PROTECTION) \{/u.test(body)) {
+        /^\[MC 系统\] MC_(?:RPG|COMMUNICATION|WAYPOINT_LIST|WAYPOINT_RESULT|PROTECTION|INVENTORY_TIDY) \{/u.test(body)) {
       return one({text:packet.text,...(typeof packet.key==='string'?{key:packet.key}:{}),
         ...(typeof packet.at==='number'?{at:packet.at}:{})});
     }
@@ -293,6 +312,19 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
  * provenance, progress, blockers and every changed coordinate in the delta.
  * A returned string is only a view. The cache always holds the original. */
 function sceneDelta(key:string, full:string, old:string):string {
+  if (key==='state:goals' && full.startsWith('[意图待核] 目标:')) {
+    // Repeating the entire board alongside one new receipt can obscure
+    // what changed. Only abbreviate an identical first line, keeping version,
+    // current milestone, active blockers and ALL subsequent evidence.
+    const newline=full.indexOf('\n');
+    if(newline>0 && old.startsWith(full.slice(0,newline+1))) {
+      const [line,...extra]=full.split('\n'), fields=line!.split(' · ');
+      const pending=fields[0]==='[意图待核] 目标:暂无可执行步骤，核验待验项目或重新评估阻碍';
+      if(pending && /^#\d+ v\d+[候阻](?: #\d+ v\d+[候阻])*$/u.test(fields[1]??'') &&
+          fields.slice(2).every(s=>/^#\d+ v\d+(?:阻塞:| )[^#\n]+$/u.test(s)))
+        return ['[意图待核] 暂无可执行步骤，原阻碍同前 '+fields[1],...extra].join('\n');
+    }
+  }
   if (key==='state:goals' && full.startsWith('[意图待核] 目标:#') && old.startsWith('[意图待核] 目标:#')) {
     const [row,...extra]=full.split('\n'), prev=old.split('\n')[0]!;
     const now=row!.split(' · '), before=new Set(prev.split(' · '));
@@ -348,10 +380,12 @@ function sceneDelta(key:string, full:string, old:string):string {
  * Handoff, transition and expiry invalidate it before any subsequent comparison. */
 export class DisplayedScene {
   private lastSeries?:{scope:string; keys:string; at:number};
-  // Coalesce an identical *block* of locked reference data only. Each key is
+  private indexScope?:string;
+  private indexRows=new Map<string,string>();
+  // Coalesce scoped, validated blocks of locked reference data only. Each key is
   // a digest of a complete validated source line, not its shortened display.
   // Emit the unchanged count on the last source cursor (no lookahead).
-  repeatedSeries(rows:View[]):boolean {
+  seriesNotice(rows:View[]):string|undefined {
     const first=rows[0], stamp=Date.parse(first?.e.ts??'');
     const meta=first?.e.meta;
     if (!first || !meta?.bodyRun || !meta.world || !meta.contextScope || !Number.isFinite(stamp)
@@ -359,14 +393,38 @@ export class DisplayedScene {
         r.e.cursor===first.e.cursor+i && r.parts.length===1 && r.parts[0]?.series?.repeated &&
         r.parts[0]?.key && !r.parts[0]?.omit && Math.abs(Date.parse(r.e.ts??'')-stamp)<=5000)) {
       this.lastSeries=undefined;
-      return false;
+      this.indexRows.clear();
+      return;
     }
     const keys=JSON.stringify(rows.map(r=>r.parts[0]!.key));
     const scope=JSON.stringify([first.scope,first.prefix]);
     const prev=this.lastSeries;
-    if(prev && prev.scope===scope && keys===prev.keys && stamp>=prev.at && stamp-prev.at<900_000) return true;
+    if(prev && prev.scope===scope && keys===prev.keys && stamp>=prev.at && stamp-prev.at<900_000)
+      return rows[0]!.parts[0]!.series!.repeated+' ×'+rows.length;
     this.lastSeries={scope,keys,at:stamp};
-    return false;
+    // Only index uninterrupted blocks explicitly marked by the server
+    // pack. Surface the original rows when a lock or advertised reward changes.
+    const counts=new Map<string,number>(), refs=new Map<string,string>();
+    const spec=first.parts[0]!.series!.index;
+    if (!spec) return;
+    for(const row of rows) {
+      const p=row.parts[0]!, v=p.series!.index;
+      if (!v || v.label!==spec.label || v.lookup!==spec.lookup || refs.has(v.id)) return;
+      refs.set(v.id,p.key!);
+      counts.set(v.bucket,(counts.get(v.bucket)??0)+1);
+    }
+    if(this.indexScope!==scope) { this.indexScope=scope; this.indexRows.clear(); }
+    let updated=false;
+    for(const [id,key] of refs) {
+      const prior=this.indexRows.get(id);
+      if(prior && prior!==key)updated=true;
+      this.indexRows.delete(id);
+      this.indexRows.set(id,key);
+    }
+    while(this.indexRows.size>256)this.indexRows.delete(this.indexRows.keys().next().value!);
+    if (updated || rows.length<12) return;
+    const note=spec.label+' ×'+rows.length+' '+[...counts].map(([k,n])=>k+'×'+n).join(' ')+'。'+spec.lookup;
+    return note.length<=480 ? note : undefined;
   }
   private delivered?: {scope:string; label:string; at:number};
   /** Use a short label only after the same, trusted scope was actually shown.
@@ -390,6 +448,8 @@ export class DisplayedScene {
   reset(){
     this.scope=undefined;
     this.lastSeries=undefined;
+    this.indexScope=undefined;
+    this.indexRows.clear();
     this.delivered=undefined;
     this.fields.clear();
     this.sampled=0;
@@ -540,10 +600,11 @@ export function projectMinecraftBatch(events: readonly ProjectableEvent[], histo
         rows.push(next);
       }
       repeatEnd=index+rows.length-1;
-      if(rows.length>=6 && history.repeatedSeries(rows)){
+      const notice=rows.length>=6 ? history.seriesNotice(rows) : undefined;
+      if(notice){
         for(const row of rows.slice(0,-1)) row.parts[0]!.omit=true;
         const summary=rows.at(-1)!.parts[0]!;
-        summary.text=summary.series!.repeated+' ×'+rows.length;
+        summary.text=notice;
       }
     }
     const remaining=v.parts.filter(p=>!p.omit);
