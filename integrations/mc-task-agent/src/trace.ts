@@ -147,6 +147,19 @@ export function companionRecallRefusal(observation: unknown, run: string): Facts
     reason:'control_changed',goalMilestoneAdvanced:false};
 }
 
+/** End the old verification window. Only the local pack's archive observer
+ * may issue this result, separately from the peer's own dialogue result. */
+export function interruptedDialogue(observation: unknown, run: string) {
+  const c=row(observation), target=id(c.companionId), op=id(c.operationId), from=id(c.from), to=id(c.to);
+  const level=/^[a-z0-9_.-]+:[a-z0-9_./-]+$/;
+  if (!run || !target || !op || !from || !to || from===to || !level.test(from) || !level.test(to)
+      || c.kind!=='dialogue-boundary' || c.action!=='chat' || c.status!=='unknown'
+      || c.reason!=='world_changed' || c.goalCompleted!==false) return;
+  const taskOutcome:Facts={taskId:companionId(run,target,op),skill:'companion.chat',
+    terminalStatus:'blocked',reason:'reply_unconfirmed:world_changed',goalMilestoneAdvanced:false};
+  return {from,to,taskOutcome};
+}
+
 export function dialogueOutcome(observation: unknown, run: string): Facts | undefined {
   const c = row(observation), target = id(c.companionId), op = id(c.operationId);
   if (c.kind !== 'dialogue-result' || !target || !op) return;

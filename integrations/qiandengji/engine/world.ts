@@ -72,6 +72,7 @@ type MaidWrite = {
   check?: ReturnType<typeof setTimeout>;
   checked?: boolean;
   chatScope?: string;
+  chatOrigin?: {connection:number;owner:string;world:string};
   modeDispatch?: { scope: string; at: number };
   queueScope?: string;
   resolved?: boolean;
@@ -879,6 +880,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   protected override emit(...args: Parameters<TacticalMinecraftWorld['emit']>): void {
     const [type, text, urgent, options] = args;
     const bot = this.bridge?.bot;
+    if (bot && type==='minecraft.event' && options?.meta?.worldTransition)
+      this.closeDepartedDialogues(bot,options.meta.worldTransition);
     if (type === 'minecraft.event' && options?.meta?.serverQuery) {
       const receipt = options.meta.serverQuery;
       const view = this.housingViewer();
@@ -1258,6 +1261,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const mode = isCompanionMode(entry.action);
     // A queued command can outlive the tool call. Reusing its ID must never
     // send it again, even if the server rejected it before journal reservation.
+    if (previous?.entry.action==='chat' && previous.submission==='queued' && previous.chatScope!==this.dialogueScope(bot))
+      return this.unavailableMaidRead(entry,'world_changed');
     if (previous && (entry.order || previous.submission !== 'not_dispatched')) return this.maidSubmission(previous,undefined,true);
 
     if(entry.action==='chat'&&typeof native.text==='string'){
@@ -1338,6 +1343,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       write.submission = 'dispatching';
       delete write.reason;
       write.chatScope=this.dialogueScope(bot);
+      const world=readWorldIdentity(bot).key, owner=bot.player?.uuid??bot._client?.uuid;
+      write.chatOrigin=world&&owner?{connection:this.connectionGeneration,owner,world}:undefined;
       let attempted=false;
       try {
         const command=commandForCompanion(entry,port.companionFields);
@@ -1415,6 +1422,27 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private dialogueScope(bot:Bot){
     const world=readWorldIdentity(bot);
     return JSON.stringify([this.connectionGeneration,bot.player?.uuid??bot._client?.uuid,world.key,world.revision,world.dimensionType]);
+  }
+
+  // A native world change ends our ability to verify pending chat. It is
+  // never a server rejection, a delivery acknowledgement or a retry signal.
+  private closeDepartedDialogues(bot:Bot,change:unknown) {
+    if (!record(change) || !this.maidWrites?.size || !this.bridge?.connected || this.bridge.bot!==bot) return;
+    const {from,to}=change, owner=bot.player?.uuid??bot._client?.uuid;
+    if (!owner || typeof from!=='string' || !from || typeof to!=='string' || !to || from===to
+        || readWorldIdentity(bot).key!==to) return;
+    for (const [request,write] of this.maidWrites) {
+      const {entry,chatOrigin}=write;
+      if (!chatOrigin || chatOrigin.connection!==this.connectionGeneration || chatOrigin.owner!==owner
+          || chatOrigin.world!==from || write.resolved || write.reply?.ok===false || !write.chatScope || write.submission!=='queued'
+          || entry.action!=='chat' || !entry.maidId || entry.requestId!==request || entry.operationId!==request) continue;
+      this.stopDialogueCheck(write);
+      write.resolved=true;
+      write.chatScope=undefined;
+      this.emit('minecraft.event','切换世界前的伙伴对话已无法核实送达。',false,{deliver:false,trigger:'piggyback',
+        meta:{receiptSource:'scope-ended',companionObservation:{kind:'dialogue-boundary',action:'chat',
+          companionId:entry.maidId,operationId:request,status:'unknown',reason:'world_changed',from,to,goalCompleted:false}}});
+    }
   }
 
   private stopDialogueCheck(write:MaidWrite){

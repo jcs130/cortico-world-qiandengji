@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerOutcome, workerReadFeedback } from './trace.ts';
+import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerOutcome, workerReadFeedback } from './trace.ts';
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -453,14 +453,17 @@ const definition = (hostBody?: HostBody) => ({
               && event.origin==='external' && event.senderKey==='minecraft' && !event.execution
               && event.contextDelivery==='archive-only' && event.trigger==='piggyback' && !isPassiveHudTimer(normalized)) {
             const {receiptSource,companionObservation} = event.meta??{};
-            if (receiptSource!=='server-push' && receiptSource!=='explicit-read') return;
-            const taskOutcome=companionModeOutcome(companionObservation,event.run)
+            const boundary=receiptSource==='scope-ended' ? interruptedDialogue(companionObservation,event.run) : undefined;
+            if (!boundary && receiptSource!=='server-push' && receiptSource!=='explicit-read') return;
+            const taskOutcome=boundary?.taskOutcome ?? companionModeOutcome(companionObservation,event.run)
               ?? (receiptSource==='explicit-read' ? dialogueOutcome(companionObservation,event.run)
                 : companionRecallRefusal(companionObservation,event.run));
             if (!taskOutcome) return;
-            const scope=observedScope(instanceScope,facts());
+            // facts() already describes the next level. Never relabel the old request.
+            const scope=boundary ? {...instanceScope,world:boundary.from} : observedScope(instanceScope,facts());
             void worldHost.pushEvent({type:OBSERVATION,ts:event.ts,source:context.id,origin:event.origin,
               senderKey:context.id,text:'已记录伙伴操作回执。',meta:{...scope,contextScope:contextScopeKey(scope),
+                ...(boundary ? {priorMap:true,deliveryUnknown:true} : {}),
                 taskOutcome,serverPack,receiptSource,nativeType:event.type,bodyRun:event.run,bodyCursor:event.cursor}},
               {trigger:'piggyback',deliver:false}).catch(error=>log.warn('Receipt indexing failed',{error:String(error)}));
             return;

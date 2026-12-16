@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1337,5 +1338,31 @@ test('an archive-only mode or explicit dialogue read closes just the matching ta
     assert.equal(receipt.terminalStatus,'failed');
     assert.equal(receipt.reason,'control_changed');
     assert.notEqual(receipt.taskId,d.taskId);
+    const boundary={...link,operationId:'req-5',kind:'dialogue-boundary',action:'chat',
+      from:'trial:rooms',to:'minecraft:overworld',status:'unknown',reason:'world_changed',goalCompleted:false};
+    const ended={...archived,cursor:5,meta:{receiptSource:'scope-ended',companionObservation:boundary}};
+    for (const bad of [{from:boundary.to},{to:'invalid'},{operationId:''},{companionId:''},
+      {goalCompleted:true},{action:'follow'},{kind:'dialogue-result'},{status:'replied'},{reason:'other'}])
+      observe({...ended,meta:{...ended.meta,companionObservation:{...boundary,...bad}}},facts);
+    for (const receiptSource of ['server-push','explicit-read'])
+      observe({...ended,meta:{...ended.meta,receiptSource}},facts);
+    assert.equal(matched().length,3);
+    observe(ended,facts);
+    assert.equal(matched().length,4);
+    const [exit,opts]=matched()[3].arguments;
+    assert.equal(opts?.deliver,false);
+    assert.equal(opts?.trigger,'piggyback');
+    assert.equal(exit.meta?.world,boundary.from);
+    assert.equal(exit.meta?.deliveryUnknown,true);
+    assert.equal(exit.meta?.priorMap,true);
+    const o=exit.meta?.taskOutcome as Record<string,unknown>;
+    assert.equal(o.skill,'companion.chat');
+    assert.equal(o.terminalStatus,'blocked');
+    assert.equal(o.reason,'reply_unconfirmed:world_changed');
+    assert.equal(o.goalMilestoneAdvanced,false);
+    assert.notEqual(o.taskId,d.taskId);
+    assert.equal(o.taskId,'companion:'+createHash('sha256')
+      .update(JSON.stringify([body.journal.run,boundary.companionId,boundary.operationId])).digest('hex'));
+    assert.doesNotMatch(JSON.stringify(exit),/hidden dispatch|req-5|sample"/);
   } finally {await world.stop();}
 });
