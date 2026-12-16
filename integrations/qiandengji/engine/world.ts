@@ -611,7 +611,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return {name:bot.username,uuid,world,worldUuid:identity.uuid,scope};
   }
   protected extensionGoalRequirement(now:number){
-    const exam=this.progressHere()?.cooperation(now),retry=exam?undefined:this.retryNeed?.(now);
+    const progress=this.progressHere(),exam=progress?.cooperation(now),retry=exam?undefined:this.retryNeed?.(now);
     const who=this.cooperationIdentity();
     const bot=this.bridge?.bot;
     if(!bot||!who)return;
@@ -619,25 +619,29 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const team=this.cooperationParty?.intent.need(goals,now);
     if(team?.companion&&!this.cooperationParty.waiting(who.scope,now)&&
         this.cooperationParty.players(who.scope,now,Object.values(bot.players??{}).map(p=>p.uuid))<2)return;
-    const contract=team??exam??retry;
-    if(!contract||!team&&(exam?.stale||exam?.companionWitness===true))return;
+    // Recover the planning slot after a goal rename. Do not feed this
+    // projection into trial admission or use it to infer attendance.
+    const plan=!team?.slots.length?progress?.pendingPartyPlan?.(goals,now):undefined;
+    const contract=plan??team??exam??retry;
+    if(!contract||!plan&&!team&&(exam?.stale||exam?.companionWitness===true))return;
     const trial=this.trialSearch.facts(now);
     const busy=trial.fresh&&'participant' in trial&&trial.participant===true&&trial.active===true;
-    const slots=team?.slots??retry?.slots??goals.filter(g=>g.target==='guild.exam.cooperation_basic'||/守约协作|组队通关|party_clear/u.test(g.text)).map(g=>g.slot);
+    const slots=plan?.slots??team?.slots??retry?.slots??goals.filter(g=>g.target==='guild.exam.cooperation_basic'||/守约协作|组队通关|party_clear/u.test(g.text)).map(g=>g.slot);
     const online=Object.values(bot.players??{}).map(p=>p.uuid);
     const confirmed=this.cooperationParty.players(who.scope,now,online);
     // An online roster does not attest the same player's presence on the
     // platform. Keep the real head count, while deferring the entry step.
     const check=confirmed>=2&&!busy;
-    const since=team?.since??0;
+    const since=plan?.since??team?.since??0;
     const participationReady=busy?undefined:check&&this.cooperationParty.assembled(who.scope,now,online,since);
     const meeting=check&&!participationReady?this.cooperationParty.assemblyHint(who.scope,now,online,since)
       ??'先核实 trial.status 与正式队伍名单，集结通知和准备标记都不算到场。':undefined;
     return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,participationReady,
       waitingUntil:this.cooperationParty.waitingUntil(who.scope,now),
-      label:team?.label??(retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):exam?.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）'),
+      ...(plan?.recheckOnly?{recheckOnly:true as const}:{}),
+      label:plan?.label??team?.label??(retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):exam?.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）'),
       invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 mc_query party.status',
-      verify:meeting?meeting:team?'查 trial.status 核对同一名队友可入场，伙伴同行不算玩家。清层后查 journal mine 核实委托进度。':
+      verify:plan?.recheckOnly?'再考虑开场时用 journal mine 复核，保留约定。':meeting?meeting:team||plan?'查 trial.status 核对同一名队友可入场，伙伴同行不算玩家。清层后查 journal mine 核实委托进度。':
         retry?'核对集合平台名单再挑战。改目标不会取消已发的邀请。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){
