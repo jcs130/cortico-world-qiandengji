@@ -3,7 +3,7 @@ import { MESSAGE_TOOL, MINECRAFT_TOOL_DECLS, explorationActions, minecraftLifeTo
 import * as minecraftClient from 'agent-mc-world/client';
 import { deferToolParameters, compactToolSchema, MINECRAFT_CHOICE_DECL, type CompactCatalogOptions } from 'agent-mc-world/client';
 import { MYMC_TOOL_DECLS } from '#qiandengji';
-import { SERVER_TOOLS } from '#qiandengji/engine';
+import { QIANDENGJI_PACK_TOOLS, SERVER_TOOLS } from '#qiandengji/engine';
 import { publicPackName } from './server-pack.ts';
 
 export const communicationNames = new Set(['mc_chat', 'mc_voice', 'mc_svc']);
@@ -180,11 +180,7 @@ export const outlines = new Map(worldTools.flatMap(tool => {
 
 // Extra tools come from the mounted server pack's declarations. They are
 // advertised by the extension, and selected at runtime only for this body.
-const qiandengjiNames = new Set([
-  'mymc_cast', 'mymc_co_build', 'mymc_combat_tactic', 'mymc_flight_plan', 'mymc_guide', 'mymc_companions',
-  'mymc_photo', 'mymc_query', 'mymc_query_receipt', 'mymc_railway', 'mymc_skills', 'mymc_task_action',
-  'mymc_visual',
-]);
+const qiandengjiNames = new Set<string>(QIANDENGJI_PACK_TOOLS.map(name => 'my' + name));
 const nativeDeclarations = [...MYMC_TOOL_DECLS];
 for (const tool of SERVER_TOOLS) {
   const name = tool.name.replace(/^mc_/u, 'mymc_');

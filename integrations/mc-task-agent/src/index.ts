@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
+import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerOutcome, workerReadFeedback } from './trace.ts';
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -455,7 +455,8 @@ const definition = (hostBody?: HostBody) => ({
             const {receiptSource,companionObservation} = event.meta??{};
             if (receiptSource!=='server-push' && receiptSource!=='explicit-read') return;
             const taskOutcome=companionModeOutcome(companionObservation,event.run)
-              ?? (receiptSource==='explicit-read' ? dialogueOutcome(companionObservation,event.run) : undefined);
+              ?? (receiptSource==='explicit-read' ? dialogueOutcome(companionObservation,event.run)
+                : companionRecallRefusal(companionObservation,event.run));
             if (!taskOutcome) return;
             const scope=observedScope(instanceScope,facts());
             void worldHost.pushEvent({type:OBSERVATION,ts:event.ts,source:context.id,origin:event.origin,

@@ -1304,3 +1304,55 @@ it('never resends a dialogue after an ambiguous transport exception or through a
   expect(chat).toHaveBeenCalledOnce();
   expect(port.request).not.toHaveBeenCalled();
 });
+
+function recallFixture() {
+  const requestId='local-recall-1';
+  const rig=workshopEngine(async args=>({...reply('receipt',{},String(args.requestId)),ok:false,error:'receipt_missing'}));
+  const emit=vi.fn(), bot={player:{uuid:owner},game:{dimension:'overworld'}};
+  Object.assign(rig.engine,{bridge:{connected:true,bot},emit});
+  const packet={...reply('recall',{message:'ignored'},requestId),ok:false,error:'control_changed'};
+  const send=()=>rig.call({action:'recall',companionId:id,requestId});
+  const read=()=>rig.call({action:'receipt',operationAction:'recall',companionId:id,operationId:requestId});
+  const push=(patch:Record<string,unknown>={})=>(rig.engine as any).observeMaidReply({...packet,...patch});
+  const notices=()=>emit.mock.calls.filter(c=>c[3]?.meta?.companionObservation?.kind==='recall-rejection');
+  return {...rig,send,read,push,bot,requestId,notices};
+}
+it.each(['early','normal'])('correlates a %s pre-journal recall refusal once, never resending its original ID',async timing=>{
+  const f=recallFixture();
+  if(timing==='early')f.enqueue.mockImplementationOnce(()=>{
+    f.push();
+    expect(f.notices()).toHaveLength(0);
+    return {text:'accepted',data:{status:'accepted',taskId:12}};
+  });
+  expect(await f.send()).toMatchObject({data:{companionOperation:{status:'queued',duplicate:false}}});
+  if(timing==='normal')f.push();
+  f.push();
+  expect(await f.send()).toMatchObject({data:{companionOperation:{duplicate:true}}});
+  expect(await f.read()).toMatchObject({failed:true,data:{receiptSource:'current_connection_original_reply',reply:{error:'control_changed'}}});
+  expect(f.enqueue).toHaveBeenCalledTimes(1);
+  expect(f.notices()).toHaveLength(1);
+  expect(f.notices()[0][3]).toMatchObject({trigger:'piggyback',deliver:false,meta:{receiptSource:'server-push',
+    companionObservation:{action:'recall',status:'rejected',error:'control_changed',companionId:id,operationId:f.requestId,goalCompleted:false}}});
+});
+it('leaves recall unconfirmed on lookup failure, unrelated recipients, read envelopes and late responses',async()=>{
+  const f=recallFixture();
+  await f.send();
+  await f.read();
+  for(const patch of [{recipientUuid:id},{action:'receipt'},{requestId:'other'},{error:'receipt_missing'},
+    {error:'recall_unconfirmed'},{data:{operationId:'other'}},{data:{maidId:owner}},{data:{arrived:true}},
+    {data:{replayed:true}},{data:{effectsApplied:true}}])f.push(patch);
+  f.bot.game.dimension='elsewhere';
+  f.push();
+  expect(await f.read()).toMatchObject({failed:true,data:{reason:'world_changed'}});
+  expect(f.port.request).toHaveBeenCalledTimes(1);
+  expect(f.notices()).toHaveLength(0);
+});
+it('never attributes a synchronous response to a locally refused or disconnected recall',async()=>{
+  const f=recallFixture();
+  f.enqueue.mockImplementationOnce(()=>{ f.push();return {text:'refused',data:{status:'not_dispatched',taskId:0},failed:true}; });
+  expect(await f.send()).toMatchObject({failed:true});
+  expect(await f.send()).toMatchObject({data:{companionOperation:{duplicate:false,status:'queued'}}});
+  (f.engine as any).bridge.connected=false;
+  f.push();
+  expect(f.notices()).toHaveLength(0);
+});

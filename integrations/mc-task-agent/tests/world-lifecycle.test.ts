@@ -1276,5 +1276,19 @@ test('an archive-only mode or explicit dialogue read closes just the matching ta
     const d=dialogue.meta?.taskOutcome as Record<string,unknown>;
     assert.equal(d.skill,'companion.chat');
     assert.notEqual(d.taskId,result.taskId);
+    const denied={...link,operationId:'req-4',kind:'recall-rejection',action:'recall',error:'control_changed',
+      status:'rejected',sampledAt:archived.ts,goalCompleted:false};
+    observe({...archived,cursor:3,meta:{receiptSource:'explicit-read',companionObservation:denied}},facts);
+    assert.equal(matched().length,2);
+    observe({...archived,cursor:4,meta:{receiptSource:'server-push',companionObservation:denied}},facts);
+    assert.equal(matched().length,3);
+    const [refused,rejectedDelivery]=matched()[2].arguments;
+    assert.equal(rejectedDelivery?.deliver,false);
+    assert.equal(rejectedDelivery?.trigger,'piggyback');
+    const receipt=refused.meta?.taskOutcome as Record<string,unknown>;
+    assert.equal(receipt.skill,'companion.recall');
+    assert.equal(receipt.terminalStatus,'failed');
+    assert.equal(receipt.reason,'control_changed');
+    assert.notEqual(receipt.taskId,d.taskId);
   } finally {await world.stop();}
 });

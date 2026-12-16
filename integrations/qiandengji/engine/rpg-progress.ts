@@ -51,6 +51,18 @@ function counters(r:Row,kind:Kind):Partial<Progress>{
 function reward(r:Row){
   return r.rewardClaimed===true?'claimed':r.rewardClaimed===false?'unclaimed':id(r.rewardStatus)??'unknown';
 }
+// A social intention is a local judgment. A number in “约好从第 1 层开始”
+// does not itself assert admission, a floor clear or a successful contract.
+// Do not exempt a compound step, a higher-level result, or a bare “OK”.
+function planningConversationOnly(checkpoint:GoalCheckpoint){
+  if(!/(?:邀约|商量|询问|约定|约好|征询|意向|确认.{0,8}(?:同行|结伴|意愿))/u.test(checkpoint.do))return false;
+  const words=[checkpoint.do,checkpoint.judgment,checkpoint.claim].filter(Boolean).join(' ');
+  if(/交付|交卷|验收|委托|凭证|证书|奖励|过关|通关|打通|完成|领取|领奖|通过|结算|达成|已过|清场|清怪|击杀|击败|成功|获胜|入场|进场|参赛|同场|同队|已组队|加入队伍|已入|已到|到达|进入|开场|开打|开局|(?:已到|已经在|正在|开始了).{0,6}(?:层|试炼)|\b(?:floor|floorCleared|runId|party_clear|joined|participant|canStart|verified|passed|completed|cleared|win|rescue|reward)\b/iu.test(words))return false;
+  // Admit only the proposed starting point in a conversation, not “到第 N 层”.
+  const withoutPlan=words.replace(/(?:从|由)\s*第?\s*[0-9一二三四五六七八九十]+\s*层\s*(?:起步|开始|起|打|练)/gu,'');
+  if(/[0-9一二三四五六七八九十]\s*层/u.test(withoutPlan))return false;
+  return /(?:答应|同意|约好|约定|已回复|回复说|表示愿意|婉拒|拒绝|不愿意|没有答复|尚未回复)/u.test(checkpoint.claim);
+}
 // A readiness assertion is narrower than preparing equipment, asking whether
 // entry is available, or just mentioning a later start in the goal title.
 function assertsTrialReady(text:string|null){
@@ -702,6 +714,7 @@ export class RpgProgress {
       if(!active||binding&&binding!==active)
         return '尚未核实本人参加本场试炼。开场前查询不足以确认入场，等服务器开场后查 mc_query trial.status。已发出的开场命令勿重发。';
     }
+    if((kind==='trial'||kind==='contract')&&action==='milestone'&&checkpoint&&planningConversationOnly(checkpoint))return null;
     const claim=kind==='trial'?trialOrdinals(checkpoint?[text,checkpoint.judgment].join(' '):text):text;
     const floorClaim=kind==='trial'&&/清场|过关|清怪|清空|通关|清完|清第|打通|已过第|击败|击杀|亲手|领奖|奖励|\bfloorCleared\s*[:=]+\s*true\b/iu.test(claim);
     const requested=kind==='trial'?Array.from(claim.matchAll(/(?:第|到|至|清)\s*(\d+)\s*层|\bfloor\s*[:=]+\s*(\d+)/giu),m=>Number(m[1]??m[2])):[];

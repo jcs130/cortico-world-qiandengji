@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { requestStateText, requestBodyState, noteRestriction, voiceRestriction, disclosureSample, admissionTrace, dialogueOutcome, companionModeOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
+import { requestStateText, requestBodyState, noteRestriction, voiceRestriction, disclosureSample, admissionTrace, dialogueOutcome, companionModeOutcome, companionRecallRefusal, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
@@ -211,6 +211,7 @@ test('only an explicit measured step witness can advance a milestone in the term
   const witness={advanced:true,slot:1,revision:2,step:3,source:'position'};
   const value=(goalMilestone:unknown)=>executionOutcome({...t,evidence:{goalMilestone}})?.goalMilestoneAdvanced;
   assert.equal(value(witness),true);
+  assert.equal(value({...witness,source:'equipment'}),true);
   assert.equal(value({advanced:false}),false);
   assert.equal(value({advanced:true}),undefined);
   assert.equal(value({...witness,source:'judgment'}),undefined);
@@ -957,4 +958,17 @@ test('keeps actual world, both endpoints, participation and cooldown in public a
   assert.match(v.get(4)!,/冷却余25秒.*dungeon list/u);
   assert.match(v.get(5)!,/额外条件/u);
   assert.equal(v.has(6),false); // No override at all for another server pack.
+});
+
+test('only a proved original recall refusal closes the accepted operation',()=>{
+  const c={operationId:'r-1',companionId:'companion-A',action:'recall',status:'queued',duplicate:false};
+  const link=admissionTrace('mc_companions',{}, {text:'ok',data:{companionOperation:c}},'session');
+  assert.ok('submitted' in link && link.submitted);
+  const refused={...c,kind:'recall-rejection',status:'rejected',goalCompleted:false,error:'control_changed',sampledAt:'2026-12-16T08:00:00Z'};
+  assert.deepEqual(companionRecallRefusal(refused,'session'),{taskId:link.taskId,skill:'companion.recall',terminalStatus:'failed',
+    reason:'control_changed',goalMilestoneAdvanced:false});
+  for(const bad of [{action:'receipt'},{action:'stay'},{goalCompleted:true},{kind:'dialogue-result'},{error:'receipt_missing'},
+    {status:'queued'},{operationId:''},{companionId:''},{sampledAt:'?'}])assert.equal(companionRecallRefusal({...refused,...bad},'session'),undefined);
+  assert.notEqual(companionRecallRefusal(refused,'other')?.taskId,link.taskId);
+  assert.notEqual(companionRecallRefusal({...refused,companionId:'other'},'session')?.taskId,link.taskId);
 });

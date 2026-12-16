@@ -636,3 +636,22 @@ it('closes a checked pre-run inventory and skill list without claiming participa
    expect(done({...goal,...add})).toBeTruthy();
  }
 });
+
+it('separates an agreed starting floor from an admission or clear, without granting server credit',()=>{
+ const r=create();
+ const goal={kind:'trial',target:'trial_tower',text:'和同伴约好一起试炼'};
+ const step={do:'与同伴确认结伴意向',judgment:'收到对方的明确答复',claim:'伙伴已回复，同意一起从第1层打结伴练习'};
+ const check=(v=step)=>r.rejection(goal,'milestone',none,v.do+' '+v.claim,undefined,1201,v);
+ expect(check()).toBeNull();
+ const order={kind:'contract',target:'repair',text:'交付公会委托'};
+ expect(r.rejection(order,'milestone',none,step.do+' '+step.claim,undefined,1201,step)).toBeNull();
+ expect(r.rejection(order,'done',none,undefined,undefined,1201)).toBeTruthy();
+ expect(r.scope(goal,none,1201)).toBeUndefined();
+ expect(r.rejection(goal,'done',none,undefined,undefined,1201)).toBeTruthy();
+ for(const extra of ['，已过第1层','，共同通关了','，已入场','，开场成功','，已获得协作凭证','，floorCleared=true']){
+   expect(check({...step,claim:step.claim+extra})).toBeTruthy();
+ }
+ expect(check({...step,do:'约好并一起通关第1层'})).toBeTruthy();
+ expect(check({...step,claim:'约好到第1层'})).toBeTruthy();
+ expect(check({...step,judgment:'已实际进入第1层'})).toBeTruthy();
+});
