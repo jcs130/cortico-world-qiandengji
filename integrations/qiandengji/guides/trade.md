@@ -19,6 +19,8 @@
 
 ## 村民交易是另一条流程
 
-`/mycli trade find|buy|sell` 是查已加载村民报价的目录，不会完成金币商城交易，也不直接扣物品。按返回找到真实商人，再用核心 `trade` 动作打开商人、核对报价/库存并交易；`mymc_help {"skill":"trade"}` 看实际参数。未加载村民没有报价不代表全世界没有。
+用 `mymc_command {"action":"run","command":"/mycli trade list"}` 查已加载的商人。按物品查 `/mycli trade find <物品>`，`/mycli trade buy` 查谁在出售，`/mycli trade sell` 查谁在收购。以上只查目录，`suggest` 仅补全命令。商人 ID 用于 `/mycli trade info` 或 `/mycli trade locate`，查不到报价不能推断全服无货。
+
+到场先看 `mymc_help {"skill":"use"}`。先收起手里的命名牌 `name_tag`。对可见村民用 `mymc_do {"steps":[{"skill":"use","target":"villager"}]}` 只读报价，流浪商人用 `wandering_trader`。同类有多个时带现场的整数 `entityId`，勿填商人 ID 或 UUID。核实同一商人的成本、库存与报价后，确定要成交才加 `index`（报价从 1 开始）与 `times`（次数）。若打开插件菜单，查最新窗口，不能将报价号当槽位。
 
 整理/交易的证据是随身空格、保留装备、物品和余额的真实变化。查目录、发命令、生成报价和队列受理都不是成交。
