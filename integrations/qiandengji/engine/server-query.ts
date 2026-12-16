@@ -451,7 +451,7 @@ export function qiandengjiServerQueriesForPlayer(uuid?: string,world?:{key?:stri
     ...inventoryBatchPreviews(uuid), housingStatus(uuid), partyStatus(uuid,world)]
     .map(routeRead)
     .map(query=>['trial.status','dungeon.status','party.status'].includes(query.id)
-      ? {...query,presentReply:censusReplyView} : query);
+      ? {...query,presentReply:censusReplyView,foldProjectedEcho:true} : query);
 }
 
 /** Static discovery has no player identity. Account-scoped batch receipts

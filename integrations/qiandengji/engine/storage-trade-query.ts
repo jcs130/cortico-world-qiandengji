@@ -251,9 +251,37 @@ export function inventoryBatchPreviews(playerUuid?: string): ServerQueryDefiniti
   }));
 }
 
+// Keep the full receipt for the SDK and the ledger. In model text only,
+// name the columns once per page. Never infer local slots from row order.
+const itemColumns=['slot','id','count','displayName','enchantments'] as const;
+// Older peers lack presentReply and continue to display the native receipt.
+function stashTable(reply: Readonly<{text:string;textTruncated:boolean;data?:unknown;ok?:boolean;dataTruncated?:boolean}>) {
+  const d=reply.data;
+  if (reply.ok!==true || reply.textTruncated || reply.dataTruncated || !object(d)
+      || d.source!=='personal_stash' || d.scope!=='requested_page_only' || d.complete!==true
+      || Object.hasOwn(d,'itemColumns') || !integer(d.page,1) || d.page>10
+      || d.pages!==10 || d.pageSize!==54 || d.capacity!==540 || !Array.isArray(d.items)
+      || d.items.length<3 || d.occupiedOnPage!==d.items.length || d.freeSlotsOnPage!==54-d.items.length) return;
+  const end=d.page*54, start=end-53;
+  if (reply.text!==`MC_STASH_SUMMARY occupied=${d.items.length}/54 page=${d.page} pages=10 capacity=540`
+      || !Array.isArray(d.slotRange) || d.slotRange.length!==2 || d.slotRange[0]!==start || d.slotRange[1]!==end) return;
+  const seen=new Set<number>(), items=[];
+  for (const row of d.items) {
+    if (!object(row) || Object.keys(row).length!==itemColumns.length || !integer(row.slot,start)
+        || row.slot>end || seen.has(row.slot) || !integer(row.count,1)
+        || typeof row.id!=='string' || !itemId.test(row.id)
+        || (row.displayName!==null && typeof row.displayName!=='string')
+        || (row.enchantments!==null && typeof row.enchantments!=='string')) return;
+    seen.add(row.slot);
+    items.push(itemColumns.map(k=>row[k]));
+  }
+  return {text:reply.text,data:{itemColumns:[...itemColumns],...d,items}};
+}
+
 function storage(kind: 'inventory' | 'stash'): ServerQueryDefinition {
   const stash = kind === 'stash';
   return { id: `storage.${kind}`, maxReplyParts: stash ? 54 : 36,
+    ...(stash ? {presentReply:stashTable} : {}),
     description: stash
       ? '只读个人仓库一页，arguments:["1".."10"]；10页×54格，不是Minepacks大背包。保留全局箱槽1–540、实际物品与空格；其他页未读，不全量常驻。不会开窗、搬物或扣魔力。存入用身体命令 /mycli arena stash putslot <随身槽0–35> <数量>；取出用 stash take <全局箱槽> <数量>。'
       : '只读本人随身背包各个服务端槽位0–35，arguments:[]。不含盔甲/副手。另查个人箱 storage.overview 和 storage.stash；回收清单 chest 的槽号就是个人箱全局槽号。',
