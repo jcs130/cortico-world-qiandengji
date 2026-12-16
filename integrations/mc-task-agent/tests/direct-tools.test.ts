@@ -30,6 +30,10 @@ test('the World declares the union of direct gameplay and explicit Qiandengji pa
   for (const name of ['mc_cast', 'mc_co_build', 'mc_combat_tactic', 'mc_guide', 'mc_companions', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_window']) {
     assert.ok(names.includes(name), name);
   }
+  const skills = exposed.find(t => t.name === 'mc_skills')!;
+  assert.match(skills.description, /^mc_skills \{"id":"flight"\}/);
+  assert.match(skills.description, /mc_skills \{\}/);
+  assert.equal(names.includes('mc_skill'), false);
   assert.ok(names.every(name => name.startsWith('mc_')));
   assert.equal(exposed[0]?.name, 'mc_do');
   const action = exposed.find(tool => tool.name === 'mc_do')!.parameters as {properties?:Record<string,unknown>};
@@ -150,7 +154,12 @@ test('exposes mixed retrieval, structured memory, and exact method promotion in 
   assert.match(memory.description, /action:"revise".*(?:four|四项).*id\+expectedRevision/iu);
   assert.match(memory.description, /user_report.*speaker (?:AND|和) reference/u);
   const act=worldTools.find(tool=>tool.name==='mc_do')!;
-  assert.match(act.description, /steps.*skill.*standalone explore/u);
+  assert.match(act.description, /steps.*skill.*standalone explore.*顶层.*只传 at/u);
+  if (MINECRAFT_TOOL_DECLS.find(t=>t.name==='mc_do')!.description.includes('harvest:block+at')) {
+    for (const cue of ['harvest:block+at','grindstone:item','实体不写 at','anvil combine/repair:item+with']) {
+      assert.ok(act.description.includes(cue), 'explore decorator must preserve SDK hint '+cue);
+    }
+  }
   assert.match(params('mc_script'), /"promote"/u);
   assert.match(params('mc_script'), /"candidates"/u);
   assert.equal(tools.filter(tool => tool.name === 'mc_choose').length, 1);

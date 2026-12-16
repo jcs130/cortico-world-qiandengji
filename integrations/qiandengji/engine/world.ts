@@ -82,7 +82,7 @@ type MaidWrite = {
 };
 export const SERVER_TOOLS: ReadonlyArray<Omit<ToolDef,'handler'>> = [QIANDENGJI_CAST_TOOL, COMBAT_TACTIC_TOOL, {
     name: 'mc_skills', tags: ['read'],
-    description: 'mc_skills {} reads observed spells and learnable nodes. Use mc_cast with spell to act. mc_skills {"id":"flight"} checks membership only; a learnable/passive node is not a castable spell. No queries, point spending, preparation or casting are performed. Unknown cost/cooldown/effect remain null. Read mc_query skills.info for the current full definition, mc_combat_tactic for observed combat constraints and Agent-authored combinations, and actual server receipts for effects.',
+    description: 'mc_skills {"id":"flight"} 查单项资格。mc_skills {} 查技能与可学项。施放用 mc_cast 的 spell。 A learnable/passive node is not a castable spell. No queries, point spending, preparation or casting are performed. Unknown cost/cooldown/effect remain null. Read mc_query skills.info for the current full definition, mc_combat_tactic for observed combat constraints and Agent-authored combinations, and actual server receipts for effects.',
     parameters: { type: 'object', properties: { id: { type: 'string', pattern: '^[a-z][a-z0-9_:-]{0,63}$' } } },
   }, SERVER_QUERY_DECLARATION, QIANDENGJI_COMPANIONS_TOOL, CO_BUILD_TOOL];
 const STATUS_READ='/mycli status --json';
@@ -641,7 +641,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       ...(plan?.recheckOnly?{recheckOnly:true as const}:{}),
       label:plan?.label??team?.label??(retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):exam?.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）'),
       invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 mc_query party.status',
-      verify:plan?.recheckOnly?'再考虑开场时用 journal mine 复核，保留约定。':meeting?meeting:team||plan?'查 trial.status 核对同一名队友可入场，伙伴同行不算玩家。清层后查 journal mine 核实委托进度。':
+      verify:plan?.recheckOnly?'修订委托或开场前查 mc_query journal ["mine"] 复核本人场次，保留约定。':meeting?meeting:team||plan?'查 trial.status 核对同一名队友可入场，伙伴同行不算玩家。清层后查 journal mine 核实委托进度。':
         retry?'核对集合平台名单再挑战。改目标不会取消已发的邀请。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){

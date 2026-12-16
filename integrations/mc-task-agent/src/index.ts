@@ -894,6 +894,17 @@ const definition = (hostBody?: HostBody) => ({
           ? contextScopeKey(observedScope(active.scope,status.facts)) : null };
       },
       projectEventBatch(events) {
+        if (active?.serverPack === 'qiandengji' && events.some(e=>e.type===SYSTEM && e.meta?.systemState===true)) {
+          const s=active.body.status();
+          if(s.connection?.ready && s.facts && 'readiness' in s.facts && s.facts.readiness) {
+            const scope=observedScope(active.scope,s.facts);
+            const contextScope=contextScopeKey(scope);
+            if (contextScope && scope.world) return projectMinecraftBatch(events,displayedScene,{
+              source:context.id, bodyRun:active.body.journal.run, world:scope.world, contextScope,
+              readiness:s.facts.readiness, now:Date.now()
+            });
+          }
+        }
         return projectMinecraftBatch(events,displayedScene);
       },
       handoffState() {
@@ -932,7 +943,7 @@ const definition = (hostBody?: HostBody) => ({
           serverGuide: hostBody ? bodyGuide : active?.serverPack === 'qiandengji'
             ? [
                 '千灯纪 RPG 专属玩法与工具入口（以服务端实际回执为准）：',
-                '- 本人任务 mc_query {"query":"journal","arguments":["mine"]}，ready 待交/领、story 主线树、available 可接、history 已结束。只看 counts.accepted 计在办，total 含非任务。主线引用已接单不重接，验收用 mc_task_action journal_submit。',
+                '- 本人任务 mc_query {"query":"journal","arguments":["mine"]}，ready 待交/领、story 主线树、available 仅目录、history 已结束。accept 已占用勿另接。只看 counts.accepted 计在办，total 含非任务。主线引用已接单不重接，验收用 mc_task_action journal_submit。',
                 '- 职业与法术：mc_query {"query":"status"} / "skills.status" / "skills.tree" 查职业、等级、魔力、闲置学习点与天赋树；mc_skills {"id":"法术ID"} 只核对资格，mc_query {"query":"skills.info","arguments":["法术ID"]} 查详情；mc_help {"skill":"use"} 读动作手册，mc_tool_help {"name":"mc_observe"} 读工具参数；mc_cast 施放法术；mc_combat_tactic 配置战斗自动施法规则。',
                 '- 公会与委托：用 mc_command "/mycli guild status" / "/mycli guild board" 查委托，"/mycli guild accept <id>" / "/mycli guild claim" 接交委托，"/mycli guild shared" 用公共箱，mc_query {"query":"guild.exam.promotion"} 查晋升进度。近战击杀类委托须本人补刀（伙伴击杀不计入）。',
                 '- 共建用 mc_co_build plan 绑定锚点。分工要本人应邀，供料按工地箱实测，整图与同伴验收后经同意署名。',

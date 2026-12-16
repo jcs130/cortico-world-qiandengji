@@ -493,7 +493,8 @@ describe('legacy assembly planning without free-form goal matching',()=>{
     expect(a.w.cooperationParty.intent.need(a.goals,now)).toBeUndefined();
     a.goals[0].text='重新商量下一步';
     expect(a.w.extensionGoalRequirement(now+119999)).toMatchObject({slots:[2]});
-    expect(a.w.extensionGoalRequirement(now+120000)).toMatchObject({slots:[2],recheckOnly:true});
+    expect(a.w.extensionGoalRequirement(now+120000)).toMatchObject({slots:[2],recheckOnly:true,
+      verify:expect.stringMatching(/修订.*mc_query.*journal.*mine.*保留约定/)});
     expect(a.w.extensionGoalRequirement(now+1800000)).toBeUndefined();
     expect(a.bot.chat).not.toHaveBeenCalled();
   });

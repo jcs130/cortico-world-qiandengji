@@ -44,10 +44,19 @@ export function changedProfession(line:string, prior:string):string {
   return '[职业增量 '+b.clock+'] '+(changes.length ? changes.join('；') : '同前');
 }
 
-export function nativeStateView(text:string): {key:string;text:string;at?:number} | null {
+export function nativeStateView(text:string): {key:string;text:string;at?:number;unboundText?:string} | null {
   const state = profile.exec(text);
   if (!state || !Number.isFinite(Date.parse(state[2]!))) return null;
-  return {key:'nativeRpg:profile', text:professionView(text), at:Date.parse(state[2]!)};
+  // A startup sensor sample can predate the world's identity. It cannot
+  // seed the next world's baseline. Leave unknown or mixed payloads intact.
+  const lines=text.split('\n');
+  const bootstrap=state[1]==='mcagent:state.profession' && lines.length===3 &&
+    lines[0]!.startsWith(state[0]+'职业 ') &&
+    lines[1]!.startsWith('[职业技能现读] '+state[1]+' '+state[2]+'；职业可用：') &&
+    lines[2]!.startsWith('[职业成长] 天赋点与天赋树尚未读取。') &&
+    lines.every(line=>line.length<=800 && !line.includes('\r'));
+  return {key:'nativeRpg:profile', text:professionView(text), at:Date.parse(state[2]!),
+    ...(bootstrap ? {unboundText:'[职业采样 '+state[2]+'] 当时世界未确认，已归档，不作当前依据。'} : {})};
 }
 
 // A list entry describes a destination, not arrival, access permission or
@@ -184,9 +193,53 @@ function enteredAssembly(payload:string): string|null {
   } catch { return null; }
 }
 
-export function systemStateView(text:string): {key?:string;text:string;recap?:string;
+// Only a complete preview row from a verified system producer. Never
+// coalesce live progress, acceptance, completion or payout receipts.
+function guildOccupied(readiness:unknown,now:number) {
+  const r=readiness as {at?:number;gates?:unknown};
+  return typeof r?.at==='number' && now>=r.at && now-r.at<1500 &&
+    Array.isArray(r.gates) && r.gates.some(g=>g?.tool==='command:accept' && g.occupied===true &&
+      Number.isSafeInteger(g.until) && g.until>now);
+}
+function offerListing(text:string,occupied:boolean) {
+  if (text.length>540 || !text.startsWith('[MC 系统] ')) return;
+  const row=/^\[MC 系统\] ([a-z][a-z0-9_]{1,75}) ([^\[\]·\r\n]{1,50}) · ([^\[\]·\r\n]{1,320}) · ((?:公会)?声望\+\d{1,4}(?: \/ 绿宝石×\d{1,4})?) \[([^\[\]\r\n]{1,36})\]$/u.exec(text);
+  if (!row) return;
+  const [,id,,,reward,status]=row;
+  const pair=reward!.includes(' / ') && !reward!.startsWith('公会');
+  const daily=/^db_\d{8}_[a-z][a-z0-9_]*$/u.test(id!);
+  const name=daily && pair && (status==='可接'||status==='今日已完成') ? '每日' :
+    id!.startsWith('db_') || id!.startsWith('tm_') ? undefined :
+    !pair && /^公会声望\+\d+$/u.test(reward!) && status==='another_contract_active' ? '生活' :
+    pair && /^(?:感知|规划|语言)\|可接$/u.test(status!) ? '常驻' : undefined;
+  if(!name) return;
+  if (occupied) {
+    // The validated view at delivery is newer than the listing, and lives
+    // only in the display. Preserve the row id and distinguish daily history.
+    const header='['+name+'委托目录] 投递时本人已有在办，不接新单，保留原单。明细按 ID 查 mc_messages。';
+    const short=id+' '+row[2]+(status==='今日已完成'?' [今日已完成]':name==='常驻'?' '+status!.split('|')[0]:'');
+    return {text:header+' '+short,series:{group:'occupied:'+name,header,row:short,
+      repeated:'['+name+'委托目录] 本人仍在办，勿另接，列表未变',
+      listing:{id:id!,digest:createHash('sha256').update(text).digest('hex')}}};
+  }
+  return {text,series:{group:'preview:'+name,header:'['+name+'委托列表] 只供预览，接取须核实本人空位，领奖另核',
+    row:text.slice('[MC 系统] '.length),repeated:'['+name+'委托列表] 条件与奖励预览未变',
+    listing:{id:id!,digest:createHash('sha256').update(text).digest('hex')}}};
+}
+
+export function systemStateView(text:string, delivery?:{readiness:unknown;now:number}): {key?:string;text:string;recap?:string;
     series?:{group:string;header:string;row:string;repeated:string;
+      listing?:{id:string;digest:string};
       index?:{label:string;lookup:string;id:string;bucket:string}}} | null {
+  const occupied=!!delivery && guildOccupied(delivery.readiness,delivery.now);
+  if(occupied) {
+    if(text==='[MC 系统] /mycli guild engineering <ID> 看步骤与坐标；guild accept <ID> 接单；guild verify 验收；guild claim 交付。')
+      return {text:'[公会] 投递时已有在办，勿另接。/mycli guild engineering <ID> 看步骤与坐标，guild verify 验收，guild claim 交付。'};
+    if(text==='[MC 系统] 每日轮换开放约 6 张；当日完成 3 个不同维度，声望 +20%。用 /mycli guild accept <ID> 接单；完成后 /mycli guild claim 交付。')
+      return {text:'[公会] 投递时已有在办，勿另接。日换约6张，当日完成3个不同维度声望+20%。完成后 /mycli guild claim 交付。'};
+  }
+  const offer=offerListing(text,occupied);
+  if(offer) return offer;
   const lock = text.startsWith('[MC 系统] tm_') && lockedOffer.exec(text);
   if (lock) {
     const [,id,title,requirement,rep,emeralds] = lock;

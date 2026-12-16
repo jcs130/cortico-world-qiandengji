@@ -128,7 +128,7 @@ const declarations: Array<(typeof MINECRAFT_TOOL_DECLS)[number]> = [
       ...tool, handler: async () => { throw new Error('Metadata only'); },
     });
     return { ...tool, parameters,
-      description: 'Use steps with skill. No steps[i].queue. Or standalone explore {"explore":{"direction":"east","distance":32}} without steps/queue. ' + tool.description };
+      description: 'Use steps with skill. No steps[i].queue. Or standalone explore {"explore":{"direction":"east","distance":32}} 顶层，勿放步骤或加 queue。定点 explore 只传 at。' + tool.description };
   }),
   MESSAGE_TOOL,
   minecraftLifeTool(),
