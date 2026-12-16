@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { requestStateText, noteRestriction, admissionTrace, dialogueOutcome, companionModeOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
+import { requestStateText, noteRestriction, voiceRestriction, admissionTrace, dialogueOutcome, companionModeOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
 import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
@@ -563,6 +563,53 @@ test('shortens only verified read-only recycle rows, preserving slots, value, du
   }
 });
 
+test('trade quote, settlement and an undelivered purchase stay distinct even when the text was clipped',()=>{
+  const requestId=[8,4,4,4,12].map(n=>'1'.repeat(n)).join('-');
+  const quoteId=requestId.replaceAll('1','2');
+  const item={id:'minecraft:iron_helmet',quantity:1,name:'头盔',damage:2,maxDurability:65,remainingDurability:63,
+    componentHash:'a'.repeat(64),enchantments:[{id:'unbreaking',level:1}],serializedItemBase64:'YWJj'.repeat(600)};
+  const common={schemaVersion:1,requestId,item,quantity:1,quoteId,queryOnly:false,success:true,reason:'ok',pending:false,
+    balanceAvailable:true,balance:17,currency:'金币',balanceCommand:'/mycli trade wallet',walletAlias:'/mycli arena wallet'};
+  const quote={...common,action:'quote',source:'chest',slot:35,price:7,expiresAt:5000000,validForSeconds:300,maxOutstandingQuotes:32,
+    confirmCommand:'/mycli trade recycle sell '+quoteId,refreshCommand:'/mycli trade recycle quote chest 35 1'};
+  const sell={...common,action:'sell',earned:7,requestedCredit:7,requestedQuantity:1};
+  const buy={...common,action:'buy',quoteId:'shop:'+quoteId,transactionId:'shop:'+quoteId,offerId:'helmet',daily:false,
+    reason:'queued_for_personal_chest',requestedSpend:8,spent:8,pending:true,paymentPending:false,pendingCount:1,
+    transferredToInventory:false,deliveryStatus:'queued',destination:'pending_rewards',
+    nextAction:'arena stash collect',nextSafeRead:'arena stash summary'};
+  const raw=(v:unknown)=>'[MC 系统] MC_ARENA_ECONOMY '+JSON.stringify(v);
+  const rows=[quote,sell,buy].map((v,i)=>event(i+1,raw(v).slice(0,1000),{systemState:true,...projectedSystemPacket(raw(v))},SYSTEM));
+  const copy=JSON.stringify(rows);
+  const texts=render(rows);
+  assert.equal(JSON.stringify(rows),copy);
+  assert.match(texts.get(1)!,/报价·未成交.*chest槽35.*7金币.*300秒.*5000000.*32份/);
+  assert.ok(texts.get(1)!.includes(quote.confirmCommand));
+  assert.ok(texts.get(1)!.includes(quote.refreshCommand));
+  assert.match(texts.get(2)!,/回收成交.*入账7金币.*已用报价.*17金币/);
+  assert.match(texts.get(3)!,/已扣款·待入个人箱.*扣8金币.*未进背包.*勿重复买.*stash summary.*stash collect/);
+  for (const i of [1,2,3]){
+    const text=texts.get(i)!;
+    assert.ok(text.length<600 && text.includes(requestId) && text.includes(quoteId));
+    assert.match(text,/iron_helmet.*63\/65.*unbreaking/);
+    assert.ok(text.includes(item.componentHash) && !text.includes('serializedItemBase64'));
+    assert.ok(!text.includes(item.serializedItemBase64.slice(0,20)));
+  }
+  for (const invalid of [{...quote,confirmCommand:quote.refreshCommand},{...quote,source:'bag',slot:36},
+    {...quote,refreshCommand:quote.refreshCommand+'0'},{...sell,reason:'quote_unknown_or_consumed',success:false},
+    {...sell,requestedCredit:8},{...sell,pending:true},{...buy,transactionId:'shop:'+requestId},
+    {...buy,paymentPending:true},{...buy,pending:false},{...buy,transferredToInventory:true},{...buy,spent:7},
+    {...buy,destination:'inventory'},{...buy,nextAction:'unexpected'},{...quote,extra:'new field'}])
+    assert.deepEqual(projectedSystemPacket(raw(invalid)),{});
+  for(const v of [quote,sell,buy]) {
+    for(const patch of [{schemaVersion:2},{queryOnly:true},{requestId:''},{warning:'x'},{quantity:0},{success:false}]){
+      assert.deepEqual(projectedSystemPacket(raw({...v,...patch})),{});
+    }
+    const str=raw(v);assert.deepEqual(projectedSystemPacket(str.slice(0,1000)),{});
+    const chat=event(4,str,{systemState:false},SYSTEM);
+    assert.ok((render([chat]).get(4)??chat.text).includes('serializedItemBase64'));
+  }
+});
+
 test('distinguishes an empty stash operation from a plan, confirmed storage or a partial transfer',()=>{
   const init={schemaVersion:1,action:'store',success:true,reason:'preview',dryRun:true,playerUuid:[8,4,4,4,12].map(n=>'2'.repeat(n)).join('-'),
     moved:0,freedSlots:0,manaSpent:0,plannedItems:3,plannedFreedSlots:1,quotedMana:2,leftForCapacity:0,leftForUnavailableChest:0,
@@ -741,4 +788,53 @@ test('native mode result matches the original submission but carries no goal or 
   for (const bad of [{kind:'dialogue-result'},{effectsApplied:false},{goalCompleted:true},{status:'pending'},{action:'recall'}])
     assert.equal(companionModeOutcome({...ok,...bad},'run'),undefined);
   assert.equal(companionModeOutcome({...ok,status:'rejected',effectsApplied:false},'run')?.terminalStatus,'failed');
+});
+
+test('busy voice can query status and only pauses new sends on an SDK with fresh voice evidence',()=>{
+  const f={readiness:{at:100,gates:[{tool:'voice',busy:true}]}};
+  assert.equal(voiceRestriction(f,1600),undefined);
+  assert.equal(noteRestriction(f,101),undefined);
+  if ('unavailableVoiceChoices' in sdk) assert.deepEqual(voiceRestriction(f,101),{property:'action',values:['speak','upload']});
+});
+
+test('fresh trial samples retain run, layer, holder and previous outcome, falling back on unsafe or unknown fields',()=>{
+  const id='01234567-89ab-cdef-0123-456789abcdef';
+  const v='[MC 系统] MC_DUNGEON status participant=true selfState=participating globalActive=true globalState=fighting startAvailability=in_progress canStart=false activityType=trial_tower activityLabel=试炼塔 globalDifficulty=normal challengeTier=1 selectedDifficulty=normal difficultyMode=manual recommendedDifficulty=normal adventurerRank=3 globalFloor=1 maxFloor=15 selfFloor=1 remainingMobs=6 trackedMobs=6 missingMobs=0 outsideMobs=0 downed=false anomaly=none searchAdvice=search_remaining_mobs lastOutcome=failed lastFloor=3 lastReason=party_defeated lastRunParticipant=true recipient=sample run='+id+' revision=1';
+  const e=(n:number,t:string)=>event(n,t,{systemState:true},SYSTEM);
+  const changes=[v+' unknown=1',v+' globalFloor=3',v.replace('missingMobs=0','missingMobs=1'),v.replace('downed=false','downed=true'),v.replace('selfFloor=1','selfFloor=2'),v.replace(id,'?')];
+  const packet=[e(1,v),e(2,v.replace('revision=1','revision=2')),e(3,v),...changes.map((t,i)=>e(i+4,t))];
+  const archive=structuredClone(packet);
+  const out=render(packet);
+  for(const i of [1,2,3]){
+    const text=out.get(i)!;
+    assert.ok(text.includes('sample 本人参战 run='+id+' revision='+(i===2?2:1)));
+    assert.match(text,/全服fighting.*同层1\/15.*余怪6.*上次 failed 层3.*party_defeated/u);
+  }
+  changes.forEach((_,i)=>assert.match(out.get(i+4)!,/MC_DUNGEON status/));
+  assert.deepEqual(packet,archive);
+});
+test('projects an ordinary active rescue reading only, preserving the human instruction and all emergency packets',()=>{
+  const v={schema:1,downed:false,radius:4,seconds:10,instruction:'可见且在范围内才救援。',active:true,team:'trial:example',rescueActive:true,participants:2,
+    rescueEnabled:true,lifeState:'alive',keepInventory:true,companionRevivesRemaining:1,companionRescueWindowSeconds:25,companionPresent:true,
+    companionVulnerable:false,companionDefeated:false,companionHealth:25,companionCombatWitnessed:true,downedTeammates:[],rescueNeeded:false};
+  const e=(n:number,patch={})=>event(n,'[MC 系统] MC_TRIAL_RESCUE_STATE '+JSON.stringify({...v,...patch}),{systemState:true},SYSTEM);
+  const out=render([e(1),e(2,{rescueNeeded:true}),e(3,{companionVulnerable:true}),e(4,{downedTeammates:['test']}),e(5,{newField:'opaque'}),e(6,{companionHealth:0})]);
+  assert.match(out.get(1)!,/trial:example.*参战2人.*生命25.*复起余1次.*25秒.*可见且在范围内/u);
+  for(let i=2;i<=6;i++)assert.match(out.get(i)!,/MC_TRIAL_RESCUE_STATE/u);
+});
+test('a repeated market instruction requires an exact delivered copy in the same world and expires from the original',()=>{
+  const h=new DisplayedScene(), advice='先在原地核对同行人再前往目标。'.repeat(6);
+  const entry=(n:number,age:number,nextAction=advice,bodyRun='body-a')=>({
+    ...event(n,'[MC 插件] '+JSON.stringify({type:'MC_MARKET_STATUS',schemaVersion:1,phase:'travel',summary:'本阶段已记录 2/3，还差 1',
+      nextAction,task:'sample',progress:2,target:3,remaining:1,command:'/mycli guild status',nextCommand:'/mycli guild status'}),
+      {systemState:true,contextScope:'scope',bodyRun},SYSTEM),ts:new Date(5000+age).toISOString()
+  });
+  const take=(e:ProjectableEvent)=>render([e],h).get(e.cursor)!;
+  assert.ok(take(entry(1,0)).includes(advice));
+  assert.match(take(entry(2,111000)),/sample travel 2\/3，余1。建议同前 \/mycli guild status/u);
+  assert.ok(take(entry(3,120000)).includes(advice));
+  assert.ok(take(entry(4,125000,advice+'注意')).includes(advice+'注意'));
+  assert.ok(take(entry(5,126000,advice+'注意','body-b')).includes(advice+'注意'));
+  h.reset();
+  assert.ok(take(entry(6,126100,advice+'注意','body-b')).includes(advice+'注意'));
 });

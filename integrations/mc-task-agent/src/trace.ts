@@ -12,6 +12,7 @@ type Feedback = { outcomeKind:string; code?:string; redundantPoll?:boolean; term
 const hooks = client as {
   actionFeedback?(r:Reply): Feedback;
   actionStateText?(q:unknown, readiness:unknown, at?:number, prefix?:string, active?:{stepCount:number}, menu?:{observationPaused?:boolean}): string|null;
+  unavailableVoiceChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
   unavailableNoteChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
 };
 export const { plannerAttribution } = decisions as {
@@ -21,6 +22,10 @@ export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown
   // Every clause uses the SDK's shared budget, including presentation hints.
   return hooks.actionStateText?.(facts?.liveQueue, facts?.readiness, undefined, undefined, active,
     pauseRead ? {observationPaused:true} : undefined) ?? null;
+}
+/** Pause new playback only. Keep request-ID reads available while speaking. */
+export function voiceRestriction(facts: unknown, now=Date.now()) {
+  return hooks.unavailableVoiceChoices?.(row(facts).readiness,now);
 }
 /** Optional SDK capability, ignored on earlier hosts. Keep all reads, even
  * when two writes were already rejected against the same observed budget. */

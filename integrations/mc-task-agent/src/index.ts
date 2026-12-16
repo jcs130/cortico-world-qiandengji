@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestStateText, noteRestriction, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
+import { requestStateText, noteRestriction, voiceRestriction, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
 import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -1011,11 +1011,12 @@ const definition = (hostBody?: HostBody) => ({
           ...(tool.name === 'mc_chat' ? {
             availableToModel: () => !instance || instance !== active || Date.now() >= (instance.publicQuietUntil ?? 0),
           } : {}),
-          ...(tool.name === 'mc_memory' ? {
+          ...(tool.name === 'mc_memory' || tool.name === 'mc_voice' ? {
             unavailableChoices: () => {
               if (!instance || instance !== active) return undefined;
               const status = instance.body.status();
-              return status.connection?.ready ? noteRestriction(status.facts) : undefined;
+              if (!status.connection?.ready) return undefined;
+              return tool.name === 'mc_voice' ? voiceRestriction(status.facts) : noteRestriction(status.facts);
             },
           } : {}),
           ...(tool.name === 'mc_queue' ? {
@@ -1166,7 +1167,7 @@ const definition = (hostBody?: HostBody) => ({
             if (ctx.role !== 'main') return outcome;
             if (tool.name === 'mc_observe' && receivedScope?.world
                 && instance.observations.record(readEpoch,JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]),args,reply.data)) {
-              return { ...outcome, terminalNoRetry:true as const, text: outcome.text + '\n[现场] 同地多次扫描，当前读数重复。观察暂收起 25 秒，可依据已有证据行动或结束本轮；新任务或新消息会提前恢复。' };
+              return { ...outcome, terminalNoRetry:true as const, text: outcome.text + '\n[现场] 同地重复采样，观察暂收起最多 25 秒。按证据行动或结束本轮，新任务或新消息可提前恢复。' };
             }
             if (tool.name === 'mc_chat' && startingEpoch===instance.chatEpoch && !reply.failed &&
                 !args.reply && !args.replyTo && !args.replyToMessageId) {
