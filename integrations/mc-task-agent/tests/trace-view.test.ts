@@ -511,6 +511,12 @@ test('silent endings and confirmed verification blockers never give dialogue suc
   const status=(value:Record<string,string>)=>dialogueOutcome({...base,...value},'session');
   assert.equal(status({status:'unknown'}),undefined);
   assert.equal(status({status:'closed'}),undefined);
+  const silent='controller_acknowledged_without_speech';
+  const ack=status({status:'closed',closeReason:silent});
+  assert.equal(ack?.reason,silent);
+  assert.equal(ack?.terminalStatus,'cancelled');
+  assert.equal(ack?.taskId,status({status:'replied'})?.taskId);
+  assert.equal(status({status:'unknown',closeReason:silent}),undefined);
   assert.equal(status({status:'closed',closeReason:'model_ended'})?.terminalStatus,'cancelled');
   assert.equal(status({status:'unknown',unconfirmedReason:'invented'}),undefined);
   assert.equal(status({status:'unknown',unconfirmedReason:'listener_left'})?.terminalStatus,'blocked');
@@ -570,4 +576,36 @@ test('distinguishes an empty stash operation from a plan, confirmed storage or a
   for(const patch of [{...done,requestId:null},{requestId:done.requestId},{...done,leftForCapacity:1},{...done,moved:1},{...done,manaSpent:1},{success:false},{action:'clean'},
     {action:'donate'},{moved:1},{unknown:true},{items:{}},{playerUuid:''},{reason:'completed'}])
     assert.deepEqual(projectedSystemPacket(raw(patch)),{});
+});
+
+test('worker progress remains independent while native readings share the same scoped batch',()=>{
+  function working(cursor:number,id:string,seq:number,text:string) {
+    const item=scene(cursor,{nativeRpg:stamp('0'+cursor),worker:text,queue:'步骤'+seq,lastObstacle:'受阻'+seq});
+    item.ts='2026-01-01T00:00:0'+cursor+'Z';
+    Object.assign(item.meta!,{contextScope:'a',workerTaskId:id,workerStepCount:seq});
+    return item;
+  }
+  const a=working(1,'first',1,'核对木板'),b=working(2,'second',2,'清点物资');
+  const before=JSON.stringify([a,b]);
+  const history=new DisplayedScene();
+  const changed=render([a,b],history);
+  const frames=[a,b].map(x=>changed.has(x.cursor)?changed.get(x.cursor):x.text);
+  assert.match(frames[0]!,/核对木板/); assert.match(frames[1]!,/清点物资/);
+  assert.match(frames[0]!,/受阻1/); assert.match(frames[1]!,/受阻2/);
+  assert.equal((frames.join('').match(/职业技能现读/g)??[]).length,1);
+  assert.equal(JSON.stringify([a,b]),before);
+  const c=working(3,'third',3,'清点物资');
+  const next=render([c],history);
+  assert.match(next.get(3)??c.text,/清点物资/);
+  const again=working(4,'fourth',4,'重新观测');
+  again.meta!.world='other';
+  assert.match(render([again],history).get(4)??again.text,/职业技能现读/);
+  for (const patch of [{sceneSpans:[['worker',1]]},{workerStepCount:-1},{contextScope:null},{taskOutcome:{}},{playerPresence:true}]) {
+    const invalid=working(5,'bad',5,'保留');
+    Object.assign(invalid.meta!,patch);
+    assert.equal(render([invalid]).has(invalid.cursor),false);
+  }
+  const callback=working(6,'other',6,'回执');
+  callback.type=OBSERVATION;
+  assert.equal(render([callback]).has(6),false);
 });

@@ -109,6 +109,8 @@ export function dialogueOutcome(observation: unknown, run: string): Facts | unde
   const c = row(observation), target = id(c.companionId), op = id(c.operationId);
   if (c.kind !== 'dialogue-result' || !target || !op) return;
   const key = { taskId:companionId(run,target,op), skill:'companion.chat' };
+  if (c.status === 'closed' && c.closeReason === 'controller_acknowledged_without_speech')
+    return { ...key, terminalStatus:'cancelled', reason:c.closeReason };
   if (c.status === 'closed' && c.closeReason === 'model_ended')
     return { ...key, terminalStatus:'cancelled', reason:'conversation_closed' };
   // This is a confirmed blocker to verifying a response, never proof that

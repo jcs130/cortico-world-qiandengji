@@ -3,6 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { MYMC_GUIDE_TOPICS, readServerGuide, serverGuideIndex } from '../src/server-guide.ts';
 
 describe('服务器玩法按需资料', () => {
+  it('selects the native independent read lane in active travel and spell guides', () => {
+    for(const [topic,ids] of [['travel',['home','blink']],['flight',['flight']],['skills',['flight']]] as const) {
+      const guide=readServerGuide(topic).text;
+      for(const id of ids)expect(guide).toContain('mymc_query '+JSON.stringify({query:'skills.info',arguments:[id]}));
+      expect(guide).not.toMatch(/\/mycli spells (explain|list)|"skill":"chat","text":"\/mycli skills mine/);
+    }
+    expect(readServerGuide('skills').text).toContain('mymc_query {"query":"skills.status"}');
+    expect(readServerGuide('legacy-skills').text).toContain('历史原文');
+  });
+
   it('discovers current storage and trade without retaining obsolete reward-only restrictions', () => {
     const storage = readServerGuide('storage').text, trade = readServerGuide('trade').text;
     for (const entry of ['storage.tidy.preview', '--discard-common', 'freedSlots', 'storage.inventory', 'storage.overview', 'storage.stash', '540', '0–35', '487–540', 'putslot',
@@ -113,10 +123,15 @@ describe('服务器玩法按需资料', () => {
         expect(current).not.toContain('CortiLan、Corti 或可缇');
         continue; // The server now routes nearby/shout separately; keep the old fixture as history.
       }
+      if (paragraph.startsWith('飞行术 `flight` 成功后服务端开放限时飞行')) {
+        const current = paragraph.replace('/mycli spells explain flight','mymc_query {"query":"skills.info","arguments":["flight"]}');
+        expect(readServerGuide('flight').text.split(/\r?\n/).filter(line=>line===current)).toHaveLength(1);
+        continue;
+      }
       if (paragraph.startsWith('返回出生村庄或自己的家时')) {
         const current = readServerGuide('travel').text;
         for (const fact of ['home` 是基础通用技能，无需学习', 'mymc_query {"query":"status"}',
-          '/mycli spells explain home', 'mymc_cast {"spell":"home"}', 'MC_TRAVEL id=home',
+          'mymc_query {"query":"skills.info","arguments":["home"]}', 'mymc_cast {"spell":"home"}', 'MC_TRAVEL id=home',
           '实际位置', '/mycli waypoint list', '当次路标的完整坐标']) expect(current).toContain(fact);
         expect(current).not.toContain('已学会的归乡术');
         expect(current).not.toContain('"at":[-544,66,-440]');

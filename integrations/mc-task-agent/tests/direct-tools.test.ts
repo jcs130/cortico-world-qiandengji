@@ -4,7 +4,7 @@ import { explorationActions, MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extensi
 import { compactToolSchema } from 'agent-mc-world/client';
 import definition from '../src/index.ts';
 
-import { windowActionError, worldTools, qiandengjiTools } from '../src/tools.ts';
+import { windowActionError, worldTools, qiandengjiTools, outlines } from '../src/tools.ts';
 
 const baseRequired = [
   'mc_analyze', 'mc_bag', 'mc_blocked', 'mc_blueprint', 'mc_blueprint_submit', 'mc_chat', 'mc_check', 'mc_command', 'mc_desktop_result', 'mc_do', 'mc_escape',
@@ -135,7 +135,8 @@ test('exposes mixed retrieval, structured memory, and exact method promotion in 
   for (const name of ['mc_help', 'mc_tool_help']) assert.match(params(name), /"query"/u);
   assert.match(params('mc_memory'), /"distill"/u);
   const memory = worldTools.find(tool => tool.name === 'mc_memory')!;
-  assert.match(memory.description, /remember.*kind, summary, content, source.*top level/u);
+  assert.match(memory.description, /action:"remember".*kind, summary, content, source.*top level/u);
+  assert.match(memory.description, /action:"revise".*id\+expectedRevision/u);
   assert.match(memory.description, /agent_note.*user_report.*hypothesis/u);
   assert.match(params('mc_script'), /"promote"/u);
   assert.match(params('mc_script'), /"candidates"/u);
@@ -174,4 +175,25 @@ test('snapshot projection explains close and rejects pseudo-actions without touc
   assert.ok(close?.failed);
   assert.match(close.text, /mc_do .*"skill":"menu_close"/);
   assert.ok(windowActionError({action:'click',slot:1})?.failed);
+});
+
+test('goal outlines disclose attempt resets only if the installed validator supports them',()=>{
+  const native = worldTools.find(t=>t.name==='mc_goal')!;
+  const outline = outlines.get('mc_goal')!;
+  const schema = (value:unknown)=>(value as {properties:{revise:{required:string[],properties?:Record<string,unknown>}}}).properties.revise;
+  const src=schema(native.parameters);
+  const visible=schema(outline.parameters);
+  assert.ok(JSON.stringify(outline.parameters).length < JSON.stringify(native.parameters).length);
+  if (!src.properties?.restartAttempt) {
+    assert.doesNotMatch(outline.description,/restartAttempt/);
+    assert.equal(visible.properties?.restartAttempt,undefined);
+    return;
+  }
+  assert.match(outline.description,/restartAttempt:true/);
+  assert.deepEqual(visible.required,src.required);
+  for (const k of ['slot','target','expectedRevision','text','restartAttempt']) assert.deepEqual(visible.properties?.[k],src.properties[k]);
+  assert.deepEqual(visible.properties?.plan,{...(src.properties.plan as object),items:{type:'object'}});
+  const body={slot:1,expectedRevision:1,text:'fixture',target:'fixture',restartAttempt:true,plan:[{do:'inspect',judgment:'observed'}]};
+  assert.ok(!outline.validate({revise:body}));
+  assert.ok(outline.validate({revise:{...body,restartAttempt:7}}));
 });

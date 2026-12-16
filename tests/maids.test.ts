@@ -917,6 +917,44 @@ function dialogueFixture(){
   return {...rig,send,emit,start,read,set:(s:string)=>{answer=s;},bot,packet};
 }
 
+const ackSilent='controller_acknowledged_without_speech';
+function silentReceipt(rig:ReturnType<typeof dialogueFixture>,requestId:string){
+  const packet=rig.packet(requestId,'closed');
+  return {...packet,data:{...packet.data,schema:1,goalCompleted:false,observation:{
+    maidId:id,eventId:'evt-1',controller:'fixture',reason:ackSilent,retryAllowed:false}}};
+}
+
+it.each(['deadline','explicit'] as const)('closes an acknowledged but unspoken request once by %s without replay',async mode=>{
+  vi.useFakeTimers();
+  try{
+    const rig=dialogueFixture();await rig.start();
+    if(mode==='deadline')await rig.read();
+    rig.port.request.mockImplementationOnce(async a=>silentReceipt(rig,String(a.requestId)));
+    if(mode==='explicit')await rig.read();
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(rig.port.request).toHaveBeenCalledTimes(mode==='deadline'?2:1);
+    expect(rig.send).toHaveBeenCalledTimes(1);
+    expect(rig.emit).toHaveBeenCalledTimes(1);
+    expect(rig.emit).toHaveBeenCalledWith('minecraft.event',expect.any(String),false,
+      expect.objectContaining({...(mode==='explicit'?{deliver:false}:{}),meta:expect.objectContaining({
+        receiptSource:mode+'-read',companionObservation:expect.objectContaining({
+          kind:'dialogue-result',status:'closed',closeReason:ackSilent,operationId:'wait-1'})})}));
+  }finally{vi.useRealTimers();}
+});
+
+it('requires the complete matching no-speech proof and rejects contradictory speech evidence',()=>{
+  const state=new MaidState();state.observe(reply());
+  const packet=silentReceipt(dialogueFixture(),'read-1');
+  const direct=(data:Record<string,unknown>)=>state.dialogueResult({...packet,data:{...packet.data,...data}});
+  for(const extra of [{schema:2},{actorId:id},{action:'transfer'},{goalCompleted:true},{maidId:owner},{operationId:''}])
+    expect(direct(extra)).toBeNull();
+  for(const extra of [{maidId:owner},{eventId:''},{controller:null},{reason:'delivered'},{retryAllowed:true},
+      {reply:'hi'},{spokenText:'hi'},{reply:{}},{speakRequestId:'voice'},{conversationClosed:false},{closeReason:'model_ended'}])
+    expect(direct({observation:{...packet.data.observation,...extra}})).toBeNull();
+  expect(direct({})?.publicDialogue).toBeUndefined();
+  expect(direct({})).toBeNull();
+});
+
 it('coalesces queued checks then reads only the same operation once after the server deadline if no push arrived',async()=>{
   vi.useFakeTimers();
   try{
