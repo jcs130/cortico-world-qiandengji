@@ -1100,6 +1100,18 @@ protected releaseMaidIdentity: (()=>void) | null = null;
             return {failed:true,text,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
           }
           if(entry)this.lastEntryDenial=undefined;
+          // "page" is an interactive container. Do not silently turn it into a
+          // read, but give the equivalent lookup on a confirmed unsent attempt.
+          const page = /^\/mycli arena stash page ([1-9]|10)$/.exec(command)?.[1];
+          if (page) {
+            const result = await tool.handler(args,ctx);
+            if (typeof result !== 'string' && result.failed && result.data?.sent === false
+              && result.data?.reason === 'body_busy') {
+              return {...result, text:result.text+
+                '\n只查该页用 mc_query {"query":"storage.stash","arguments":["'+page+'"]}。开窗或取货需另等空闲。'};
+            }
+            return result;
+          }
         }
         return tool.handler(args,ctx);
       }};

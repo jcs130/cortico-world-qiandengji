@@ -49,7 +49,7 @@ Minepacks 大背包有 54 格，用背包里的“大背包”道具或 `/minepa
 
 ## 需要窗口时，同单开窗搬运
 
-个人箱指定页用 `/mycli arena stash page 2`；`stash pages` 是选择菜单，箱子图标不是库存。可以直接用指定页命令，或上面的无窗口存取命令。
+只查个人箱第 2 页用 `mc_query {"query":"storage.stash","arguments":["2"]}`，页码 1–10。需要开窗交互才用 `/mycli arena stash page 2`。`stash pages` 是选择菜单，箱子图标不是库存。存取可用上面的无窗口命令。
 
 地面箱用 `stow/take at:[x,y,z]` 点名已核实的箱子。`compact` 只合并容器内完全相同且可堆叠的物品。所有储物确实不足时再选择新建箱、分享或交易；不拿扔地上再捡回来当整理。物品工具名用实际清单，不猜中文译名。
 

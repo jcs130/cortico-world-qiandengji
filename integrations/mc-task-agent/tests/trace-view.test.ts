@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { requestStateText, noteRestriction, admissionTrace, dialogueOutcome, executionOutcome, workerOutcome } from '../src/trace.ts';
+import { requestStateText, noteRestriction, admissionTrace, dialogueOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
 import { ObservationDisclosure } from '../src/travel-poll.ts';
@@ -608,4 +608,18 @@ test('worker progress remains independent while native readings share the same s
   const callback=working(6,'other',6,'回执');
   callback.type=OBSERVATION;
   assert.equal(render([callback]).has(6),false);
+});
+
+test('requires a verified running subscription to mark a redundant read, not prose or a legacy status',()=>{
+  const feedback={outcomeKind:'ok_reused',code:'worker_status_unchanged',redundantPoll:true,terminalNoRetry:true};
+  const data={id:'task',status:'running'};
+  assert.deepEqual(workerReadFeedback({data,feedback},'status'),
+    {terminalNoRetry:true,trace:{outcomeKind:'ok_reused',code:'worker_status_unchanged',redundantPoll:true}});
+  for(const invalid of [{data,text:'worker_status_unchanged'}, {data,feedback:{...feedback,terminalNoRetry:false}},
+    {data:{id:'task',status:'reported'},feedback},{data:{...data,id:''},feedback},{data,feedback,failed:true}]){
+    assert.equal(workerReadFeedback(invalid,'status'),undefined);
+  }
+  for(const other of ['resume','start','wait','cancel','steer'])assert.equal(workerReadFeedback({data,feedback},other),undefined);
+  assert.deepEqual(workerReadFeedback({failed:true,feedback:{outcomeKind:'fail_busy',code:'worker_busy',terminalNoRetry:true}},'resume'),
+    {terminalNoRetry:true,trace:{outcomeKind:'fail_busy',code:'worker_busy'}});
 });
