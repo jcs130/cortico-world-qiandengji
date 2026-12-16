@@ -3525,7 +3525,7 @@
     },
     {
       "name": "mc_chat",
-      "description": "Send one game message while movement continues. Use {text} for the server default channel, {text,to} for a private reply (exact account name or unique mc_social nickname), or {text,reply:true} to reply directly on the same private /msg chan…（完整说明与参数：mc_tool_help {\"name\":\"mc_chat\"}）",
+      "description": "Game text. {text} public, {text,to} private, {text,reply:true} same verified whisper. When mc_chat cooldown is shown, skip proactive public sends. Never retry or switch channels to bypass it. Movement continues.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -3636,7 +3636,7 @@
     },
     {
       "name": "mc_memory",
-      "description": "action:\"remember\" + kind, summary, content, source at top level. summary<=180, content<=6000. action:\"revise\" needs all four + id+expectedRevision. source:{\"kind\":\"agent_note\"} or user_report with speaker+reference or hypothesis.…（完整说明与参数：mc_tool_help {\"name\":\"mc_memory\"}）",
+      "description": "action:\"remember\" + kind, summary, content, source at top level. summary<=180, content<=6000. source:{\"kind\":\"agent_note\"} or user_report + speaker/reference or hypothesis. action:\"revise\" + id+expectedRevision. topic only for help. Help: mc_tool_help {\"name\":\"mc_memory\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,

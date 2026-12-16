@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { requestStateText, noteRestriction, admissionTrace, dialogueOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
+import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
 import { ObservationDisclosure } from '../src/travel-poll.ts';
 import * as sdk from 'agent-mc-world/client';
 
@@ -622,4 +623,108 @@ test('requires a verified running subscription to mark a redundant read, not pro
   for(const other of ['resume','start','wait','cancel','steer'])assert.equal(workerReadFeedback({data,feedback},other),undefined);
   assert.deepEqual(workerReadFeedback({failed:true,feedback:{outcomeKind:'fail_busy',code:'worker_busy',terminalNoRetry:true}},'resume'),
     {terminalNoRetry:true,trace:{outcomeKind:'fail_busy',code:'worker_busy'}});
+});
+
+test('only archives continuous tracking samples, delivering arrival, separation and discontinuities',()=>{
+  const bar={id:[8,4,4,4,12].map(n=>'1'.repeat(n)).join('-'),kind:'status',reason:'stage'};
+  const msg=(n:number,x=0,name='Player')=>'[Minecraft] 追踪 '+name+' ↑ '+n+' 格 · 同一高度 · '+x+', 20, -20 状态条进度为 100%。';
+  const clip=new TrackingBarCadence();
+  let now=0;
+  const check=(n:number, x=0, name='Player',b:unknown=bar,p='a')=>clip.archiveOnly(p,b,msg(n,x,name),now+=1000);
+  assert.equal(check(52),false);
+  for(const n of [48,44,40,36,32,28])assert.equal(check(n),true);
+  assert.equal(check(24),false);
+  assert.equal(check(25),true);
+  assert.equal(check(16),true);
+  assert.equal(check(6),false);
+  for(const n of [7,6,2,2,8])assert.equal(check(n),true);
+  assert.equal(check(12),false);
+  assert.equal(check(14),true);
+  assert.equal(check(124),false);
+  assert.equal(check(123,2),true);
+  assert.equal(check(123,9),false);
+  assert.equal(check(123,9,'Second'),false);
+  assert.equal(check(123,9,'Second',bar,'b'),false);
+  for(let n=0;n<29;n++)assert.equal(check(123,9,'Second',bar,'b'),true);
+  assert.equal(check(123,9,'Second',bar,'b'),false);
+  assert.equal(check(123,9,'Second',{...bar,reason:'appeared'},'b'),false);
+  assert.equal(check(123,9,'Second',{...bar,kind:'boss'},'b'),false);
+  assert.equal(check(123,9,'Second',{...bar,deadline:3},'b'),false);
+  assert.equal(check(122,9,'Second',bar,'b'),false);
+  assert.equal(clip.archiveOnly('b',bar,msg(121,9,'Second')+' 危险',now+=500),false);
+  assert.equal(check(121,9,'Second',bar,'b'),false);
+  assert.equal(clip.archiveOnly('b',bar,msg(121,9,'Second'),now-500),false);
+  clip.reset();
+  assert.equal(check(121,9,'Second',bar,'b'),false);
+});
+
+test('preserves every merchant quotation before clipping, never derives an entity id or a sale from a quote',()=>{
+  const item={id:'minecraft:bread',name:'面包',details:'',count:6,enchantments:{}};
+  const id=(n:number)=>[8,4,4,4,12].map(k=>String(n).repeat(k)).join('-');
+  const offers=[1,2,3,4].map(n=>({
+    merchantId:(n===1?'s-':'v-')+id(n).slice(0,8),uuid:id(n),entityUuid:id(n===1?5:n),
+    name:'摊位'+n,profession:'农民',source:n===1?'shopkeepers':'vanilla',recipe:n,direction:'player_buys',
+    costs:[{...item,id:'minecraft:emerald',name:'绿宝石',count:n}],result:item,outOfStock:n===2,
+    ...(n===1?{}:{remainingUses:n===2?0:7}),observedAt:123,priceScope:n===1?'viewer_quote':'current_recipe_reference',
+    location:{world:n===4?'world_2':'world',x:10*n,y:64,z:30},
+  }));
+  const page={schema:1,type:'offers',mode:'buy',query:'bread',scope:'loaded_merchants_only',page:1,pages:2,
+    total:6,merchantCount:6,observedAt:123,truncated:false,unavailableMerchants:0,shopkeepers:'ready',
+    nextStep:'trade info <商人ID> 查看，trade locate <商人ID> 定位，步行到场右键交易。',offers};
+  const raw=(patch={})=>'[MC 系统] MC_TRADE '+JSON.stringify({...page,...patch});
+  const view=projectedSystemPacket(raw());
+  const prefix=raw().slice(0,1000)+'…';
+  assert.ok(view.systemProjection && raw().length>2000);
+  const display=render([event(1,prefix,{...view,systemState:true},SYSTEM)]).get(1)!;
+  assert.ok(display.length<900 && !display.includes(id(1)));
+  for(const o of offers) assert.ok(display.includes(o.merchantId));
+  assert.match(display,/个人报价.*绿宝石.*×1→.*bread.*×6/);
+  assert.match(display,/配方参考余0.*缺货/);
+  assert.match(display,/world_2 \[40,64,30\]/);
+  assert.match(display,/非成交.*页1\/2/);
+  assert.match(display,/整数 entityId/);
+  for(const change of [{error:'busy'},{truncated:true},{requestId:'a'},{mode:'sell'},{type:'execution'},
+    {offers:[{...offers[0],entityUuid:'x'}]},{offers:[{...offers[0],condition:'unknown'}]},
+    {offers:[{...offers[0],result:{...item,details:'unique'}}]}])assert.deepEqual(projectedSystemPacket(raw(change)),{});
+  assert.ok(!render([event(1,prefix,{...view,systemState:true,serverPack:'none'},SYSTEM)]).get(1)?.includes('买入报价'));
+});
+
+test('only folds identical verified task status with both channels kept distinct',()=>{
+  const status={type:'MC_MARKET_STATUS',schemaVersion:1,phase:'perform_action',summary:'本阶段已记录 0/1，还差 1',
+    nextAction:'同行条件。'.repeat(60),task:'trial',progress:0,target:1,remaining:1,command:'/mycli arena status',nextCommand:'/mycli arena status'};
+  const e=(n:number,patch={},channel='插件')=>event(n,'[MC '+channel+'] '+JSON.stringify({...status,...patch}),{systemState:true},SYSTEM);
+  const out=render([e(1),e(2),e(3,{},'系统'),e(4,{error:true}),e(5,{nextAction:'条件变化'})]);
+  assert.equal(out.get(1),null);
+  for(const n of [2,3]) assert.ok(out.get(n)?.includes(status.nextAction));
+  assert.match(out.get(4)!,/MC_MARKET_STATUS/);
+  assert.match(out.get(5)!,/条件变化/);
+});
+
+test('keeps the whole original trial reading in the ledger and shows a scoped fresh / stale view, never a sliced proof',()=>{
+  const header='[当前试炼；历史成绩不能当作本次通关]\n';
+  const sample={source:'MC_TRIAL_STATE',run:'sample',revision:42,fresh:true,status:'observed',participant:true,active:true,
+    floor:4,remainingMobs:1,canStart:false,worldKey:'area:a',observedAtMs:1234,requiresStatusRead:false,
+    floorCleared:false,party:{presentCount:2,presentPlayers:1,presentCompanions:1},
+    guidance:{source:'server',automaticExecution:false,reason:'check',nextAction:'read actual status',nextCommand:'/mycli arena status'},
+    meaning:'历史非凭证。'.repeat(20),query:'trial.status'};
+  const raw=(patch={})=>header+JSON.stringify({...sample,...patch});
+  const keep=(s:string)=>trialArchiveField(s.slice(0,349)+'…',s);
+  const h=new DisplayedScene();
+  const source=keep(raw());
+  assert.equal(source,raw());
+  const snapshot=scoped(1,{currentTrial:source}), before=JSON.stringify(snapshot);
+  const label=shown(h,snapshot);
+  assert.equal(JSON.stringify(snapshot),before);
+  assert.match(label,/试炼采样.*场次sample 版42.*参赛.*4层 余怪1 本层未验通过.*可开场否.*玩家1 伙伴1.*非协作验收.*建议未执行.*trial.status/u);
+  assert.ok(label.length<350);
+  const stale=raw({status:'stale',fresh:false,canStart:undefined,requiresStatusRead:true,floorCleared:null,guidance:null,party:undefined});
+  assert.equal(keep(stale),stale);
+  const next=shown(h,scoped(2,{currentTrial:stale}));
+  assert.match(next,/旧采样.*过期.*重查 trial.status/);
+  assert.doesNotMatch(next,/arena status|可开场否|本层已清/);
+  for (const patch of [{error:true},{terminal:{outcome:'failed'}},{floorCleared:true},{fresh:false},{guidance:{automaticExecution:true}}]) {
+    const s=raw(patch);
+    assert.equal(keep(s),s.slice(0,349)+'…');
+  }
+  assert.equal(trialArchiveField('earlier scope',raw()),'earlier scope');
 });

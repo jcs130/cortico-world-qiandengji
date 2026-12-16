@@ -59,7 +59,8 @@ const discoveryDescriptions: Record<string, string> = {
     + 'Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. '
     + 'done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.' + revisionHint,
   mc_knowledge: 'source:all searches skills, guides, memories and methods. Details by ID.',
-  mc_memory: 'action:"remember" + kind, summary, content, source at top level. summary<=180, content<=6000. action:"revise" needs all four + id+expectedRevision. source:{"kind":"agent_note"} or user_report with speaker+reference or hypothesis. topic only for help.',
+  mc_chat: 'Game text. {text} public, {text,to} private, {text,reply:true} same verified whisper. When mc_chat cooldown is shown, skip proactive public sends. Never retry or switch channels to bypass it. Movement continues.',
+  mc_memory: 'action:"remember" + kind, summary, content, source at top level. summary<=180, content<=6000. source:{"kind":"agent_note"} or user_report + speaker/reference or hypothesis. action:"revise" + id+expectedRevision. topic only for help.',
   mc_social: 'View/edit contacts, aliases and notes.',
   mc_queue: 'Missing receipts only, read once per turn. {} summary, taskId for the original in this world, detail:"full" for latest. Wait for task events. Do not poll or resubmit.',
   mc_svc: 'Native SVC. {} handshake. After UDP auth upload(audio_handle,requestId?) PCM16 WAV 0.1–30s. songs lists vocals, perform(trackId,requestId) async, status/cancel by requestId. Speech takes priority. No body lease. sent only confirms UDP writes. Use mc_voice for speech.',
