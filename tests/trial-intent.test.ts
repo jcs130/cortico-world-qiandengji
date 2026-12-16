@@ -445,3 +445,24 @@ it('recognizes a two-seat goal despite a changed unit after reconnect, without c
   for (const status of ['paused','blocked']) expect(intent.need([{...goal,status}],now)).toBeUndefined();
   expect(goals).toEqual([{slot:2,text,target:'contract:example',at:now-5000,status:'active'}]);
 });
+
+it('keeps only a matched waiting draft subject to assembly when the journal is cold',()=>{
+  const {w,goals,roster}=rig(), now=Date.now();
+  const bound={slot:2,text:'试炼塔第2层结伴练习，需至少两位队员一起通关第2层。',
+    target:'contract:tm_companion_trial',evidenceScope:'contract:'+'a'.repeat(64),at:now-30000};
+  const wait={slot:4,text:'在试炼平台等队友到场，组队开场结伴练习通关第2层',at:now-100};
+  const intent=w.cooperationParty.intent;
+  const before=intent.need([bound],now);
+  expect(before?.slots).toEqual([2]);
+  goals.push(bound,wait);roster();
+  expect(intent.need(goals,now)).toEqual({...before,slots:[2,4]});
+  expect(w.extensionGoalRequirement(Date.now())).toMatchObject({slots:[2,4],confirmed:2,participationReady:false});
+  expect(intent.need([wait],now)).toBeUndefined();
+  expect(intent.need([{...bound,status:'paused'},wait],now)).toBeUndefined();
+  for(const change of [{text:wait.text.replace('2','3')},{status:'paused'},{status:'blocked'},{target:'other'}]){
+    expect(intent.need([bound,{...wait,...change}],now)?.slots).toEqual([2]);
+  }
+  expect(intent.need([{...bound,evidenceScope:undefined},wait],now)?.slots).toEqual([2]);
+  expect(intent.need([bound,{...bound,slot:1},wait],now)?.slots).toEqual([2,1]);
+  expect(goals).toEqual([bound,wait]);
+});

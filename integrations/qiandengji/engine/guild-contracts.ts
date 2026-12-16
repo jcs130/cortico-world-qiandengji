@@ -52,7 +52,7 @@ function singleFloor(text:string){
   const floors=new Set(Array.from(text.matchAll(/第\s*(\d{1,3})\s*层/gu), m=>Number(m[1])));
   if(floors.size===1&&![...floors].includes(0))return [...floors][0];
 }
-function matchingTrialWait(g:ContractPlan,others:readonly Slot[]){
+export function matchingTrialWait(g:ContractPlan,others:readonly Slot[]){
   if(g.target||g.evidenceScope||g.blueprint||g.siteId||g.projectId||g.structureId||
       g.kind&&!/^(?:quest|task|goal)$/u.test(g.kind)||guildContractGoal(g))return;
   const text=g.text;

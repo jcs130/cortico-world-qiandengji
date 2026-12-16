@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {guildContractReleased} from './guild-contracts.ts';
+import {guildContractReleased,matchingTrialWait} from './guild-contracts.ts';
 
 type Row=Record<string,unknown>;
 type Goal={text:string;target?:string|null;at?:number;resumedAt?:number;status?:string;slot:number};
@@ -217,6 +217,13 @@ export class TrialIntent {
     // from a goal, or let resume change the actual invitation/assembly clock.
     const slots=new Set(team.map(g=>g.slot));
     if(rule)for(const g of goals)if(active(g)&&g.target==='contract:'+rule.id)slots.add(g.slot);
+    // A reconnect can defer the bound slot pending journal confirmation.
+    // Its separately phrased platform wait still depends on assembly. Attach
+    // only to the planning view. Do not refresh the attempt or invitation time.
+    if(slots.size)for(const g of goals)if(active(g)&&!slots.has(g.slot)){
+      const parent=matchingTrialWait(g,goals);
+      if(parent&&slots.has(parent.slot))slots.add(g.slot);
+    }
     return {companion,attempt:'party-trial:'+(contract?accepted:team[0]?.at??companionContactAt??0),since,slots:[...slots],
       firstFloor:contract&&this.state.firstFloor||team.some(g=>fromFirst(g.text)),
       expiresAt:contract?observed+maxAge:invitation?companionContactAt+windowMs:now+maxAge,
