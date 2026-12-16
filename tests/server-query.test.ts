@@ -336,9 +336,11 @@ it('dispatches only the exact party read on the independent query lane and keeps
 describe('query display before text pagination',()=>{
   type Project=(reply:{text:string;textTruncated:boolean;data:unknown;ok:boolean})=>{text:string;data?:unknown}|undefined;
   const projector=(id:string)=>(query(id) as {presentReply?:Project}).presentReply;
-  it('only opts in the three status queries and never translates arbitrary server data',()=>{
+  it('keeps the three census projections separate from the typed stash page projection',()=>{
     expect(QIANDENGJI_SERVER_QUERIES.filter(q=>'presentReply' in q).map(q=>q.id).sort())
-      .toEqual(['dungeon.status','party.status','trial.status']);
+      .toEqual(['dungeon.status','party.status','storage.stash','trial.status']);
+    expect(projector('storage.stash')).not.toBe(projector('trial.status'));
+    for(const id of ['dungeon.status','party.status'])expect(projector(id)).toBe(projector('trial.status'));
     const d={schemaVersion:1,active:true,recipient:'alice',activityType:'site_dungeon',commandRoot:'/mycli dungeon',
       id:'crypt',presentPlayers:1,presentMaidAgents:1,presentCount:2,attendance:2,requiredRooms:3,
       note:'presentMaidAgents is a user note',extra:'雪🌱'.repeat(1080)};
@@ -349,6 +351,7 @@ describe('query display before text pagination',()=>{
     const payload=def.matchReply(text,['crypt'],'alice')!.data;
     const source={data:payload,text,textTruncated:false,ok:true};
     const before=JSON.stringify(source);
+    expect(projector('storage.stash')!(source)).toBeUndefined();
     const project=projector('dungeon.status')!;
     const view=project(source)!;
     expect(JSON.stringify(source)).toBe(before);
