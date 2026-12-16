@@ -511,6 +511,12 @@ test('silent endings and confirmed verification blockers never give dialogue suc
   const status=(value:Record<string,string>)=>dialogueOutcome({...base,...value},'session');
   assert.equal(status({status:'unknown'}),undefined);
   assert.equal(status({status:'closed'}),undefined);
+  const silent='controller_acknowledged_without_speech';
+  const ack=status({status:'closed',closeReason:silent});
+  assert.equal(ack?.reason,silent);
+  assert.equal(ack?.terminalStatus,'cancelled');
+  assert.equal(ack?.taskId,status({status:'replied'})?.taskId);
+  assert.equal(status({status:'unknown',closeReason:silent}),undefined);
   assert.equal(status({status:'closed',closeReason:'model_ended'})?.terminalStatus,'cancelled');
   assert.equal(status({status:'unknown',unconfirmedReason:'invented'}),undefined);
   assert.equal(status({status:'unknown',unconfirmedReason:'listener_left'})?.terminalStatus,'blocked');

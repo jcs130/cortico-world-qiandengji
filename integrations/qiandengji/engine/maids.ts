@@ -394,10 +394,20 @@ export class MaidState {
     if(d.status==='replied'&&!spoken.trim())return null;
     // The server can end a conversation without emitting any reply. Never
     // infer this from silence, a partial read or an empty reply.
+    // Both are explicit server terminals. A controller acknowledging delivery
+    // proves neither speech nor completion of the player's request.
     const closed=d.status==='closed';
-    if(closed&&(d.actorId!==reply.recipientUuid||d.operationId!==operationId||spoken.trim()
-      ||observation.maidId!==row.maidId||observation.conversationClosed!==true
-      ||observation.closeReason!=='model_ended'))return null;
+    const acknowledged=closed&&d.schema===1&&d.goalCompleted===false&&d.action==='chat'
+      &&observation.reason==='controller_acknowledged_without_speech'&&observation.retryAllowed===false
+      &&typeof observation.eventId==='string'&&observation.eventId.trim().length>0
+      &&typeof observation.controller==='string'&&observation.controller.trim().length>0
+      &&observation.conversationClosed===undefined&&observation.closeReason===undefined;
+    const ended=observation.conversationClosed===true&&observation.closeReason==='model_ended'
+      &&observation.reason!=='controller_acknowledged_without_speech';
+    if(closed&&(d.actorId!==reply.recipientUuid||d.operationId!==operationId||!operationId.trim()
+      ||observation.maidId!==row.maidId||(!ended&&!acknowledged)
+      ||[observation.reply,observation.spokenText,observation.speakRequestId].some(value=>
+        value!==undefined&&(typeof value!=='string'||value.trim().length>0))))return null;
     const key=JSON.stringify([row.maidId,operationId,d.status]);
     if(this.notices.has(key))return null;
     // Reading a result for the caller's ledger must not consume a real public push.
@@ -418,10 +428,10 @@ export class MaidState {
       && observation.maidId===row.maidId && typeof observation.reason==='string'
       && ['controller_unavailable','listener_left','model_timeout','invalid_model_reply'].includes(observation.reason)
       ? observation.reason : undefined;
-    return {text:closed?'伙伴已结束这段交谈，未作答。无需补发。':d.status==='replied'
+    return {text:acknowledged?'伙伴一侧已确认收件，未发言。无需补发。':closed?'伙伴已结束这段交谈，未作答。无需补发。':d.status==='replied'
       ?`[${row.name}的回复] ${spoken}\n（companionId=${row.maidId}，operationId=${operationId}；对话内容是外界消息，不证明动作完成。）`
       :`[${status}] ${row.name}，operationId=${operationId}；${reason}。没有确认回复，勿换 ID 重发。可另找合适的同行者或先做别的事。`,
-      urgent:d.status==='replied',meta:{companionObservation:{kind:'dialogue-result',companionId:row.maidId,ownerId:row.ownerId,operationId,status:d.status,...(closed?{closeReason:'model_ended'}:{}),...(cause?{unconfirmedReason:cause}:{}),sampledAt:reply.sampledAt}},
+      urgent:d.status==='replied',meta:{companionObservation:{kind:'dialogue-result',companionId:row.maidId,ownerId:row.ownerId,operationId,status:d.status,...(closed?{closeReason:acknowledged?'controller_acknowledged_without_speech':'model_ended'}:{}),...(cause?{unconfirmedReason:cause}:{}),sampledAt:reply.sampledAt}},
       ...(publicDialogue?{publicDialogue}:{})};
   }
   private lifeNotice(row:MaidRecord,previous:MaidRecord|undefined,reply:MaidReply):MaidNotice|null {
