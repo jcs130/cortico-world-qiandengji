@@ -323,3 +323,29 @@ it('never equates titles across private jobs, independent builds, conflicting ID
   expect(r.scope({text:'公会'+draft.text,target:'contract:other'},none,1700)).toBeUndefined();
   expect(r.contractAdmission(other,1800)).toBeNull();
 });
+
+it('keeps unbound wait variants linked to just the same board, exercise and floor without claiming participation',()=>{
+  const bound={slot:3,revision:7,text:'试炼塔第2层结伴练习共同过关委托，需两位队员一起通关第2层',
+    kind:'guild',target:'contract:tm_companion_trial',evidenceScope:'contract:'+'c'.repeat(64)};
+  const drafts=['等队友Guest到试炼平台，组队开场结伴练习通关第2层',
+    '在试炼平台等 Guest 到场，组队开场结伴练习通关第 2 层'].map((text,i)=>({
+      slot:i+1,text,plan:{steps:[{state:'pending'}]}}));
+  const goals=[bound,...drafts],before=structuredClone(goals);
+  const w=Object.assign(Object.create(QiandengjiEngine.prototype),{goalTable:()=>({list:goals})});
+  for(const draft of drafts){
+    expect(matchingContractSlot(draft,goals)).toBe(bound);
+    expect(w.extensionGoalAdmission(draft,[bound])).toContain('#3 v7');
+    expect(w.extensionGoalRejection(draft,'milestone')).toContain('未绑定');
+    expect(matchingContractSlot(draft,[bound,{...bound,slot:4}])).toBeUndefined();
+    expect(matchingContractSlot(draft,[{...bound,evidenceScope:undefined}])).toBeUndefined();
+    expect(matchingContractSlot(draft,[{...bound,target:'contract:other'}])).toBeUndefined();
+  }
+  const d=drafts[0],text=d.text;
+  for(const candidate of [{...d,kind:'social'},{...d,target:'Guest'},{...d,text:text.replace('2','3')},
+    {...d,text:text.replace('结伴练习','开场热身')},{...d,text:text+'和第3层'},
+    {...d,text:'私人约定，'+text},{...d,text:'下一场'+text},{...d,text:'村民委托'+text}]){
+    expect(matchingContractSlot(candidate,goals)).toBeUndefined();
+  }
+  expect(duplicateContractAdvice(goals)).toContain('#1 v1、#2 v1');
+  expect(goals).toEqual(before);
+});

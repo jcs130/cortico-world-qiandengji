@@ -1,3 +1,4 @@
+import {reserveCompanionOperation} from './companion-requests.ts';
 import { partyQueryBrief, partyStatusBrief } from './party-status.ts';
 import { NumenPrivateReplies, isPrivateCaption } from './numen-private.ts';
 import { TrialRetry, Cooperation, locateTarget, partyRosterClaims, rosterHistoryHint, claimsPartyEntry, invitationTarget, invitationAddressIssue, partyGuardKey, partyRead, trialEntry, trialCheckpoint } from './cooperation.ts';
@@ -457,10 +458,12 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
   }
-  protected extensionGoalDropRejection(goal:ContractGoal){
+  protected extensionGoalDropRejection(goal:ContractGoal & {slot?:number}){
     const rpg=this.progressHere();
-    if(!rpg&&goal.evidenceScope?.startsWith('contract:'))return '当前未连接到委托世界，保留目标至可核实。';
-    return rpg?.contractDropRejection(goal)??null;
+    const rejection=!rpg&&goal.evidenceScope?.startsWith('contract:')
+      ? '当前未连接到委托世界，保留目标至可核实。'
+      : rpg?.contractDropRejection(goal)??null;
+    return rejection&&goal.slot ? rejection+' 暂缓写 {"pause":'+goal.slot+'}，不要重复撤销。' : rejection;
   }
   protected extensionGoalIdentity(goal:ContractGoal){
     return guildContractGoal(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
@@ -472,10 +475,10 @@ protected readonly trialSearch = new TrialSearchState();
     const progress=this.progressHere();
     return progress?progress.contractAdmission(goal):'未连接到原世界，无法核实本人在办委托。';
   }
-  protected extensionGoalRejection(goal:{kind?:string|null;text:string;target?:string|null},action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
+  protected extensionGoalRejection(goal:ContractGoal,action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
     const now=Date.now();
     const progress=this.progressHere();
-    if(unboundContractTitle(goal)){
+    if(unboundContractTitle(goal)||!goal.target&&!goal.evidenceScope&&goal.text.includes('结伴练习')){
       const owner=matchingContractSlot(goal,this.goalTable().list);
       if(owner)return '该草稿未绑定，不能确认进度或交付。核对原槽 #'+owner.slot+' v'+(owner.revision??1)+'。';
     }
@@ -1280,6 +1283,19 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       }
     }
 
+    // Persist only an opaque reservation at the dispatch boundary. The server
+    // checks old operation IDs before routing a new chat or native-mode request.
+    const reserve=()=>reserveCompanionOperation(this.dataDir,this.dataDir
+      ? JSON.stringify([this.serverRealmKey(),this.cfg.fakeHost??null]) : '',
+      bot.player?.uuid??bot._client?.uuid??'',entry.maidId??'',entry.requestId);
+    const refuse=(code:'request_id_conflict'|'request_history_unavailable')=>{
+      if (this.maidWrites.get(entry.requestId)===write)this.maidWrites.delete(entry.requestId);
+      return {failed:true as const,text:code==='request_id_conflict'
+        ?'这个 requestId 先前已使用，本次未提交。原事请用 receipt 加原 companionId 和 operationId 核对，勿重发。仅新的独立意图才用全新编号。'
+        :'无法核对伙伴操作编号，本次未提交。先检查身份和本地记录，勿盲重试。',
+        data:{status:'not_dispatched',code,sent:false,terminal:true,retryable:false,goalCompleted:false}};
+    };
+
     // These three native modes direct the companion, not the player's body.
     // Reserve before the first await. A subsequent player task must not cancel
     // an unsent change by replacing an unrelated body queue entry.
@@ -1295,11 +1311,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           }
           const blocked = nativeBodyBlockedReason(bot,'chat') ?? this.bodyInhibitReason;
           if (blocked) return {failed:true as const,text:blocked};
+          const reservation=reserve();
+          if(!reservation.ok)return refuse(reservation.reason);
           write.modeDispatch = {scope:this.dialogueScope(bot),at:Date.now()};
           attempted = true;
           bot.chat(command);
           return null;
         });
+        if(result?.failed&&'data' in result)return result;
         write.submission = result?.failed ? 'not_dispatched' : 'sent';
         if (result?.failed) write.reason = result.text;
         return this.maidSubmission(write,result ?? undefined);
@@ -1322,11 +1341,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           if (ctx.signal?.aborted || this.maidPort !== port || this.maidWrites.get(entry.requestId) !== write
               || write.chatScope !== this.dialogueScope(bot))
             return {failed:true as const,text:'连接已更换或请求已取消。'};
+          const reservation=reserve();
+          if(!reservation.ok)return refuse(reservation.reason);
           attempted=true;
           bot.chat(command);
           return null;
         });
         if (result?.failed) {
+          if('data' in result)return result;
           write.submission = attempted ? 'unknown' : 'not_dispatched';
           write.reason = result.text;
           return this.maidSubmission(write, result);
@@ -1363,6 +1385,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       return this.maidSubmission(write,{text:length?'伙伴指令超过长度上限，未发送。':'伙伴指令未通过本地校验，未发送。',failed:true});
     }
     const steps:SkillCall[] = [step];
+    const reservation=reserve();
+    if(!reservation.ok)return refuse(reservation.reason);
     write.queueScope=this.dialogueScope(bot);
     delete write.reply;
     write.submission = 'unknown';
@@ -1377,6 +1401,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const outcome = typeof result === 'string' ? {text:result} : result;
     write.submission = outcome.failed ? 'not_dispatched' : 'queued';
     if (outcome.failed) {
+      reservation.cancelUnsent();
       delete write.queueScope;
       delete write.reply;
     } else this.closeRejectedRecall(write,bot); // May have arrived synchronously during admission.
@@ -1556,7 +1581,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private unavailableMaidRead(entry:MaidCommand,reason:string):ToolOutcome {
     const data = {ok:false,action:entry.action,requestId:entry.requestId,operationId:entry.operationId,
       status:'unavailable',reason,retryAllowed:false,goalCompleted:false,
-      nextStep:reason === 'world_changed' ? '连接或世界不同，保留原结果未知。勿换号重发。' : entry.action === 'receipt' ? '重新查询原 operationId；保留未知结果。' : '恢复连接后重查伙伴接口。'};
+      nextStep:reason==='reply_mismatch' ? '回执与原操作不符，结果未知。核对原伙伴、动作及编号，勿盲目轮询或换号重发。' : reason === 'world_changed' ? '连接或世界不同，保留原结果未知。勿换号重发。' : entry.action === 'receipt' ? '重新查询原 operationId；保留未知结果。' : '恢复连接后重查伙伴接口。'};
     return {text:JSON.stringify(data),data,failed:true};
   }
 

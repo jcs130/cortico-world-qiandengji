@@ -1,7 +1,9 @@
 import {expect,it,vi} from 'vitest';
 import {EventEmitter} from 'node:events';
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {MaidState,maidSystemReply,maidArguments,maidInventoryAccess,maidReadAction} from '../integrations/qiandengji/engine/maids.ts';
 import {createMaidPort,maidCommand,MAID_CHANNEL} from '../integrations/qiandengji/engine/maid-port.mjs';
 import source from '../integrations/qiandengji/engine/maid-port-source.mjs';
@@ -1355,4 +1357,90 @@ it('never attributes a synchronous response to a locally refused or disconnected
   (f.engine as any).bridge.connected=false;
   f.push();
   expect(f.notices()).toHaveLength(0);
+});
+
+function savedRig(dir:string,realm='realm-1',account=owner){
+  const rig=modeFixture();
+  rig.bot.player.uuid=account;
+  Object.assign(rig.engine,{dataDir:dir,serverRealmKey:()=>realm});
+  return rig;
+}
+function temporaryLedger(onTestFinished:(cb:()=>void)=>void) {
+  const dir=mkdtempSync(join(tmpdir(),'companion-ledger-'));
+  onTestFinished(()=>rmSync(dir,{recursive:true,force:true}));
+  return dir;
+}
+
+it('prevents a reused chat write ID from dispatching a mode after restart, without replaying or linking old effects',async({onTestFinished})=>{
+  const dir=temporaryLedger(onTestFinished);
+  const rig=savedRig(dir);
+  const conversation='只给这个伙伴看的话';
+  await rig.call({action:'chat',companionId:id,requestId:rig.requestId,text:conversation});
+  expect(rig.chat).toHaveBeenCalledOnce();
+  (rig.engine as any).clearCompanionWrites();
+  const ledger=join(dir,'companion-request-ids');
+  const [file]=readdirSync(ledger);
+  const body=readFileSync(join(ledger,file),'utf8');
+  expect(JSON.parse(body)).toEqual([expect.stringMatching(/^[a-f0-9]{64}$/)]);
+  for(const text of [conversation,owner,id,rig.requestId,'realm-1'])expect(file+body).not.toContain(text);
+  const next=savedRig(dir);
+  next.bot.game.dimension='the_nether';
+  expect(await next.start()).toMatchObject({failed:true,data:{code:'request_id_conflict',
+    status:'not_dispatched',sent:false,retryable:false,goalCompleted:false}});
+  expect(await next.call({...craftArgs,requestId:next.requestId})).toMatchObject({failed:true,data:{code:'request_id_conflict'}});
+  expect(next.chat).not.toHaveBeenCalled();
+  expect(next.enqueue).not.toHaveBeenCalled();
+  expect(next.port.request).not.toHaveBeenCalled();
+  await next.read();
+  expect(next.port.request).toHaveBeenCalledOnce();
+  expect(next.notices()).toHaveLength(0);
+  expect(await next.call({action:'follow',companionId:id,requestId:'different-intent'})).not.toMatchObject({failed:true});
+  expect(next.chat).toHaveBeenCalledOnce();
+});
+
+it('separates server, account and companion, remembers even uncertain sends, and keeps ID case',async({onTestFinished})=>{
+  const dir=temporaryLedger(onTestFinished);
+  const first=savedRig(dir);
+  first.chat.mockImplementation(()=>{throw Error('delivery unknown')});
+  expect(await first.start()).toMatchObject({failed:true,data:{companionOperation:{status:'unknown'}}});
+  const next=savedRig(dir);
+  expect(await next.start()).toMatchObject({failed:true,data:{code:'request_id_conflict'}});
+  await next.call({action:'follow',companionId:owner,requestId:first.requestId});
+  await next.call({action:'follow',companionId:id,requestId:first.requestId.toUpperCase()});
+  expect(next.chat).toHaveBeenCalledTimes(2);
+  for(const rig of [savedRig(dir,'realm-2'),savedRig(dir,'realm-1',id)]){
+    await rig.start();
+    expect(rig.chat).toHaveBeenCalledOnce();
+  }
+});
+
+it('queues once after proven local non-admission and never reopens on a lost queue acknowledgement',async({onTestFinished})=>{
+  const dir=temporaryLedger(onTestFinished);
+  const rig=savedRig(dir);
+  rig.enqueue.mockImplementationOnce(()=>({text:'blocked',failed:true}) as any);
+  expect(await rig.call(craftArgs)).toMatchObject({failed:true});
+  const ready=savedRig(dir);
+  await ready.call(craftArgs);
+  expect(ready.enqueue).toHaveBeenCalledOnce();
+  const next=savedRig(dir);
+  expect(await next.call(craftArgs)).toMatchObject({failed:true,data:{code:'request_id_conflict'}});
+  expect(next.enqueue).not.toHaveBeenCalled();
+  next.enqueue.mockImplementationOnce(()=>{throw Error('delivery unknown')});
+  const unknown={...craftArgs,requestId:'unknown-order'};
+  expect(await next.call(unknown)).toMatchObject({failed:true,data:{companionOperation:{status:'unknown'}}});
+  expect(await savedRig(dir).call(unknown)).toMatchObject({failed:true,data:{code:'request_id_conflict'}});
+});
+
+it('keeps an unreadable request history intact and allows reads only',async({onTestFinished})=>{
+  const dir=temporaryLedger(onTestFinished);
+  await savedRig(dir).start();
+  const folder=join(dir,'companion-request-ids');
+  const file=join(folder,readdirSync(folder)[0]);
+  writeFileSync(file,'corrupt');
+  const rig=savedRig(dir);
+  expect(await rig.start()).toMatchObject({failed:true,data:{code:'request_history_unavailable'}});
+  await rig.read();
+  expect(rig.port.request).toHaveBeenCalledOnce();
+  expect(rig.chat).not.toHaveBeenCalled();
+  expect(readFileSync(file,'utf8')).toBe('corrupt');
 });

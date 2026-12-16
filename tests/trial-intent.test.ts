@@ -425,3 +425,23 @@ it('never carries a positive platform hint across a changed contract or an expir
   roster();platform([peer]);
   expect(party.assembled('old',Date.now(),[peer],now+1)).toBe(true);
 });
+
+it('recognizes a two-seat goal despite a changed unit after reconnect, without certifying presence or progress',()=>{
+  const now=Date.now();
+  const text='完成试炼塔第2层结伴委托，需至少两位队员一起通关第2层。';
+  const {w,goals,roster}=rig();
+  const goal={slot:2,text,target:'contract:example',at:now-5000,status:'active'};
+  goals.push(goal);
+  const intent=w.cooperationParty.intent;
+  expect(intent.need(goals,now)).toMatchObject({slots:[2]});
+  roster();
+  expect(w.extensionGoalRequirement(Date.now())).toMatchObject({slots:[2],required:2,confirmed:2,participationReady:false});
+  for(const variant of ['需二名队员共同通关试炼','与 2 位队友一起过关试炼塔','试炼需要两位玩家在线']){
+    expect(intent.need([{...goal,text:variant}],now)).toMatchObject({slots:[2]});
+  }
+  for(const variant of ['试炼无需两位队员一起通关','两位队员打完试炼，改日再去','找两位队友一起完成农场','试炼不需要两位队员一起通关']){
+    expect(intent.need([{...goal,text:variant}],now)).toBeUndefined();
+  }
+  for (const status of ['paused','blocked']) expect(intent.need([{...goal,status}],now)).toBeUndefined();
+  expect(goals).toEqual([{slot:2,text,target:'contract:example',at:now-5000,status:'active'}]);
+});

@@ -65,9 +65,9 @@ const revisionHint = revisionSchema?.properties?.restartAttempt
   ? ' Only for a verified new attempt, revise the same slot with target, restartAttempt:true and a new plan. Prior progress does not transfer.'
   : '';
 const discoveryDescriptions: Record<string, string> = {
-  mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason' + (revisionSchema?.required?.includes('reason') ? '' : '?') + '}, milestone:{slot,step,judgment}, step starts at 1. Put query results in judgment. Omit evidenceId unless copied from this step’s recorded landmark. '
-    + 'Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. '
-    + 'done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.' + revisionHint + gearHint,
+  mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason' + (revisionSchema?.required?.includes('reason') ? '' : '?') + '}, milestone:{slot,step,judgment}, step starts at 1. Submit milestone only for judgment. verify advances automatically. Omit evidenceId unless copied from this step’s recorded landmark. '
+    + 'Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or defer with pause:slot. Recheck to resume:slot. '
+    + 'done:slot after all milestones. Cancel permanently with drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.' + revisionHint + gearHint,
   mc_knowledge: 'source:all searches skills, guides, memories and methods. Details by ID.',
   mc_chat: 'Game text. {text} public, {text,to} private, {text,reply:true} same verified whisper. When mc_chat cooldown is shown, skip proactive public sends. Never retry or switch channels to bypass it. Movement continues.',
   mc_memory: 'action:"remember": kind, summary, content, source at top level. action:"revise" needs all four + id+expectedRevision. summary<=180, content<=6000. source:{"kind":"agent_note"} or user_report + speaker AND reference or hypothesis. topic only for help.',
