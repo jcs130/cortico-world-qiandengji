@@ -12,6 +12,7 @@ type Feedback = { outcomeKind:string; code?:string; redundantPoll?:boolean; term
 const hooks = client as {
   actionFeedback?(r:Reply): Feedback;
   actionStateText?(q:unknown, readiness:unknown): string|null;
+  unavailableNoteChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
 };
 export const { plannerAttribution } = decisions as {
   plannerAttribution?(args:{callId:string; sessionId:string; model:string; revision:string}): OperationAttribution;
@@ -26,6 +27,11 @@ export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown
     if(state.length+1+cue.length<=148)return state+sep+cue;
   }
   return state;
+}
+/** Optional SDK capability, ignored on earlier hosts. Keep all reads, even
+ * when two writes were already rejected against the same observed budget. */
+export function noteRestriction(facts: unknown, now=Date.now()) {
+  return hooks.unavailableNoteChoices?.(row(facts).readiness,now);
 }
 export function replyFeedback(reply:Reply & {feedback?:Feedback}) { return reply.feedback; }
 const row = (v: unknown): Row => v && typeof v === 'object' ? v as Row : {};
@@ -102,9 +108,17 @@ export function executionOutcome(native: Reply['execution'], projected?:unknown)
 export function dialogueOutcome(observation: unknown, run: string): Facts | undefined {
   const c = row(observation), target = id(c.companionId), op = id(c.operationId);
   if (c.kind !== 'dialogue-result' || !target || !op) return;
+  const key = { taskId:companionId(run,target,op), skill:'companion.chat' };
+  if (c.status === 'closed' && c.closeReason === 'model_ended')
+    return { ...key, terminalStatus:'cancelled', reason:'conversation_closed' };
+  // This is a confirmed blocker to verifying a response, never proof that
+  // the peer did not receive the message or that a requested action happened.
+  if (c.status === 'unknown' && typeof c.unconfirmedReason === 'string' &&
+      ['controller_unavailable','listener_left','model_timeout','invalid_model_reply'].includes(c.unconfirmedReason))
+    return { ...key, terminalStatus:'blocked', reason:'reply_unconfirmed:'+c.unconfirmedReason };
   const terminalStatus = c.status === 'replied' ? 'done' : c.status === 'failed' || c.status === 'rejected' ? 'failed' : null;
   if (!terminalStatus) return;
-  return { taskId:companionId(run,target,op), terminalStatus, reason:String(c.status),skill:'companion.chat' };
+  return { ...key, terminalStatus, reason:String(c.status) };
 }
 
 export function workerOutcome(attempt: string | undefined, status: string, durationMs?:number, reason?:string): Facts | undefined {

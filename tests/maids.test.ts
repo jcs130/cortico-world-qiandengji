@@ -952,7 +952,12 @@ it.each(['push','disconnect','changed','terminal','other-action'] as const)('doe
     await vi.advanceTimersByTimeAsync(120000);
     expect(rig.send).toHaveBeenCalledTimes(1);
     expect(rig.port.request).toHaveBeenCalledTimes(mode==='terminal'||mode==='other-action'?2:1);
-    expect(rig.emit).toHaveBeenCalledTimes(mode==='push'?1:0);
+    expect(rig.emit).toHaveBeenCalledTimes(mode==='push'||mode==='terminal'?1:0);
+    if(mode==='terminal'){
+      expect(rig.emit).toHaveBeenCalledWith('minecraft.event',expect.not.stringContaining('verified answer'),false,
+        expect.objectContaining({deliver:false,meta:expect.objectContaining({receiptSource:'explicit-read',
+          companionObservation:expect.objectContaining({kind:'dialogue-result',status:'replied',operationId:'wait-1'})})}));
+    }
   }finally{vi.useRealTimers();}
 });
 
@@ -1045,4 +1050,89 @@ it('corrects companion identity before a missing-player-name diagnostic, without
     expect(await call(step)).not.toMatchObject({data:{code:'COMPANION_NOT_PLAYER'}});
   Object.assign(bot.players,{Ally:{uuid:owner}});
   expect(await call({skill:'follow',target:'Ally'})).not.toMatchObject({data:{code:'COMPANION_NOT_PLAYER'}});
+});
+
+it('reconciles a lost dialogue push once even without a model-issued receipt request',async()=>{
+  vi.useFakeTimers();
+  try{
+    const rig=dialogueFixture();await rig.start();
+    rig.set('replied');
+    await vi.advanceTimersByTimeAsync(120999);
+    expect(rig.port.request).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rig.port.request).toHaveBeenCalledWith(expect.objectContaining({
+      action:'receipt',operationId:'wait-1',operationAction:'chat',maidId:id,requestId:expect.not.stringMatching(/^wait-1$/)}));
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(rig.port.request).toHaveBeenCalledTimes(1);
+    expect(rig.emit).toHaveBeenCalledTimes(1);
+    expect(rig.emit).toHaveBeenCalledWith('minecraft.event',expect.stringContaining('verified answer'),true,
+      expect.objectContaining({meta:expect.objectContaining({receiptSource:'deadline-read'})}));
+    expect(rig.send).toHaveBeenCalledTimes(1);
+  }finally{vi.useRealTimers();}
+});
+
+it.each(['closed','cross-world','mismatched','advertised','push-during-read'] as const)(
+  'keeps the original operation and identity across %s',async mode=>{
+  vi.useFakeTimers();
+  try{
+    const rig=dialogueFixture();await rig.start();
+    const packet=rig.packet('wait-1','queued');
+    const push=(p:unknown)=>(rig.engine as any).observeMaidReply(p);
+    if(mode==='advertised'){
+      push({...packet,action:'chat'});
+      rig.set('failed');
+      await vi.advanceTimersByTimeAsync(8999);
+      expect(rig.port.request).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rig.port.request).toHaveBeenCalledTimes(1);
+    }
+    if(mode==='closed'){
+      const close={...packet,action:'chat-result',data:{...packet.data,status:'closed',observation:{
+        maidId:id,conversationClosed:true,closeReason:'model_ended'}}};
+      push({...close,data:{...close.data,actorId:id}});
+      push({...close,data:{...close.data,observation:{maidId:id,conversationClosed:false}}});
+      expect(rig.emit).not.toHaveBeenCalled();
+      push(close);push(close);
+      expect(rig.emit).toHaveBeenCalledWith('minecraft.event',expect.stringContaining('未作答'),false,
+        expect.objectContaining({meta:expect.objectContaining({companionObservation:expect.objectContaining({
+          kind:'dialogue-result',status:'closed',closeReason:'model_ended',operationId:'wait-1'})})}));
+    }
+    if(mode==='cross-world')rig.bot.game.dimension='the_nether';
+    if(mode==='mismatched')rig.port.request.mockImplementationOnce(async a=>{
+      const result=rig.packet(String(a.requestId),'replied');result.data.operationId='other';return result;});
+    if(mode==='push-during-read')rig.port.request.mockImplementationOnce(async a=>{
+      push({...rig.packet('wait-1','failed'),action:'chat-result'});
+      return rig.packet(String(a.requestId),'replied');
+    });
+    await vi.advanceTimersByTimeAsync(300000);
+    expect(rig.send).toHaveBeenCalledTimes(1);
+    expect(rig.emit).toHaveBeenCalledTimes(mode==='mismatched'||mode==='cross-world'?0:1);
+    expect(rig.port.request).toHaveBeenCalledTimes(mode==='cross-world'||mode==='closed'?0:1);
+    expect(rig.emit.mock.calls.filter(a=>a[0]==='minecraft.chat')).toHaveLength(0);
+  }finally{vi.useRealTimers();}
+});
+
+it.each(['before','during','late-push'] as const)('rejects a stale dialogue result on a world change %s',async mode=>{
+  vi.useFakeTimers();
+  try{
+    const rig=dialogueFixture();
+    await rig.start();
+    rig.set('replied');
+    if(mode==='during')rig.port.request.mockImplementationOnce(async args=>{
+      rig.bot.game.dimension='the_nether';
+      return rig.packet(String(args.requestId),'replied');
+    });
+    else rig.bot.game.dimension='the_nether';
+    if(mode==='late-push'){
+      (rig.engine as any).observeMaidReply({...rig.packet('wait-1','replied'),action:'chat-result'});
+    }else{
+      const result=await rig.read();
+      expect(result).toMatchObject({failed:true,data:{reason:'world_changed',retryAllowed:false}});
+      expect(result.text).not.toContain('verified answer');
+    }
+    await vi.advanceTimersByTimeAsync(200000);
+    expect(rig.emit).not.toHaveBeenCalled();
+    expect(rig.send).toHaveBeenCalledTimes(1);
+    expect(rig.port.request).toHaveBeenCalledTimes(mode==='during'?1:0);
+  }finally{vi.useRealTimers();}
 });

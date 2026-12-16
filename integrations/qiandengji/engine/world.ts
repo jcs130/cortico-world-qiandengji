@@ -70,6 +70,9 @@ type MaidWrite = {
   reply?: MaidReply;
   check?: ReturnType<typeof setTimeout>;
   checked?: boolean;
+  chatScope?: string;
+  resolved?: boolean;
+  serverDeadline?: boolean;
   pending?: { at:number; deadline:number; sampledAt:string };
   submission?: 'checking_capability' | 'dispatching' | 'sent' | 'queued' | 'not_dispatched' | 'unknown';
   reason?: string;
@@ -1249,6 +1252,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
 
     if (entry.action === 'chat') {
       write.submission = 'unknown';
+      write.chatScope=this.dialogueScope(bot);
       try {
         const result = await this.paceConnectedCommand(bot, ctx.signal, () => { bot.chat(commandForCompanion(entry,port.companionFields)); return null; });
         if (result?.failed) {
@@ -1257,6 +1261,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           return this.maidSubmission(write, result);
         }
         write.submission = 'queued';
+        // A dropped push must not require a model-initiated receipt read.
+        // The native conversation lifetime is 120s. A verified server expiry
+        // can replace this fallback, never add another read.
+        if(!write.check)this.checkDialogueOnce(write,bot,port,120_000);
         const hint=bot===this.bridge?.bot&&this.cooperationIdentity()
           ?this.cooperationParty?.intent.companionChat(native.text,Date.now(),this.progressHere()?.cooperation()?.companionWitness!==undefined):undefined;
         return this.maidSubmission(write, { text: '已提交对话指令，尚未确认送达伙伴。'+(hint??'') });
@@ -1296,6 +1304,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return this.maidSubmission(write,outcome);
   }
 
+  private dialogueScope(bot:Bot){
+    const world=readWorldIdentity(bot);
+    return JSON.stringify([this.connectionGeneration,bot.player?.uuid??bot._client?.uuid,world.key,world.revision,world.dimensionType]);
+  }
+
   private stopDialogueCheck(write:MaidWrite){
     clearTimeout(write.check);
     write.check=undefined;
@@ -1306,11 +1319,17 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   // Never send a chat command or start a follow-up loop. The original connection,
   // recipient, companion, action and operation must all still match.
   private checkDialogueOnce(write:MaidWrite,bot:Bot,port:MaidPort,remaining:number){
-    if(write.checked||write.check||port.transport!=='plugin_message')return;
+    if(write.checked||port.transport!=='plugin_message'||write.entry.action!=='chat')return;
     const {requestId:operationId,maidId}=write.entry;
     const current=()=>!this.shuttingDown&&this.bridge?.bot===bot&&this.bridge.connected
       &&this.maidPort===port&&port.transport==='plugin_message'
-      &&this.maidWrites.get(operationId)===write&&!!write.pending;
+      &&this.maidWrites.get(operationId)===write&&write.chatScope===this.dialogueScope(bot);
+    if(!current())return;
+    // A deadline computed from a server observation supersedes the one
+    // conservative native timeout. Re-reading must never postpone it again.
+    if(write.check&&(!write.pending||write.serverDeadline))return;
+    clearTimeout(write.check);
+    write.serverDeadline=!!write.pending;
     const verify=async()=>{
       write.check=undefined;
       write.checked=true;
@@ -1318,20 +1337,26 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       const query={action:'receipt',maidId,operationId,operationAction:'chat'};
       const entry=maidCommand(query);
       const result=await port.request({...query,requestId:entry.requestId});
-      if(!current())return;
+      if(!current()||write.resolved)return;
       write.pending=undefined;
       const reply=maidSystemReply('QD_MAID '+JSON.stringify(result),bot.player?.uuid??bot._client?.uuid);
       if(!reply?.ok||!matchesMaidReply(reply,entry)||!reply.data
-        ||reply.data.actorId!==reply.recipientUuid||!['replied','failed','unknown','rejected'].includes(String(reply.data.status)))return;
+        ||reply.data.actorId!==reply.recipientUuid||!['replied','failed','unknown','rejected','closed'].includes(String(reply.data.status))){
+        this.diag?.write({lane:'link',event:'companion-receipt-unavailable',msg:'No matching terminal receipt. No resend.'});
+        return;
+      }
       // The source is a correlated read, not a nearby speech packet. No
       // broadcast, voice replay, second copy of a reply, or assumption of success.
       const notice=this.maids.dialogueResult(reply);
-      if(notice)this.emit('minecraft.event',notice.text,notice.urgent,{trigger:notice.urgent?'flush':'piggyback',
-        meta:{...notice.meta,receiptSource:'deadline-read',receiptRequestId:entry.requestId}});
+      if(notice){
+        write.resolved=true;
+        this.emit('minecraft.event',notice.text,notice.urgent,{trigger:notice.urgent?'flush':'piggyback',
+          meta:{...notice.meta,receiptSource:'deadline-read',receiptRequestId:entry.requestId}});
+      }
     };
     write.check=setTimeout(()=>void verify().catch(()=>{
       write.pending=undefined;
-      this.diag.write({lane:'link',event:'companion-receipt-unavailable',msg:'No confirmed dialogue result. No resend.'});
+      this.diag?.write({lane:'link',event:'companion-receipt-unavailable',msg:'No confirmed dialogue result. No resend.'});
     }),remaining+1000);
     write.check.unref();
   }
@@ -1359,6 +1384,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const stored = entry.action === 'receipt' && entry.operationId ? this.maidWrites.get(entry.operationId) : undefined;
     const original = stored && stored.entry.maidId === entry.maidId ? stored : undefined;
     if (original) {
+      if (original.entry.action==='chat' && original.chatScope!==this.dialogueScope(bot))
+        return this.unavailableMaidRead(entry,'world_changed');
       if (entry.operationAction && entry.operationAction !== original.entry.action) {
         return {text:'operationAction 与本次连接保留的原动作不同，请用原动作查询。',failed:true,
           data:{status:'not_dispatched',reason:'request_conflict',goalCompleted:false}};
@@ -1379,8 +1406,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const scope=entry.action==='inventory'?this.companionBagScope(bot):undefined;
     const sample=scope?{bot,port,scope,started:Date.now()}:undefined;
     if(entry.action==='inventory')this.companionBagRead=sample;
+    const receiptScope = entry.action==='receipt' ? this.dialogueScope(bot) : undefined;
     const result = await port.request({...native,requestId:entry.requestId,
       ...(entry.operationAction ? {operationAction:entry.operationAction} : {})});
+    if (receiptScope && receiptScope!==this.dialogueScope(bot)) return this.unavailableMaidRead(entry,'world_changed');
     if (this.maidPort !== port || this.bridge?.bot !== bot) {
       return this.unavailableMaidRead(entry,'connection_closed');
     }
@@ -1412,9 +1441,18 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           +' 秒。先继续自己的事，等回复事件，不要连续查或换编号重发。';
         return {text:companionReadText({delivery,...data}),data};
       }
-      if(original&&['failed','rejected','unknown','replied'].includes(String(reply.data.status))){
-        this.stopDialogueCheck(original);
-        original.checked=true;
+      if(original&&!original.resolved&&original.entry.action==='chat'
+        &&original.chatScope===this.dialogueScope(bot)&&reply.data.actorId===reply.recipientUuid){
+        const terminal=this.maids.dialogueResult(reply,false);
+        if(terminal){
+          this.stopDialogueCheck(original);
+          original.checked=true;
+          original.resolved=true;
+          // A successful explicit read already supplied the user-facing result.
+          // Record only the correlated receipt without waking anyone or replaying speech.
+          this.emit('minecraft.event','伙伴对话回执已核对。',false,{deliver:false,trigger:'piggyback',
+            meta:{...terminal.meta,receiptSource:'explicit-read',receiptRequestId:entry.requestId}});
+        }
       }
     }
     // A successful lookup can describe failed delivery. Surface that before the envelope
@@ -1434,7 +1472,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private unavailableMaidRead(entry:MaidCommand,reason:string):ToolOutcome {
     const data = {ok:false,action:entry.action,requestId:entry.requestId,operationId:entry.operationId,
       status:'unavailable',reason,retryAllowed:false,goalCompleted:false,
-      nextStep:entry.action === 'receipt' ? '重新查询原 operationId；保留未知结果。' : '恢复连接后重查伙伴接口。'};
+      nextStep:reason === 'world_changed' ? '连接或世界不同，保留原结果未知。勿换号重发。' : entry.action === 'receipt' ? '重新查询原 operationId；保留未知结果。' : '恢复连接后重查伙伴接口。'};
     return {text:JSON.stringify(data),data,failed:true};
   }
 
@@ -1457,11 +1495,32 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       data:{...outcome?.data,companionOperation:operation},...(['not_dispatched','unknown'].includes(status ?? '') ? {failed:true as const} : {})};
   }
 protected observeMaidReply(reply:MaidReply):void {
-    this.voiceBindings?.observeNearby(reply);
-    seedMaidReply(this.bridge?.bot, reply);
     const original=this.maidWrites.get(reply.requestId);
+    const bot=this.bridge?.bot,port=this.maidPort;
+    // A late result must not populate the new world's NPC identity, social
+    // state, caption stream or operation ledger. Unsolicited speech has no
+    // corresponding local command and retains the native checks.
+    if (original?.entry.action==='chat' && (reply.action==='chat'||reply.action==='chat-result')) {
+      if (!bot || !this.bridge?.connected || original.chatScope!==this.dialogueScope(bot)) {
+        this.stopDialogueCheck(original);
+        return;
+      }
+      if (reply.data?.maidId && reply.data.maidId !== original.entry.maidId) return;
+    }
+    this.voiceBindings?.observeNearby(reply);
+    seedMaidReply(bot, reply);
     if (!reply.ok && original && matchesMaidReply(reply,original.entry))
       original.reply=reply;
+    if(reply.ok&&reply.action==='chat'&&original?.entry.action==='chat'&&!original.checked&&bot&&port
+      &&reply.data?.operationId===original.entry.requestId&&matchesMaidReply(reply,original.entry)
+      &&original.chatScope===this.dialogueScope(bot)){
+      const remaining=dialogueWaitMs(reply);
+      if(remaining!==undefined){
+        const now=Date.now();
+        original.pending={at:now,deadline:now+remaining,sampledAt:reply.sampledAt};
+        this.checkDialogueOnce(original,bot,port,remaining);
+      }
+    }
     const nativeNotice=this.maids.observe(reply);
     // Share the same field mapping as tool results and decision facts, including
     // nested lifecycle evidence and lists. Keep the verified source receipt intact.
@@ -1470,6 +1529,7 @@ protected observeMaidReply(reply:MaidReply):void {
       &&reply.data?.maidId===original.entry.maidId){
       this.stopDialogueCheck(original);
       original.checked=true;
+      original.resolved=true;
     }
     if(notice?.publicDialogue){
       const dialogue=notice.publicDialogue;

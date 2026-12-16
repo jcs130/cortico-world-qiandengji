@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestStateText, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, workerOutcome } from './trace.ts';
+import { requestStateText, noteRestriction, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, workerOutcome } from './trace.ts';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
@@ -889,7 +889,7 @@ const definition = (hostBody?: HostBody) => ({
             ? [
                 '千灯纪 RPG 专属玩法与工具入口（以服务端实际回执为准）：',
                 '- 本人任务 mc_query {"query":"journal","arguments":["mine"]}，ready 待交/领、story 主线树、available 可接、history 已结束。只看 counts.accepted 计在办，total 含非任务。主线引用已接单不重接，验收用 mc_task_action journal_submit。',
-                '- 职业与法术：mc_query {"query":"status"} / "skills.status" / "skills.tree" 查职业、等级、魔力、闲置学习点与天赋树；mc_skills 查技能详情；mc_cast 施放法术；mc_combat_tactic 配置战斗自动施法规则。',
+                '- 职业与法术：mc_query {"query":"status"} / "skills.status" / "skills.tree" 查职业、等级、魔力、闲置学习点与天赋树；mc_skills {"id":"法术ID"} 只核对资格，mc_query {"query":"skills.info","arguments":["法术ID"]} 查详情；mc_help {"skill":"use"} 读动作手册，mc_tool_help {"name":"mc_observe"} 读工具参数；mc_cast 施放法术；mc_combat_tactic 配置战斗自动施法规则。',
                 '- 公会与委托：用 mc_command "/mycli guild status" / "/mycli guild board" 查委托，"/mycli guild accept <id>" / "/mycli guild claim" 接交委托，"/mycli guild shared" 用公共箱，mc_query {"query":"guild.exam.promotion"} 查晋升进度。近战击杀类委托须本人补刀（伙伴击杀不计入）。',
                 '- 共建用 mc_co_build plan 绑定锚点。分工要本人应邀，供料按工地箱实测，整图与同伴验收后经同意署名。',
                 '- 试炼与副本：mc_query {"query":"trial.status"} / "dungeon.list" 查试炼塔与野外遗迹；mc_command "/mycli goto arena" 或 "/mycli goto village" 快捷传送。开试炼须站在集合平台围墙内，若提示练习无收益用 "/mycli arena difficulty apocalypse" 切高收益难度；背包满时用 "/mycli inventory store" 远程入个人箱。',
@@ -973,6 +973,13 @@ const definition = (hostBody?: HostBody) => ({
           ...(tool.name === 'mc_chat' ? {
             availableToModel: () => !instance || instance !== active || Date.now() >= (instance.publicQuietUntil ?? 0),
           } : {}),
+          ...(tool.name === 'mc_memory' ? {
+            unavailableChoices: () => {
+              if (!instance || instance !== active) return undefined;
+              const status = instance.body.status();
+              return status.connection?.ready ? noteRestriction(status.facts) : undefined;
+            },
+          } : {}),
           ...(tool.name === 'mc_queue' ? {
             availableToModel: () => {
               const a=instance?.admission;
@@ -1029,7 +1036,8 @@ const definition = (hostBody?: HostBody) => ({
               if (tool.name === 'mc_tool_help' && (typeof args.name !== 'string' || outlines.has(args.name)
                 || !mounted.some(item => item.name === args.name))) {
                 const result = readToolHelp(tools, args);
-                if (ctx.role !== 'main' || result.failed || args.full || !args.name || !result.text) return result;
+                if (result.failed) return { ...result, trace:{outcomeKind:'fail_schema' as const} };
+                if (ctx.role !== 'main' || args.full || !args.name || !result.text) return result;
                 return { ...result, ...presentHelp(instance.body.journal.run, args, result.text) };
               }
               const rejection = outlines.get(tool.name)?.validate(args);
