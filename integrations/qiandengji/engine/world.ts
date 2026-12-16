@@ -31,7 +31,7 @@ import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-
 import { observedCommandRoot, observedCommandUsage } from './command-usage.ts';
 import { QIANDENGJI_SERVER_QUERIES, QIANDENGJI_SKILLS_ROSTER_COMMAND, qiandengjiServerQueriesForPlayer } from './server-query.ts';
 import { companionFields, companionPayload, companionReadText, companionItemReadout, companionSearchText, companionTerminology, companionNotice, censusLine, presentCensus } from './companion-view.ts';
-import { QIANDENGJI_COMPANIONS_TOOL, MaidState, dialogueWaitMs, companionInventoryCorrection, lastObservedCompanionSlot, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
+import { QIANDENGJI_COMPANIONS_TOOL, MaidState, verifiedModeReceipt, dialogueWaitMs, companionInventoryCorrection, lastObservedCompanionSlot, maidArguments, maidReadAction, maidSystemReply, maidInventoryAccess } from './maids.ts';
 import { seedMaidReply } from './viewer-maids.mjs';
 import { commandForCompanion, createMaidPort, decodeMaidReply, maidCommand, matchesMaidReply, type MaidCommand, type MaidPort, type MaidReply } from './maid-port.mjs';
 import { type MinecraftWorldOptions, type IdentityObservation } from 'agent-mc-world/extension';
@@ -71,6 +71,7 @@ type MaidWrite = {
   check?: ReturnType<typeof setTimeout>;
   checked?: boolean;
   chatScope?: string;
+  modeDispatch?: { scope: string; at: number };
   resolved?: boolean;
   serverDeadline?: boolean;
   pending?: { at:number; deadline:number; sampledAt:string };
@@ -1254,6 +1255,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           }
           const blocked = nativeBodyBlockedReason(bot,'chat') ?? this.bodyInhibitReason;
           if (blocked) return {failed:true as const,text:blocked};
+          write.modeDispatch = {scope:this.dialogueScope(bot),at:Date.now()};
           attempted = true;
           bot.chat(command);
           return null;
@@ -1403,6 +1405,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const stored = entry.action === 'receipt' && entry.operationId ? this.maidWrites.get(entry.operationId) : undefined;
     const original = stored && stored.entry.maidId === entry.maidId ? stored : undefined;
     if (original) {
+      if (original.modeDispatch && original.modeDispatch.scope!==this.dialogueScope(bot))
+        return this.unavailableMaidRead(entry,'world_changed');
       if (original.entry.action==='chat' && original.chatScope!==this.dialogueScope(bot))
         return this.unavailableMaidRead(entry,'world_changed');
       if (entry.operationAction && entry.operationAction !== original.entry.action) {
@@ -1444,6 +1448,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         reply:companionFields(original.reply),serverQuery:companionFields(reply),retryAllowed:false,goalCompleted:false};
       return {text:companionReadText(data),data,failed:true};
     }
+    if(original?.modeDispatch) this.closeModeRequest(original,reply,bot);
     this.observeMaidReply(reply);
     const inventoryAccess = maidInventoryAccess(reply);
     if(inventoryAccess&&sample&&this.companionBagRead===sample)this.companionBagRead={...sample,reply};
@@ -1513,6 +1518,19 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return {...outcome,text:[outcome?.text,`伙伴 operationId=${entry.operationId} · ${status}。`,next].filter(Boolean).join('\n'),
       data:{...outcome?.data,companionOperation:operation},...(['not_dispatched','unknown'].includes(status ?? '') ? {failed:true as const} : {})};
   }
+  private closeModeRequest(write:MaidWrite,reply:MaidReply,bot:Bot) {
+    const dispatch=write.modeDispatch;
+    if(!dispatch || write.resolved || write.submission!=='sent' || this.bridge?.bot!==bot || !this.bridge.connected
+      || this.maidWrites.get(write.entry.requestId)!==write || dispatch.scope!==this.dialogueScope(bot))return;
+    const outcome=verifiedModeReceipt(write.entry,reply,dispatch.at,Date.now());
+    if(!outcome)return;
+    write.resolved=true;
+    // This receipt proves a mode change only. Keep it out of conversation and
+    // do not count a read as a second submission or evidence of arrival.
+    this.emit('minecraft.event','已核对伙伴模式回执，不代表到达。',false,{deliver:false,trigger:'piggyback',
+      meta:{companionObservation:outcome,receiptSource:reply.action==='receipt'?'explicit-read':'server-push'}});
+  }
+
 protected observeMaidReply(reply:MaidReply):void {
     const original=this.maidWrites.get(reply.requestId);
     const bot=this.bridge?.bot,port=this.maidPort;
@@ -1526,6 +1544,8 @@ protected observeMaidReply(reply:MaidReply):void {
       }
       if (reply.data?.maidId && reply.data.maidId !== original.entry.maidId) return;
     }
+    if (original?.modeDispatch && bot && reply.action===original.entry.action && matchesMaidReply(reply,original.entry))
+      this.closeModeRequest(original,reply,bot);
     this.voiceBindings?.observeNearby(reply);
     seedMaidReply(bot, reply);
     if (!reply.ok && original && matchesMaidReply(reply,original.entry))

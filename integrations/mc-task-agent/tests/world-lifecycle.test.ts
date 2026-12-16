@@ -1166,14 +1166,16 @@ test('operator reads only a bound companion ACK, once, without access to writes 
   }finally{await world.stop();}
 });
 
-for (const rejection of ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE','CHAT_RATE_LIMITED','PRIVATE_DUPLICATE']) test(rejection + ' survives unrelated wakes but fresh incoming chat reopens the tool immediately', async t => {
+for (const rejection of ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE','CHAT_RATE_LIMITED','PRIVATE_DUPLICATE','OUTGOING']) test(rejection + ' survives unrelated wakes but fresh incoming chat reopens the tool immediately', async t => {
   t.mock.timers.enable({apis:['Date','setInterval'],now:2_000_000});
   const {world,host}=fixture(t,false,{},'qiandengji');
   const connect=t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready:true,phase:'online'}}));
   const direct=rejection==='CHAT_RATE_LIMITED'||rejection==='PRIVATE_DUPLICATE';
-  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'not sent',failed:direct||rejection==='PUBLIC_CHAT_SUPPRESSED',
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>rejection==='OUTGOING'?
+    {text:'sent',meta:{chatDelivery:{status:'sent',boundary:'client-transport'},draftQuietUntil:Date.now()+25000}}:
+    ({text:'not sent',failed:direct||rejection==='PUBLIC_CHAT_SUPPRESSED',
     data:{status:'noop',code:rejection==='PRIVATE_DUPLICATE'?'CHAT_DUPLICATE':rejection,terminal:true,retryable:false,sent:false,
       [direct?'outreachQuietUntil':'unsolicitedQuietUntil']:Date.now()+25000}}));
   await world.start(host);
@@ -1184,7 +1186,7 @@ for (const rejection of ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE','CHAT_RATE_LI
     const available=()=> (chat as unknown as {availableToModel:()=>boolean}).availableToModel();
     const submit=()=>chat.handler({text:'hello',...(direct?{to:'FixtureUser'}:{})},{role:'main',log:host.log});
     assert.equal(available(),true);
-    assert.equal((await submit() as {terminalNoRetry?:boolean}).terminalNoRetry,true);
+    assert.equal((await submit() as {terminalNoRetry?:boolean}).terminalNoRetry,rejection==='OUTGOING'?undefined:true);
     assert.equal(available(),false);
     const msg={source:'minecraft',ts:new Date().toISOString(),run:body.journal.run,cursor:7,
       type:'minecraft.chat',text:'fixture',senderKey:'FixtureUser',origin:'external',
@@ -1232,4 +1234,47 @@ test('a stranded cursor wakes the planner after a stable quiet interval, never t
     assert.doesNotMatch(cues()[2].text,/organize|toss/);
     assert.equal(calls.mock.callCount(),0);
   } finally { await world.stop(); }
+});
+
+test('an archive-only mode or explicit dialogue read closes just the matching task without a wake', async t=>{
+  const {world,host}=fixture(t,false,{},'qiandengji');
+  const connect=t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  const push=t.mock.method(host,'pushEvent');
+  await world.start(host);
+  try {
+    const body=connect.mock.calls[0].this as unknown as {journal:{run:string};options:MinecraftClientOptions};
+    const observe=body.options.eventObservers![0];
+    const link={operationId:'req-2',companionId:'sample'};
+    const mode={...link,action:'follow',kind:'mode-result',goalCompleted:false,status:'applied',effectsApplied:true};
+    const archived={source:'mymc',type:'mymc.event',senderKey:'minecraft',origin:'external',ts:new Date().toISOString(),
+      run:body.journal.run,cursor:1,contextDelivery:'archive-only',trigger:'piggyback',
+      meta:{companionObservation:mode,receiptSource:'server-push'},text:'hidden dispatch details'} satisfies EventEnvelope;
+    const facts=()=>({text:'scene',snapshotTypes:[],decision:{sampledAtMs:Date.now(),state:{}}} satisfies WorldRequestFacts);
+    const matched=()=>push.mock.calls.filter(row=>row.arguments[0].meta?.taskOutcome);
+    for (const bad of [{run:'old-run'},{source:'other'},{senderKey:'random'},{meta:{companionObservation:mode}},
+      {meta:{...archived.meta,companionObservation:{...mode,effectsApplied:false}}}]) observe({...archived,...bad},facts);
+    assert.equal(matched().length,0);
+    observe(archived,facts);
+    assert.equal(matched().length,1);
+    const [report,delivery]=matched()[0].arguments;
+    assert.equal(delivery?.deliver,false);
+    assert.equal(delivery?.trigger,'piggyback');
+    assert.equal(report.meta?.bodyRun,body.journal.run);
+    assert.equal(report.meta?.bodyCursor,1);
+    assert.doesNotMatch(report.text,/hidden dispatch/);
+    const result=report.meta?.taskOutcome as Record<string,unknown>;
+    assert.equal(result.skill,'companion.follow');
+    assert.equal(result.terminalStatus,'done');
+    assert.equal(result.goalMilestoneAdvanced,false);
+    assert.match(String(result.taskId),/^companion:/);
+    const msg={...link,operationId:'req-3',kind:'dialogue-result',status:'replied'};
+    observe({...archived,cursor:2,meta:{receiptSource:'explicit-read',companionObservation:msg}},facts);
+    assert.equal(matched().length,2);
+    const [dialogue,options]=matched()[1].arguments;
+    assert.equal(options?.deliver,false);
+    const d=dialogue.meta?.taskOutcome as Record<string,unknown>;
+    assert.equal(d.skill,'companion.chat');
+    assert.notEqual(d.taskId,result.taskId);
+  } finally {await world.stop();}
 });

@@ -11,22 +11,16 @@ type Row = Record<string, unknown>;
 type Feedback = { outcomeKind:string; code?:string; redundantPoll?:boolean; terminalNoRetry?:boolean };
 const hooks = client as {
   actionFeedback?(r:Reply): Feedback;
-  actionStateText?(q:unknown, readiness:unknown, at?:number, prefix?:string, active?:{stepCount:number}): string|null;
+  actionStateText?(q:unknown, readiness:unknown, at?:number, prefix?:string, active?:{stepCount:number}, menu?:{observationPaused?:boolean}): string|null;
   unavailableNoteChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
 };
 export const { plannerAttribution } = decisions as {
   plannerAttribution?(args:{callId:string; sessionId:string; model:string; revision:string}): OperationAttribution;
 };
 export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown} | null, pauseRead=false, active?:{stepCount:number}) {
-  const state=hooks.actionStateText?.(facts?.liveQueue, facts?.readiness,undefined,undefined,active) ?? null;
-  // Tool-menu rotation alone does not tell a model why a familiar read
-  // disappeared. Never replace a safety gate or claim the world is unchanged.
-  if(!state || !pauseRead)return state;
-  const sep=state.split('\n').length<3?'\n':' ';
-  for(const cue of ['本轮暂收起 mc_observe，按已有读数行动或 end_turn','mc_observe 暂收起']){
-    if(state.length+1+cue.length<=148)return state+sep+cue;
-  }
-  return state;
+  // Every clause uses the SDK's shared budget, including presentation hints.
+  return hooks.actionStateText?.(facts?.liveQueue, facts?.readiness, undefined, undefined, active,
+    pauseRead ? {observationPaused:true} : undefined) ?? null;
 }
 /** Optional SDK capability, ignored on earlier hosts. Keep all reads, even
  * when two writes were already rejected against the same observed budget. */
@@ -103,6 +97,19 @@ export function executionOutcome(native: Reply['execution'], projected?:unknown)
   return { taskId:native.id, terminalStatus, ...(skills ? {skill:skills} : {}),
     ...(witnessed?{goalMilestoneAdvanced:milestone.advanced===true}:{}),
     reason:terminalStatus === 'done' ? null : reason?.slice(0,360) ?? native.phase };
+}
+
+/** Verified by the server pack at the authenticated receipt boundary. A mode
+ * application is never evidence that the companion arrived or a goal advanced. */
+export function companionModeOutcome(observation: unknown, run: string): Facts | undefined {
+  const c=row(observation), target=id(c.companionId), op=id(c.operationId);
+  if (c.kind!=='mode-result' || !target || !op || c.goalCompleted!==false ||
+      (c.action!=='follow' && c.action!=='sit' && c.action!=='stay')) return;
+  const task={taskId:companionId(run,target,op),skill:'companion.'+c.action,goalMilestoneAdvanced:false};
+  if (c.status==='applied' && c.effectsApplied===true) return {...task,terminalStatus:'done',reason:'mode_applied'};
+  if (c.effectsApplied!==false) return;
+  if (c.status==='cancelled') return {...task,terminalStatus:'cancelled',reason:'mode_cancelled'};
+  if (c.status==='failed' || c.status==='rejected') return {...task,terminalStatus:'failed',reason:'mode_'+c.status};
 }
 
 export function dialogueOutcome(observation: unknown, run: string): Facts | undefined {

@@ -1174,3 +1174,69 @@ it.each(['before','during','late-push'] as const)('rejects a stale dialogue resu
     expect(rig.port.request).toHaveBeenCalledTimes(mode==='during'?1:0);
   }finally{vi.useRealTimers();}
 });
+
+function modeFixture(action='follow'){
+  const requestId='mode-test';
+  const packet=(readId:string)=>reply('receipt',{
+    schema:1,namespace:'native-body',ownerId:owner,maidId:id,action,requestId,operationId:requestId,
+    arguments:JSON.stringify({requestId,action}),status:'applied',terminal:true,retryAllowed:false,
+    observedAt:at,goalCompleted:false,observation:{effectsApplied:true},
+  },readId,at);
+  const rig=workshopEngine(async args=>packet(String(args.requestId)));
+  const chat=vi.fn(),emit=vi.fn(),bot={player:{uuid:owner},game:{dimension:'overworld'},chat};
+  Object.assign(rig.engine,{bridge:{connected:true,bot},emit});
+  const start=()=>rig.call({action,companionId:id,requestId});
+  const read=()=>rig.call({action:'receipt',operationId:requestId,operationAction:action,companionId:id});
+  return {...rig,bot,chat,emit,packet,start,read,requestId,
+    notices:()=>emit.mock.calls.filter(c=>c[3]?.meta?.companionObservation?.kind==='mode-result')};
+}
+
+it.each(['follow','stay','sit'])('closes one %s request by ID without claiming arrival or waking the main loop',async action=>{
+  const rig=modeFixture(action);
+  await rig.start();
+  expect(rig.notices()).toEqual([]);
+  await rig.read();
+  await rig.read();
+  expect(rig.notices()).toEqual([['minecraft.event',expect.any(String),false,expect.objectContaining({
+    deliver:false,trigger:'piggyback',meta:expect.objectContaining({
+      receiptSource:'explicit-read',companionObservation:expect.objectContaining({
+        kind:'mode-result',action,companionId:id,operationId:rig.requestId,status:'applied',effectsApplied:true,goalCompleted:false,
+      }),
+    }),
+  })]]);
+  expect(rig.chat).toHaveBeenCalledOnce();
+  expect(rig.enqueue).not.toHaveBeenCalled();
+});
+
+it('rejects another connection, recycled ID, wrong owner, stale packet or unproven effects for mode labels',async()=>{
+  const rig=modeFixture();
+  await rig.read();
+  expect(rig.notices()).toHaveLength(0);
+  await rig.start();
+  for(const patch of [{ownerId:id},{maidId:owner},{operationId:'other'},{requestId:'other'},{action:'sit'},
+      {status:'unknown'},{namespace:'other'},{terminal:false},{goalCompleted:true},{retryAllowed:true},
+      {observedAt:new Date(Date.parse(at)-60_000).toISOString()},{observedAt:'invalid'},
+      {arguments:'{}'},{arguments:'invalid'},{observation:{effectsApplied:false}}]){
+    rig.port.request.mockImplementationOnce(async args=>{
+      const packet=rig.packet(String(args.requestId));
+      return {...packet,data:{...packet.data,...patch}};
+    });
+    await rig.read();
+    expect(rig.notices()).toHaveLength(0);
+  }
+  rig.bot.game.dimension='the_nether';
+  const count=rig.port.request.mock.calls.length;
+  expect(await rig.read()).toMatchObject({failed:true,data:{reason:'world_changed'}});
+  expect(rig.port.request).toHaveBeenCalledTimes(count);
+  expect(rig.notices()).toHaveLength(0);
+});
+
+it('can reconcile a native push before a read without publishing twice',async()=>{
+  const rig=modeFixture();
+  await rig.start();
+  const push={...rig.packet(rig.requestId),action:'follow'};
+  (rig.engine as any).observeMaidReply(push);
+  await rig.read();
+  expect(rig.notices()).toHaveLength(1);
+  expect(rig.notices()[0]![3].meta.receiptSource).toBe('server-push');
+});

@@ -1,7 +1,7 @@
 import { companionTaskLabel, companionTerminology } from './companion-view.ts';
 import type { ToolDef } from 'agent-mc-world/contracts';
 import type { EntityIdentity, IdentityObservation } from 'agent-mc-world/extension';
-import { COMPANION_TOOL, MAID_CHANNEL, decodeMaidReply, maidCommand, type MaidReply } from './maid-port.mjs';
+import { COMPANION_TOOL, MAID_CHANNEL, decodeMaidReply, maidCommand, type MaidCommand, type MaidReply } from './maid-port.mjs';
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -479,4 +479,35 @@ export class MaidState {
         +(row.death?this.deathText(row):'')+(row.equipment?` 装备记录 ${row.equipmentAt}：${JSON.stringify(row.equipment).slice(0,850)}`:' 装备未查询，不能当作已给她武器/护甲。');
     }).join('\n')+`\n共已观察${this.rows.size}位；mc_companions 的 list/context/inventory/tasks/workshop/receipt 按需读，mc_guide companions 查操作。`;
   }
+}
+
+/** Only the server's original native receipt can close a mode change.
+ * Compare elapsed intervals instead of comparing the server and local clocks.
+ * A persisted result under a recycled request ID must not label a new action. */
+export function verifiedModeReceipt(
+  entry: Pick<MaidCommand,'action'|'requestId'|'maidId'>, reply: MaidReply, sentAt: number, now: number,
+) {
+  const d = reply.data;
+  if (!reply.ok || !d || !entry.maidId || !['follow','sit','stay'].includes(entry.action)
+      || !(reply.action === 'receipt' || (reply.action === entry.action && reply.requestId === entry.requestId))
+      || d.schema !== 1 || d.namespace !== 'native-body' || d.action !== entry.action
+      || d.requestId !== entry.requestId || d.operationId !== entry.requestId
+      || typeof d.maidId !== 'string' || d.maidId.toLowerCase() !== entry.maidId.toLowerCase()
+      || typeof d.ownerId !== 'string' || d.ownerId.toLowerCase() !== reply.recipientUuid.toLowerCase()
+      || d.terminal !== true || d.retryAllowed !== false || d.goalCompleted !== false
+      || typeof d.arguments !== 'string' || typeof d.observedAt !== 'string') return;
+  let args: unknown;
+  try { args = JSON.parse(d.arguments); } catch { return; }
+  if (!args || typeof args !== 'object' || Array.isArray(args)
+      || !('action' in args) || args.action !== entry.action
+      || !('requestId' in args) || args.requestId !== entry.requestId) return;
+  const age = Date.parse(reply.sampledAt) - Date.parse(d.observedAt);
+  if (!Number.isFinite(age) || age < 0 || !Number.isFinite(now - sentAt) || now < sentAt || age > now - sentAt + 5) return;
+  const effect = d.observation;
+  if (!effect || typeof effect !== 'object' || Array.isArray(effect) || !('effectsApplied' in effect)) return;
+  const status = d.status;
+  if (status === 'applied' ? effect.effectsApplied !== true
+      : (status !== 'rejected' && status !== 'cancelled' && status !== 'failed') || effect.effectsApplied !== false) return;
+  return { kind:'mode-result' as const, action:entry.action, companionId:entry.maidId, operationId:entry.requestId,
+    status, sampledAt:reply.sampledAt, observedAt:d.observedAt, effectsApplied:effect.effectsApplied, goalCompleted:false };
 }
