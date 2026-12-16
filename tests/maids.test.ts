@@ -1240,3 +1240,67 @@ it('can reconcile a native push before a read without publishing twice',async()=
   expect(rig.notices()).toHaveLength(1);
   expect(rig.notices()[0]![3].meta.receiptSource).toBe('server-push');
 });
+
+it('distinguishes local companion input mistakes from attempted writes and never echoes extra fields',async()=>{
+  const {call,port,enqueue,engine}=workshopEngine(async()=>{throw Error('unexpected dispatch')});
+  const desc=engine.tools().find(t=>t.name==='mc_companions')!.description.slice(0,400);
+  expect(desc).toMatch(/chat.*companionId.*requestId.*text/);
+  const message={action:'chat',companionId:id,requestId:'dialogue-42',text:'private-line'};
+  const common={failed:true,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false,goalCompleted:false}};
+  for (const [args,tip] of [
+    [{...message,operationId:'older'},/chat.*companionId.*requestId.*text.*receipt/],
+    [{...message,recipient:'discard'},/chat.*companionId.*requestId.*text/],
+    [{...message,companionId:'display-name'},/companionId.*list.*nearby/],
+    [{action:'nearby',radius:12},/\{"action":"nearby"\}/],
+    [{action:'context',companionId:id,text:'irrelevant'},/context.*companionId/],
+    [{action:'receipt',companionId:id,requestId:'read-only'},/receipt.*operationId/],
+    [{action:'chat',companionId:id,text:'private-line'},/requestId.*receipt/],
+    [{action:'inventory',companionId:id,inventory:'chest'},/inventory.*companionId/],
+  ] as const) {
+    const result=await call(args);
+    expect(result).toMatchObject(common);
+    expect(result).toMatchObject({data:{code:expect.stringMatching(/^arguments\./)}});
+    expect(result.text).toMatch(tip);
+    expect(result.text).not.toMatch(/private-line|display-name|discard|unexpected argument|maidId|女仆/iu);
+  }
+  expect(port.request).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+  expect((engine as any).maidWrites.size).toBe(0);
+  Object.assign(engine,{bridge:{connected:true,bot:{player:{uuid:owner},game:{dimension:'overworld'},chat:vi.fn()}}});
+  await call(message);
+  const conflict=await call({...message,text:'different'});
+  expect(conflict).toMatchObject(common);
+  expect(conflict).toMatchObject({data:{code:'request_id_conflict',previousRequest:'preserved'}});
+  expect(conflict.text).toMatch(/receipt.*operationId/);
+  expect(enqueue).not.toHaveBeenCalled();
+  expect((engine as any).bridge.bot.chat).toHaveBeenCalledOnce();
+  expect((engine as any).maidWrites.size).toBe(1);
+});
+
+it('never resends a dialogue after an ambiguous transport exception or through a replaced port',async()=>{
+  const {call,engine,enqueue,port}=workshopEngine(async()=>undefined);
+  const chat=vi.fn(()=>{throw Error('untrusted packet detail')});
+  const bot={player:{uuid:owner},game:{dimension:'overworld'},chat};
+  Object.assign(engine,{bridge:{connected:true,bot}});
+  const args={action:'chat',companionId:id,requestId:'dialogue-uncertain',text:'hello'};
+  for(const duplicate of [false,true]){
+    const result=await call(args);
+    expect(result).toMatchObject({failed:true,data:{companionOperation:{status:'unknown',duplicate,operationId:args.requestId}}});
+    expect(result.text).toMatch(/receipt.*operationId/);
+    expect(result.text).not.toMatch(/未提交对话|untrusted packet detail/);
+  }
+  expect(chat).toHaveBeenCalledOnce();
+  expect(enqueue).not.toHaveBeenCalled();
+  const next={...args,requestId:'dialogue-next'};
+  let release!:()=>void;
+  const wait=new Promise<void>(resolve=>{ release=resolve; });
+  Object.assign(engine,{paceConnectedCommand:async(_bot:unknown,_signal:unknown,send:()=>unknown)=>{await wait;return send()}});
+  const first=call(next);
+  const second=await call(next);
+  expect(second).toMatchObject({data:{companionOperation:{status:'dispatching',duplicate:true}}});
+  Object.assign(engine,{maidPort:{...port}});
+  release();
+  expect(await first).toMatchObject({failed:true,data:{companionOperation:{status:'not_dispatched'}}});
+  expect(chat).toHaveBeenCalledOnce();
+  expect(port.request).not.toHaveBeenCalled();
+});
