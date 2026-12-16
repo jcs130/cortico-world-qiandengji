@@ -592,13 +592,13 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     });
   }
   private examCheckAt=-Infinity;
-  private cooperationIdentity(){
+  private cooperationIdentity(sampleOnly=false){
     const bot=this.bridge?.bot,uuid=bot?.player?.uuid??bot?._client?.uuid;
     const identity=bot&&readWorldIdentity(bot),world=identity?.key;
     if(!bot?.username||!world||world==='*'||!uuid||!this.bridge?.connected)return;
     const owner=JSON.stringify([this.realmKey(),uuid,world,identity.uuid]);
     const scope=JSON.stringify([this.connectionGeneration,owner,this.rpgProgress?.cooperation()?.attempt]);
-    this.cooperationParty?.bind(scope,this.dataDir,owner);
+    if(!sampleOnly)this.cooperationParty?.bind(scope,this.dataDir,owner);
     return {name:bot.username,uuid,world,worldUuid:identity.uuid,scope};
   }
   protected extensionGoalRequirement(now:number){
@@ -1158,7 +1158,33 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       coolingSpells?(at:number): {tool:string;until:number}[];
     });
     const slot=this.contractRelease?.actionGates(this.housingViewer(),now) ?? [];
-    return [...slot,...(spells?.coolingSpells?.(now) ?? [])];
+    return [...slot,...this.cooperationTimers(now),...(spells?.coolingSpells?.(now) ?? [])];
+  }
+  /** Preview known admission windows only. Never call cooperationGate here:
+   * that path may query party membership, refresh the platform or bind a file. */
+  private cooperationTimers(now:number) {
+    const timers:{tool:string;until:number}[]=[];
+    const party=this.cooperationParty;
+    if (!party) return timers;
+    const who=this.cooperationIdentity(true);
+    if (!who) return timers;
+    const {scope}=who;
+    const trip=this.locateTrip;
+    if (trip?.scope===scope && trip.until && trip.at<=now && now<trip.until)
+      timers.push({tool:'command:locate.tp',until:trip.until});
+    const invite=party.waitingUntil(scope,now);
+    if (invite) timers.push({tool:'command:invite',until:invite});
+    // This is the same player and difficulty as a witnessed defeat, not a
+    // global lock on new attempts. A different selection or fresh proof
+    // of equipment or teammates immediately supersedes the solo hint.
+    const retry=this.trialRetry?.current(scope,now,party.preview(scope,now));
+    if (!retry || retry.count<2 || !retry.difficulty || invite || this.rpgProgress?.cooperation(now)) return timers;
+    const trial=this.trialSearch?.facts(now);
+    if (trial?.fresh && 'participant' in trial && trial.participant && trial.active) return timers;
+    const online=Object.values(this.bridge?.bot?.players??{}).map(p=>p.uuid);
+    if (party.players(scope,now,online)<2 && !party.intent.need(this.goalTable().list,now))
+      timers.push({tool:'command:solo.'+retry.difficulty,until:retry.expiresAt});
+    return timers;
   }
   protected override extensionTools(): ToolDef[] { return [...super.extensionTools(),
     {...SERVER_TOOLS[0], handler: async (args, ctx) => {

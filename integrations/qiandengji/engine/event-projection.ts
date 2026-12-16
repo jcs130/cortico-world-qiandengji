@@ -137,11 +137,53 @@ function rescueStatus(text:string){
     +' 未战败 参战见证='+r.companionCombatWitnessed+' 复起余'+r.companionRevivesRemaining+'次 窗口'+r.companionRescueWindowSeconds+'秒。'+r.instruction};
 }
 
+// The common platform help also advertises solo entry. Keep that distinct
+// from the actual party condition. Do not infer credit from arena access.
+function commissionHint(task:string, action:string):string {
+  if (task!=='tm_companion_trial' || !action.startsWith('至少两名队友共同通关试炼场第 ')) return action;
+  const m=/^至少两名队友共同通关试炼场第 ([1-9]\d*) 层；本单若要求带新人，还需符合队友等级条件。 试炼塔集合平台在主世界 ([-\w:]+)（(-?\d+,-?\d+,-?\d+)），先 \/mycli arena status；\/mycli goto arena 直达平台（(\d+)魔力）。推荐穿齐四件护甲，随身带一件近战武器和另一件可用远程武器（弓弩＋弹药、可投掷三叉戟或本职业攻击法器）。已接受组队的队友到围墙内集合，或一人单独开场。使用菜单开始或 \/mycli arena start；有缺装时先点名，再点菜单确认或用回执中的 confirm 命令入场。桥上不计入队伍。一般从第1层开场。首战练习清层后回入口，全队符合新手续练条件时，普通挑战从第2层继续。正式挑战清层自动下楼，全部通关自动返回入口平台，奖励在个人箱。已解锁第7层驿站可用 arena rest（(\d+)魔力）。$/u.exec(action);
+  if (!m) return action;
+  const [,floor,world,at,cost,rest]=m;
+  return '本单至少两人同过第'+floor+'层，单人开场不满足；要求带新人时核队友等级。'
+    +'先 /mycli arena status。组队后到主世界 '+world+'('+at+') 墙内，桥上不算。/mycli goto arena 耗'+cost+'魔力。'
+    +'建议齐四甲、近战和可用远程（弓弩含弹药/投掷三叉戟/职业攻击法器）。菜单或 /mycli arena start，缺装先点名再确认，confirm 用回执。'
+    +'常规从1层，首练清层返入口，全队符合新手续练时普通从2层续。正式清层自动下楼，通关返入口，奖励在个人箱。7层驿站解锁后 arena rest 耗'+rest+'魔力。';
+}
+
 // A guild board can deliver dozens of individually locked offers. Keep
 // identifiers, exact lock reasons and advertised rewards. A listing is
 // neither a completion nor a payout. Active and available offers keep all
 // conditions; additional fields and new server formats bypass this rule.
 const lockedOffer = /^\[MC 系统\] (tm_[a-z0-9_]{1,75}) ([^[\]\r\n]{1,45}?) · [^[\]\r\n]{1,512} \[(another_contract_active|completed_once|project_completed|skill_required:[a-z0-9_]{1,64}|profession_required:[a-z0-9_]{1,64}|done_today)\] · 声望\+(\d{1,4}) \/ 绿宝石×(\d{1,4})$/u;
+// Only a complete, unambiguous entry receipt. Membership, warnings,
+// confirmation tokens, status changes and non-successes must stay raw.
+function enteredAssembly(payload:string): string|null {
+  if (payload.length>4096) return null;
+  try {
+    const a=JSON.parse(payload);
+    const all='schemaVersion phase groupRule runStarted onboardingPractice targetFloor world bounds members eligibleCount fullyReadyCount admissibleOnConfirmationCount enteredCount';
+    if (!a || a.schemaVersion!==1 || a.phase!=='result' || a.groupRule!=='party_on_platform' ||
+        !only(a,all) || a.runStarted!==true || a.onboardingPractice!==false ||
+        !countValue(a.targetFloor) || a.targetFloor<1 || !plainId(a.world) ||
+        !Array.isArray(a.members) || !a.members.length || a.members.length>4 ||
+        ![a.eligibleCount,a.fullyReadyCount,a.admissibleOnConfirmationCount,a.enteredCount].every(n=>n===a.members.length)) return null;
+    const {min,maxBlock:max}=a.bounds;
+    if (!only(a.bounds,'min maxBlock') || ![min,max].every(p=> Array.isArray(p) && p.length===3 && p.every(Number.isSafeInteger)) ||
+        !min.every((x:number,i:number)=>x<=max[i])) return null;
+    const ids=new Set<string>(), roster:string[]=[];
+    for (const p of a.members) {
+      if (!p || !only(p,'name uuid status reason canEnterOnConfirmation detail nextCommand missingEquipment') ||
+          !plainId(p.name) || !uuidString(p.uuid) || ids.has(p.uuid.toLowerCase()) ||
+          p.status!=='entered' || p.canEnterOnConfirmation!==true || p.reason!=='' || p.detail!=='' ||
+          p.nextCommand!=='/mycli arena status' || !Array.isArray(p.missingEquipment) || p.missingEquipment.length) return null;
+      ids.add(p.uuid.toLowerCase());
+      roster.push(p.name+'@'+p.uuid);
+    }
+    return '[试炼集合] 非首练，已开场，目标'+a.targetFloor+'层，非通关。平台内组队 '+a.world+' ['+min+']–['+max+']。'
+      +roster.length+'人均就绪入场 '+roster.join(' ')+'。/mycli arena status';
+  } catch { return null; }
+}
+
 export function systemStateView(text:string): {key?:string;text:string;recap?:string;
     series?:{group:string;header:string;row:string;repeated:string;
       index?:{label:string;lookup:string;id:string;bucket:string}}} | null {
@@ -155,6 +197,21 @@ export function systemStateView(text:string): {key?:string;text:string;recap?:st
         row:id+' '+title+' '+rep+'/'+emeralds},
       text:'[委托索引] ' + id + ' ' + title + ' [' + requirement + '] 奖励预览 声望+' + rep + ' 绿宝石×' + emeralds };
   }
+  if (text.startsWith('[MC 系统] 【背包快满】')) {
+    // No slot or accepted deposit in this variant, only an inventory count
+    // and instructions to preview. Pending deliveries and new formats pass through.
+    const m=/^\[MC 系统\] 【背包快满】随身背包只剩 (\d+) 格。个人箱 (\d+)\/(\d+) 格，余 (\d+) 格。箱内 (\d+) 件（武器及法器 (\d+)、防具 (\d+)、消耗品 (\d+)、其他 (\d+)）。 用 \/mycli inventory store --dry-run 查看可存物资。多个快捷栏放着同类普通材料时，\/mycli help inventory store 可查按材料指定随身保留数量的用法。 清杂物 \/mycli inventory clean，捐余物 \/mycli inventory donate；均可加 --dry-run。$/u.exec(text);
+    if (!m) return null;
+    const totals=m.slice(1).map(Number);
+    if (!totals.every(Number.isSafeInteger) || totals[1]! + totals[3]! !== totals[2] ||
+        totals.slice(5).reduce((a,b)=>a+b,0)!==totals[4]) return null;
+    const [,free,used,total,rest,count,weapons,armor,consumables,other]=m;
+    const current='[快满] 包余'+free+'格 箱'+used+'/'+total+'格余'+rest+' 共'+count+'件';
+    return {key:'stash:hint:'+createHash('sha256').update(text).digest('hex'),
+      text:current+' 武/法'+weapons+' 防具'+armor+' 消耗'+consumables+' 其他'+other
+        +'。可预览 /mycli inventory store --dry-run，指定保留量查 /mycli help inventory store；清杂 /mycli inventory clean 捐余 /mycli inventory donate 均可--dry-run。',
+      recap:current+'。明细及预览建议同前。'};
+  }
   if (text.startsWith('[MC 插件] 【背包快满】')) {
     // Preserve both full command forms. Never turn server suggestions into
     // claims of a deposit or permission for a destructive action.
@@ -165,6 +222,25 @@ export function systemStateView(text:string): {key?:string;text:string;recap?:st
       text:'[快满] 包余'+free+'格 箱'+used+'/'+total+'格余'+rest+' 共'+count+'件 武/法'+weapons+' 防具'+armor+' 消耗'+consumables+' 其他'+other
         +'。建议 /mycli inventory store（整批成功2魔力）或「'+item+'」×'+n+' /mycli arena stash putslot '+slot+' '+n
         +'。清杂 /mycli inventory clean 捐余 /mycli inventory donate 均可--dry-run。'};
+  }
+  // A world-wide entrance broadcast does not imply that the recipient
+  // joined. Keep both positions, the actual world and the participation bit.
+  const entrance=/^\[MC 系统\] MC_DUNGEON entrance dimension=([a-z0-9_.-]+:[a-z0-9_./-]+) x=(-?\d{1,8}) y=(-?\d{1,8}) z=(-?\d{1,8}) chestX=(-?\d{1,8}) chestY=(-?\d{1,8}) chestZ=(-?\d{1,8}) scope=public participant=(true|false)$/u.exec(text);
+  if (entrance) return {text:'[试炼入口·全服] '+entrance[1]+' ('+entrance.slice(2,5)+') 箱('+entrance.slice(5,8)+') 本人'+(entrance[8]==='true'?'参赛':'未参赛')};
+  if (text==='[MC 系统] 【查看个人箱汇总】 /mycli arena stash summary ⟨点击「【查看个人箱汇总】 /mycli arena stash s」→执行 /mycli arena stash summary⟩')
+    return {text:'[查看个人箱汇总·可点] /mycli arena stash summary'};
+  if (text.startsWith('[MC 系统] 本人试炼：未参赛；全服试炼：')) {
+    const idle='[MC 系统] 本人试炼：未参赛；全服试炼：目前空闲，达标玩家可主动开场，无需等服务器公告。只有参赛者获得本轮奖励。本人下一步：';
+    const onPlatform='已到集合平台。发起人与同平台的已组队队友可免费入场，装备不足会先点名，可再确认。桥上不计入队伍。本队从第1层开场。清层恢复并自动下楼，全部通关自动返回入口平台。。建议命令：/mycli arena start。';
+    if (text===idle+onPlatform) return {text:'[试炼] 本人未参赛，仅参赛有奖。全服空闲，已到平台。达标可主动 /mycli arena start，从1层开场。本人及同平台队友免费，桥上不算。缺装点名后可确认。清层恢复自动下楼，通关返入口。'};
+    const wait=/^\[MC 系统\] 本人试炼：未参赛；全服试炼：目前冷却中，结束后可主动开场。只有参赛者获得本轮奖励。本人下一步：试炼开场冷却还剩(\d+)秒，先做其他冒险。建议命令：\/mycli dungeon list。$/u.exec(text);
+    if (wait)
+      return {text:'[试炼] 本人未参赛，仅参赛有奖。全服冷却余'+wait[1]+'秒后可主动开场。建议先 /mycli dungeon list'};
+  }
+  const entryPrefix='[MC 系统] MC_TRIAL_ASSEMBLY ';
+  if (text.startsWith(entryPrefix)) {
+    const status=enteredAssembly(text.slice(entryPrefix.length));
+    return status ? {text:status}:null;
   }
   const index = destinationIndex(text);
   if (index) return {key:'guildIndex:'+text, text:index};
@@ -177,7 +253,7 @@ export function systemStateView(text:string): {key?:string;text:string;recap?:st
           r.summary===`本阶段已记录 ${r.progress}/${r.target}，还差 ${r.remaining}` &&
           (r.command==='/mycli guild status' || r.command==='/mycli arena status') && r.nextCommand===r.command
           && typeof r.nextAction==='string' && r.nextAction.length<=480 && !/[\p{Cc}\p{Cf}]/u.test(r.nextAction)) {
-        const line=`[委托读数] ${r.task} ${r.phase} ${r.progress}/${r.target}，余${r.remaining}。服务端建议 ${r.nextAction} ${r.command}`;
+        const line=`[委托读数] ${r.task} ${r.phase} ${r.progress}/${r.target}，余${r.remaining}。服务端建议 ${commissionHint(r.task,r.nextAction)} ${r.command}`;
         // No session id. Merge only exact duplicates with identical instructions.
         return {key:'market:'+createHash('sha256').update(text).digest('hex'),text:line,
           recap:`[委托读数] ${r.task} ${r.phase} ${r.progress}/${r.target}，余${r.remaining}。建议同前 ${r.command}`};
@@ -260,6 +336,12 @@ export function packSceneView(key:string, text:string) {
     .replace(/已接 (\d+)（进行中 (\d+)、暂停 0、待交付 0、待领奖 0、受阻 0）/gu,'已接$1/进行$2')
     .replace('[本服当前实证，未验不算完成] ','[实证] ');
   if (key === 'guildState' && text==='[公会历史采样已过期] 当前委托与奖励未知，需要时查 mc_query journal。') return '[公会过期，委托奖励待查]';
+  if (key === 'guildState') return text
+    .replace('最新服务端状态原文（阶段以此为准）：','[现阶段] ')
+    .replace('最近明确阶段观察：','[最近明确阶段] ')
+    .replace('；后续仅计数的回执不代表阶段变化。','；仅计数≠换阶段。')
+    .replace('历史接单及验收要求原文（不代表当前阶段；阶段变化后以最新状态为准）：','[历史接单·非现阶段] ')
+    .replace(/(（从第1层开始，清层自动下楼；非遗迹dungeon）)\1/gu,'$1');
   if (key === 'messages' && /^\[千灯纪历史消息索引\]/u.test(text))
     return text.split('mc_messages list/search')[0]!;
   if (key === 'companions') return text
@@ -270,6 +352,8 @@ export function packSceneView(key:string, text:string) {
     .replace(/ 历史死亡 [^；\n]+；最近确认存活 [^；\n]+；遗物另查。/gu,'（旧死亡后已确认存活）')
     .replace(/ 恢复见证 \d{4}-\d\d-\d\dT[^（\n]+（不是实际复活时间；持久保存=true…$/u,'（旧恢复已记录）')
     .replace(/当时存活，生命/gu,'曾存活HP').replace(/当时工作=/gu,'工作').replace(/当时坐下=false，可移动=true/gu,'当时未坐可移动')
+    .replace(/([\dTZ:.-]{20,35}Z)([^\n]*?) 交谈契约（\1）：同世界附近点名“([^”\n]{1,48})，跟我走吧”，范围=(\d+)格；这是公开聊天。主人工作仍用 mc_companions chat → receipt，发送不…$/gmu,
+      '$1$2 同次采样协议：同世界$4格内点名$3属公开，主人工作用 mc_companions chat 核回执…')
     .replace(/（历史采样，当前身体\/位置待重读）/gu,'（历史）')
     .replace(/，历史采样位置（非当前位置）=/gu,'，旧址=')
     .replace(/ 恢复见证 (\d{4}-\d\d-\d\dT[^（\n]+)（不是实际复活时间；持久保存=true）。/gu,' 见证@$1，复活时间未知。')
@@ -292,6 +376,29 @@ const listNumbers=(...values:unknown[])=>values.every(v=>typeof v==='number' && 
 const uuidString=(v:unknown)=>typeof v==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(v);
 const countValue=(v:unknown):v is number=>Number.isSafeInteger(v) && Number(v)>=0;
 const only=(r:object,allowed:string)=>Object.keys(r).every(k=>allowed.split(' ').includes(k));
+
+// Pure visual cast captions, with no outcome, target, cost, or danger.
+// A repeat stays in the event stream and the next turn's context, but
+// does not by itself ask the model for another decision.
+const castTitles = new Set([
+  '[Minecraft] 屏幕大字:柔和的光，抚平伤痛',
+  '[Minecraft] 屏幕副标题:✦ 圣愈术 ✦',
+  '[Minecraft] 屏幕大字:回响打击',
+  '[Minecraft] 屏幕副标题:✦ 技能发动 ✦',
+]);
+export class SkillTitleCadence {
+  private scope?:string;
+  private sent=new Map<string,number>();
+  reset(){ this.scope=undefined; this.sent.clear(); }
+  piggyback(scope:string, text:string, now:number):boolean {
+    if (scope!==this.scope) { this.reset(); this.scope=scope; }
+    if (!scope || !Number.isFinite(now) || !castTitles.has(text)) return false;
+    const at=this.sent.get(text);
+    if (at!==undefined && now>=at && now-at<60_000) return true;
+    this.sent.set(text,now);
+    return false;
+  }
+}
 
 type TrackReading = {
   id: string; player: string; x: number; y: number; z: number; distance: number; at: number;
@@ -469,6 +576,9 @@ function storageMoveView(r:Record<string,unknown>):Display|null {
 
 export function packetView(text:string):Display | null {
   if(text.length>64_000)return null;
+  // Both transports carry the same tagged RPG packet. Other plugin lines
+  // remain opaque; the checks below validate the complete payload.
+  text=text.replace(/^\[MC 插件\] MC_RPG \{/u,'[MC 系统] MC_RPG {');
   const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT|MC_PROTECTION|MC_INVENTORY_TIDY|MC_ARENA_ECONOMY|MC_INVENTORY_BATCH|MC_TRADE) (\{[^\r\n]+\})$/u
     .exec(text.replace(/ ⟨点击「[^」\n]+」→打开链接 [^\n⟩]+⟩$/u,''));
   if(!m)return null;

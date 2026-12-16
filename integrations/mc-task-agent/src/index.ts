@@ -12,7 +12,7 @@ import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, descri
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
 import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
-import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
+import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
@@ -377,6 +377,7 @@ const definition = (hostBody?: HostBody) => ({
       };
       const decisions = minecraftSystem1(cfg, worldHost, context.secret);
       const trackingBars = new TrackingBarCadence();
+      const skillTitles = new SkillTitleCadence();
       const nearbyGreetingsOffered = new Map<string, number>();
       const recentLessons = new Map<string, number>();
       let offeredChallenge: string | undefined;
@@ -529,12 +530,15 @@ const definition = (hostBody?: HostBody) => ({
             const effectiveTrigger = workerRunning && normalized.type === 'minecraft.event'
               && !transition && !bodyTransition && !isCriticalSurvival && observation.trigger !== 'piggyback'
               ? 'piggyback' : observation.trigger;
-            if (transition || bodyTransition) trackingBars.reset();
-            const quietTracking = serverPack === 'qiandengji' && !hostBody && !isCriticalSurvival && !transition && !bodyTransition
+            if (transition || bodyTransition) { trackingBars.reset(); skillTitles.reset(); }
+            const displayOnly = serverPack === 'qiandengji' && !hostBody && !isCriticalSurvival && !transition && !bodyTransition
               && !presence && !taskOutcome && !applied && observation.type===OBSERVATION && observation.deliver!==false
               && event.source==='mymc' && event.type==='mymc.event' && event.senderKey==='minecraft'
-              && event.trigger==='debounce' && !!event.run && !event.execution
-              && trackingBars.archiveOnly(JSON.stringify([contextScopeKey(scope), event.run]),event.meta?.bossBar,event.text,Date.parse(event.ts));
+              && event.trigger==='debounce' && !!event.run && !event.execution;
+            const area=displayOnly ? JSON.stringify([contextScopeKey(scope), event.run]) : '';
+            const quietTracking = displayOnly && trackingBars.archiveOnly(area,event.meta?.bossBar,event.text,Date.parse(event.ts));
+            const passiveTitle = displayOnly && effectiveTrigger==='debounce' && event.origin==='external' &&
+              !Object.keys(event.meta??{}).length && skillTitles.piggyback(area,event.text,Date.parse(event.ts));
             if (!suppressWorkerSubstep && !quietTracking && observation.deliver !== false) armScene(scope.world, event.ts, Boolean(transition));
             void worldHost.pushEvent({
               type: observation.type, ts: event.ts, source: context.id, origin: observation.origin ?? event.origin,
@@ -553,7 +557,7 @@ const definition = (hostBody?: HostBody) => ({
                     ...(serverPack==='qiandengji' && normalized.text.length>1000 && !applied && !greeting
                       ? projectedSystemPacket(normalized.text) : {})} : {}),
                 nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
-            }, suppressWorkerSubstep || quietTracking ? { trigger: 'piggyback', deliver: false } : { trigger: effectiveTrigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
+            }, suppressWorkerSubstep || quietTracking ? { trigger: 'piggyback', deliver: false } : { trigger: passiveTitle ? 'piggyback' : effectiveTrigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
             return;
           }
           const incoming = message.kind === 'incoming';

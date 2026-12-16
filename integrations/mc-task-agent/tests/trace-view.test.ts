@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { requestStateText, requestBodyState, noteRestriction, voiceRestriction, disclosureSample, admissionTrace, dialogueOutcome, companionModeOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
-import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
+import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { ObservationDisclosure } from '../src/travel-poll.ts';
 import * as sdk from 'agent-mc-world/client';
 
@@ -256,6 +256,9 @@ test('keeps task guidance and counts, avoids merging exceptions and restricts ta
   assert.match(pack()!.text,/0点 已配 无。未配 a 示例能力/u);
   assert.equal(pack({error:'denied'}),undefined);
   assert.equal(pack({extra:true}),undefined);
+  const plugin=(patch={})=>projectedSystemPacket('[MC 插件] MC_RPG '+JSON.stringify({...data,...patch})).systemProjection;
+  assert.deepEqual(plugin(),pack());
+  assert.equal(plugin({error:'denied'}),undefined);
   assert.equal(pack({allocated:{example:['unknown']}}),undefined);
 });
 
@@ -877,4 +880,79 @@ test('an unlocated body never leaks a stale queue or looks idle during respawn',
   assert.match(requestBodyState({connection}),/队列待同步/u);
   assert.match(requestBodyState({connection,facts:{liveQueue:{...live.liveQueue,observedAt:Date.now()-20000}}}),/队列待同步/u);
   if(requestStateText(live))assert.equal(requestBodyState({connection,facts:live}),requestStateText(live));
+});
+
+test('limits wakeups to exact non-critical skill captions per body without sliding the window',()=>{
+  const cadence=new SkillTitleCadence(),msg='[Minecraft] 屏幕大字:柔和的光，抚平伤痛';
+  assert.equal(cadence.piggyback('body-a',msg,10),false);
+  assert.equal(cadence.piggyback('body-a',msg,60_009),true);
+  assert.equal(cadence.piggyback('body-a',msg,60_010),false);
+  assert.equal(cadence.piggyback('body-a',msg+'，生命过低',60_011),false);
+  assert.equal(cadence.piggyback('body-b',msg,60_011),false);
+  assert.equal(cadence.piggyback('body-b',msg,600),false);
+  assert.equal(cadence.piggyback('body-b',msg,601),true);
+  cadence.reset();
+  assert.equal(cadence.piggyback('body-b',msg,602),false);
+});
+
+test('keeps party success separate from credit, and retains complete confirmation and unexpected packets',()=>{
+  const m={name:'Sample',uuid:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',status:'entered',reason:'',detail:'',
+    canEnterOnConfirmation:true,nextCommand:'/mycli arena status',missingEquipment:[]};
+  const entry={schemaVersion:1,phase:'result',groupRule:'party_on_platform',runStarted:true,onboardingPractice:false,
+    targetFloor:3,world:'test_area',bounds:{min:[-1,1,1],maxBlock:[9,10,12]},members:[m],
+    eligibleCount:1,fullyReadyCount:1,admissibleOnConfirmationCount:1,enteredCount:1};
+  const e=(i:number,p={})=>event(i,'[MC 系统] MC_TRIAL_ASSEMBLY '+JSON.stringify({...entry,...p}),{systemState:true},SYSTEM);
+  const v=render([e(1),e(2,{phase:'confirmation_required'}),e(3,{newField:'stop'}),e(4,{enteredCount:2}),
+    e(5,{members:[{...m,missingEquipment:['boots']}]}),e(6,{members:[{...m,detail:'warning'}]})]);
+  assert.match(v.get(1)!,/已开场，目标3层，非通关.*test_area.*Sample@aaaaaaaa.*arena status/u);
+  for(let i=2;i<=6;i++)assert.match(v.get(i)!,/MC_TRIAL_ASSEMBLY/u);
+});
+
+test('does not alternate full stash and commission instructions or suppress changed inventory or unknown guidance',()=>{
+  const h=new DisplayedScene();
+  const hint='[MC 系统] 【背包快满】随身背包只剩 3 格。个人箱 111/200 格，余 89 格。箱内 900 件（武器及法器 10、防具 4、消耗品 60、其他 826）。 用 /mycli inventory store --dry-run 查看可存物资。多个快捷栏放着同类普通材料时，/mycli help inventory store 可查按材料指定随身保留数量的用法。 清杂物 /mycli inventory clean，捐余物 /mycli inventory donate；均可加 --dry-run。';
+  const task='[MC 插件] '+JSON.stringify({type:'MC_MARKET_STATUS',schemaVersion:1,phase:'travel',summary:'本阶段已记录 2/3，还差 1',
+    nextAction:'核对委托后再准备。'.repeat(9),task:'sample',progress:2,target:3,remaining:1,command:'/mycli guild status',nextCommand:'/mycli guild status'});
+  const entry=(n:number,text:string,world='area:a')=>({...event(n,text,{systemState:true,contextScope:'scope',world},SYSTEM),ts:new Date(n*1000).toISOString()});
+  const read=(e:ProjectableEvent)=>render([e],h).get(e.cursor)!;
+  assert.match(read(entry(1,hint)),/箱111\/200格余89 共900件.*预览.*--dry-run/u);
+  assert.match(read(entry(2,task)),/核对委托/u);
+  assert.match(read(entry(3,hint)),/明细及预览建议同前/u);
+  assert.match(read(entry(4,task)),/建议同前/u);
+  assert.match(read(entry(5,hint.replace('剩 3','剩 1'))),/包余1格.*--dry-run/u);
+  assert.match(read(entry(6,hint)),/--dry-run/u);
+  assert.match(read(entry(7,hint.replace('900 件','990 件'))),/【背包快满】/u);
+  assert.match(read(entry(8,hint+' 另见')),/另见/u);
+  assert.match(read(entry(9,hint,'area:b')),/--dry-run/u);
+  assert.match(read(entry(129,hint,'area:b')),/--dry-run/u);
+});
+
+test('does not turn previous guild terms into the current stage or drop changed evidence',()=>{
+  const h=new DisplayedScene(), stamp='2026-01-02T10:00:00.000+08:00';
+  const boilerplate='（从第1层开始，清层自动下楼；非遗迹dungeon）';
+  const delivery=(n:number,stage:string,hist='结伴练习')=>{
+    const first=scene(n,{guildState:stamp+' 最新服务端状态原文（阶段以此为准）：'+stage+'\n'+stamp+
+      ' 历史接单及验收要求原文（不代表当前阶段；阶段变化后以最新状态为准）：已接公会委托：'+hist+boilerplate.repeat(2)});
+    const entry={...first,ts:new Date(n*1000).toISOString(),meta:{...first.meta,contextScope:'scope'}};
+    return render([entry],h).get(n)!;
+  };
+  const first=delivery(1,'0/2');
+  assert.equal(first.split(boilerplate).length,2);
+  assert.match(first,/历史接单·非现阶段/u);
+  assert.match(delivery(2,'改为护送'),/改为护送\n历史接单条件同前/u);
+  assert.match(delivery(3,'受阻','改为收集'),/受阻\n.*改为收集/u);
+  assert.match(delivery(163,'失败','改为收集'),/失败\n.*改为收集/u);
+});
+
+test('keeps actual world, both endpoints, participation and cooldown in public arena readouts',()=>{
+  const entry='[MC 系统] MC_DUNGEON entrance dimension=minecraft:test_area x=-7 y=21 z=9 chestX=-8 chestY=21 chestZ=8 scope=public participant=';
+  const wait='[MC 系统] 本人试炼：未参赛；全服试炼：目前冷却中，结束后可主动开场。只有参赛者获得本轮奖励。本人下一步：试炼开场冷却还剩25秒，先做其他冒险。建议命令：/mycli dungeon list。';
+  const e=(i:number,s:string,serverPack='qiandengji')=>event(i,s,{systemState:true,serverPack},SYSTEM);
+  const v=render([e(1,entry+'false'),e(2,entry+'true'),e(3,entry+'true changed=true'),e(4,wait),e(5,wait+'额外条件'),e(6,entry+'false','other')]);
+  assert.match(v.get(1)!,/minecraft:test_area \(-7,21,9\) 箱\(-8,21,8\) 本人未参赛/u);
+  assert.match(v.get(2)!,/本人参赛/u);
+  assert.match(v.get(3)!,/MC_DUNGEON.*changed/u);
+  assert.match(v.get(4)!,/冷却余25秒.*dungeon list/u);
+  assert.match(v.get(5)!,/额外条件/u);
+  assert.equal(v.has(6),false); // No override at all for another server pack.
 });
