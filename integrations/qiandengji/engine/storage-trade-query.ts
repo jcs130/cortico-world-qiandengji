@@ -194,9 +194,30 @@ const playerUuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const itemId = /^minecraft:[a-z0-9_]+$/;
 const slots = (n: unknown): n is number => integer(n) && Number(n) <= 36;
 
+// Only a validated, complete preview may replace the wire JSON in the
+// model view. The native receipt and projected item quantities stay intact.
+function inventoryPreviewView(reply: Readonly<{data?:unknown; ok?:boolean; dataTruncated?:boolean}>) {
+  const v=reply.data;
+  if (reply.ok!==true || reply.dataTruncated || !object(v) || v.dryRun!==true || v.freedSlots!==0) return;
+  if (v.action==='clean' && integer(v.projectedFreedSlots))
+    return {text:'[清理预览·未执行] 预计释放 '+v.projectedFreedSlots+' 格。wouldDiscard 是预计丢弃清单。'};
+  if (v.action!=='store' || v.moved!==0 || v.manaSpent!==0 || !integer(v.plannedItems)
+    || !integer(v.plannedFreedSlots) || !integer(v.quotedMana)
+    || !integer(v.leftForCapacity) || !integer(v.leftForUnavailableChest)) return;
+  const empty = v.leftForCapacity || v.leftForUnavailableChest ? '箱容量或可用性受限。' : '本次没有可转移物品。';
+  return {text:'[存箱预览·未执行] ' + (v.plannedItems
+    ? '可存 '+v.plannedItems+' 件，预计腾 '+v.plannedFreedSlots+' 格、消耗 '+v.quotedMana+' 魔力。'
+    : empty+'条件变化前无需提交存箱。')};
+}
+
 export function inventoryBatchPreviews(playerUuid?: string): ServerQueryDefinition[] {
+  const bound=!!playerUuid && playerUuidPattern.test(playerUuid);
   return (['clean', 'store'] as const).map(action => ({
     id: `storage.${action}.preview`,
+    // --dry-run is mandatory in the encoder. Never consume a write, --keep,
+    // or an unauthenticated name as a preview. Do not reuse pre-write stock.
+    ...(bound ? {commandRoute:{optionalFormatFlag:'--json'},reuseSuccessful:false as const,
+      presentReply:inventoryPreviewView} : {commandRoute:false as const}),
     description: action === 'clean'
       ? '一键整理本人随身背包并清理普通杂物的只读预览。看预计销毁的物品、合堆数量和预计腾格；不删除物品、不卖装备。arguments:[]。'
       : '一次预览把随身多余物资存入十页个人箱，查看可转入的物品和数量、预计腾格、容量和远程魔力费用。arguments:[]。不转移、不捐献、不扣费。',

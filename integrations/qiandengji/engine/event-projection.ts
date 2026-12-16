@@ -569,7 +569,8 @@ function storageMoveView(r:Record<string,unknown>):Display|null {
     [r.moved,r.freedSlots,r.plannedFreedSlots,r.manaSpent,r.quotedMana].every(n=>n===0);
   if(!complete && (!(preview || empty) || 'requestId' in r))return null;
   const who=' @'+r.playerUuid+(complete?' #'+r.requestId:'');
-  if(empty)return {text:'[存箱] 无可转移物品，未移动，未消耗魔力'+who};
+  if(empty)return {text:'[存箱] 无可转移物品，未移动，未消耗魔力。物资变化前无需重发。'+who};
+  if(preview && r.plannedItems===0)return {text:'[存箱预览·未执行] 可存 0 件，腾 0 格。物资变化前无需提交。'+who};
   return {text:(preview?'[存箱预览·未执行] 预计':'[存箱回执] 已存')+r.plannedItems+'件 释放'+r.plannedFreedSlots+
     '格 魔力消耗'+r.quotedMana+' '+items.map(([id,n])=>id+'×'+n).join(' ')+who};
 }

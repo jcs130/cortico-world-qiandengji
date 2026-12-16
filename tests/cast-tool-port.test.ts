@@ -49,6 +49,7 @@ describe('Qiandengji cast tool on an existing connection', () => {
     const result = await r.tool.handler({ spell: 'nova_burst', arguments: ['nearest'] }, { role: 'main', log: {} as never });
     expect(r.sent).toEqual(['/mycli cast nova_burst nearest']); expect(r.published).toEqual(r.sent);
     expect(text(result)).toContain('是否生效以服务端回执和现场状态为准');
+    expect(result).toMatchObject({data:{status:'client_submitted',effect:'unverified',spell:'nova_burst'}});
     expect(r.abilities.manualCastBlock('nova_burst')).toContain('冷却');
   });
   it('shares the observed cooldown ledger rather than sending again on another host call', () => {
@@ -60,7 +61,10 @@ describe('Qiandengji cast tool on an existing connection', () => {
     const r = rig();
     const now = Date.now();
     r.port.abilities.castReadyAt = (_, at = now) => at + 7_001;
-    expect(text(invokeQiandengjiCast(r.port, {spell:'nova_burst'}))).toContain('暂缓约8秒');
+    const sent = invokeQiandengjiCast(r.port, {spell:'nova_burst'}, 'structured');
+    expect(text(sent)).toContain('暂缓约8秒');
+    expect(sent).toMatchObject({data:{status:'client_submitted',effect:'unverified',spell:'nova_burst',readyAt:expect.any(Number)},
+      feedback:{outcomeKind:'ok',code:'client_submitted'}});
     expect(invokeQiandengjiCast(r.port,{spell:'nova_burst'})).toMatchObject({
       failed:true, data:{sent:false,retryable:false},
       feedback:{outcomeKind:'fail_cooldown',code:'CAST_COOLDOWN',terminalNoRetry:true},
@@ -72,6 +76,10 @@ describe('Qiandengji cast tool on an existing connection', () => {
     expect(result).toContain('已发送');
     expect(result).not.toContain('本地记录失败');
     expect(result).not.toContain('暂缓约');
+    expect(invokeQiandengjiCast(old.port,{spell:'nova_burst'})).toMatchObject({
+      failed:true, data:{sent:false,retryable:false,code:'CAST_PREREQUISITE'},
+    });
+    expect(old.sent).toHaveLength(1);
   });
   it('uses the current mana reading and keeps other actions available after refusal', () => {
     const r = rig(); r.abilities.noteMana(5);

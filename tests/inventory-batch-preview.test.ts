@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { ServerQueryLane } from 'agent-mc-world/extension';
+import * as client from 'agent-mc-world/client';
+import { packetView } from '../integrations/qiandengji/engine/event-projection.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
 import { qiandengjiServerQueriesForPlayer } from '../integrations/qiandengji/engine/server-query.ts';
 
@@ -39,6 +41,46 @@ it.each([clean, store])('submits only the fixed $action preview; rejects mutatio
         ...(fixture.action === 'clean' ? { wouldDiscard: clean.discarded } : { moved: 0, manaSpent: 0, wouldStore: store.items }) } } });
     expect(send).toHaveBeenCalledOnce();
   } finally { lane.reset('fixture'); }
+});
+
+it('round trips only the dry-run spellings on a body whose identity is known',()=>{
+  const exact=(client as {exactServerRead?:(text:string,defs:ReturnType<typeof qiandengjiServerQueriesForPlayer>)=>unknown}).exactServerRead;
+  const defs=qiandengjiServerQueriesForPlayer(self);
+  for (const action of ['store','clean']){
+    const def=query(action,self);
+    expect(def).toMatchObject({commandRoute:{optionalFormatFlag:'--json'},reuseSuccessful:false});
+    expect(query(action)).toMatchObject({commandRoute:false});
+    if(!exact)continue; // minimum compatible SDK has no inverse router
+    const base='/mycli inventory '+action;
+    for(const last of [' --dry-run',' --dry-run --json']){
+      expect(exact(base+last,defs)).toEqual({query:def.id,arguments:[]});
+      expect(exact(base+last,qiandengjiServerQueriesForPlayer())).toBeNull();
+    }
+    for(const suffix of ['', ' --json',' --keep minecraft:stone=1 --dry-run',' --dry-run --yes',' --dry-run now'])
+      expect(exact(base+suffix,defs)).toBeNull();
+  }
+});
+
+it('keeps a zero transfer distinct from unavailable capacity, a completed write and unverified requests',()=>{
+  const def=query('store',self) as ReturnType<typeof query> & {
+    presentReply:(reply:unknown)=>{text:string}|undefined;
+  };
+  const none={...store,plannedItems:0,plannedFreedSlots:0,quotedMana:0,items:{},leftForCapacity:0};
+  const preview=(raw:typeof none)=>def.matchReply(receipt(raw),[],'fixture');
+  const zero=preview(none);
+  expect(def.presentReply(zero)?.text).toMatch(/预览·未执行.*没有可转移.*无需/u);
+  expect(def.presentReply(preview({...none,leftForCapacity:1}))?.text).toContain('容量');
+  expect(def.presentReply(preview({...none,leftForUnavailableChest:1}))?.text).toContain('可用性');
+  expect(def.presentReply({...zero,dataTruncated:true})).toBeUndefined();
+  const plan=def.matchReply(receipt(store),[],'fixture');
+  expect(def.presentReply(plan)?.text).toMatch(/未执行.*75 件.*2 格/);
+  const packet=(r:unknown)=>packetView('[MC 系统] '+receipt(r))?.text;
+  expect(packet(none)).toMatch(/预览·未执行.*0 件/);
+  expect(packet({...none,dryRun:false,reason:'nothing_to_move'})).toMatch(/未移动.*无需/u);
+  expect(packet({...none,success:false,reason:'save_unverified'})).toBeUndefined();
+  expect(packet({...store,dryRun:false,reason:'completed',moved:75,freedSlots:2,manaSpent:2,leftForCapacity:0,requestId:other}))
+    .toContain('已存75件');
+  expect(packet({...none,moved:1})).toBeUndefined();
 });
 
 it('does not turn inconsistent estimates into a valid preview', () => {

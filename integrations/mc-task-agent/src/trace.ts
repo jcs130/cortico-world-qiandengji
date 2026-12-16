@@ -83,11 +83,13 @@ export function admissionTrace(name: string, args: Row, reply: Reply, run: strin
   }
   if (!native || native.kind === 'observation' || !id(native.id)) return base;
   const skills = Array.isArray(args.steps) ? args.steps.slice(0,16).map(s => id(row(s).skill)).filter(Boolean).join(',') : '';
+  const explore = name==='mc_do' && !skills && Object.hasOwn(args,'explore')
+    && row(reply.data?.exploration).skill==='goto' && native.kind==='task';
   // Status, cancel, watch and continuation are never the submitting call.
   const submit = !reply.failed && f.outcomeKind !== 'ok_reused' && !native.terminal &&
     (native.phase === 'accepted' || native.phase === 'running') &&
     (name === 'mc_do' || name === 'mc_script' || name === 'mc_task_action' || name === 'mc_body' && args.op === 'act');
-  return { ...base, taskId:native.id, ...(submit ? { submitted:true as const, skill:skills || name } : {}) };
+  return { ...base, taskId:native.id, ...(submit ? { submitted:true as const, skill:explore ? 'goto' : skills || name } : {}) };
 }
 
 export function executionOutcome(native: Reply['execution'], projected?:unknown): Facts | undefined {

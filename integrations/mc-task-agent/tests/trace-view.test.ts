@@ -55,6 +55,8 @@ test('only admission has submission provenance; completion cannot mark a milesto
   const trace=admissionTrace('mc_do',{steps:[{skill:'goto'}]},reply,'b','call1');
   assert.deepEqual(trace,{taskId:'b:7',submitted:true,operationId:'op',decisionId:'call1',skill:'goto',outcomeKind:'ok'});
   assert.equal('submitted' in admissionTrace('mc_queue',{},reply,'b'),false);
+  assert.deepEqual(admissionTrace('mc_do',{explore:{}},{...reply,data:{exploration:{skill:'goto'}}},'b','call1'), trace);
+  assert.deepEqual(admissionTrace('mc_do',{explore:{skill:'goto'}},reply,'b','call1'),{...trace,skill:'mc_do'});
   assert.equal(executionOutcome(execution),undefined);
   assert.deepEqual(executionOutcome({...execution,phase:'completed',terminal:true}),{taskId:'b:7',terminalStatus:'done',reason:null});
   assert.equal(executionOutcome({...execution,phase:'partial',terminal:true})?.terminalStatus,'partial');

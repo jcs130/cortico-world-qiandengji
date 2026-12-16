@@ -43,7 +43,10 @@ export const QIANDENGJI_CAST_TOOL: Omit<ToolDef, 'handler'> = {
   },
 };
 
-export function invokeQiandengjiCast(port: QiandengjiCastToolPort, args: Record<string, unknown>): string | ToolOutcome {
+/** Existing direct SDK consumers receive their original success string.
+ * World tools request structured submission evidence, independent of effects. */
+export function invokeQiandengjiCast(port: QiandengjiCastToolPort, args: Record<string, unknown>,
+  receipt: 'text' | 'structured' = 'text'): string | ToolOutcome {
   const inhibitReason = port.blockedReason?.() ?? null;
   const log = port.log ?? ((_name: string, _args: Record<string, unknown>, value: string) => value);
 
@@ -82,7 +85,11 @@ export function invokeQiandengjiCast(port: QiandengjiCastToolPort, args: Record<
   }
   const blocked = port.abilities.manualCastBlock(spell);
   if (blocked) {
-    const until = port.abilities.castReadyAt?.(spell);
+    let until: number | undefined;
+    try {
+      const now = Date.now(), at = port.abilities.castReadyAt?.(spell, now);
+      if (at && Number.isFinite(at) && at > now) until = at;
+    } catch { /* refusal still stands when a legacy adapter has no timer */ }
     return {
       // The timer already rejects this exact spell. A planner may pick a
       // different action. A cooldown by itself must not request another turn.
@@ -100,15 +107,21 @@ export function invokeQiandengjiCast(port: QiandengjiCastToolPort, args: Record<
     port.abilities.noteManualCast(spell);
     // Report a local cooldown immediately, without waiting on a server update.
     // A late or failed status read must never turn a sent command into a retry.
-    let hint = '';
+    let hint = '', readyAt: number | undefined;
     const now = Date.now();
     try {
       const until = port.abilities.castReadyAt?.(spell, now);
       if (until && Number.isFinite(until) && until > now) {
+        readyAt = until;
         hint = `；${spell} 暂缓约${Math.ceil((until - now)/1000)}秒，冷却时勿重发或轮询`;
       }
     } catch { /* optional readout on older adapters */ }
-    return log('mc_cast', args, `[mc_cast] 已发送 ${command}；是否生效以服务端回执和现场状态为准${hint}`);
+    const submitted = {
+      text: log('mc_cast', args, `[mc_cast] 已发送 ${command}；是否生效以服务端回执和现场状态为准${hint}`),
+      data: { status: 'client_submitted', effect: 'unverified', spell, ...(readyAt ? { readyAt } : {}) },
+      feedback: { outcomeKind: 'ok' as const, code: 'client_submitted' },
+    };
+    return receipt === 'structured' ? submitted : submitted.text;
   } catch (error) {
     return { text: log('mc_cast', args, sent ? `[mc_cast] 命令已发送，但本地记录失败:${String(error)}；效果仍未知`
     : `[mc_cast 失败] 发送抛错:${String(error)}；结果未知，未自动重试`), failed: true,
@@ -117,5 +130,5 @@ export function invokeQiandengjiCast(port: QiandengjiCastToolPort, args: Record<
 }
 
 export function createQiandengjiCastTool(port: QiandengjiCastToolPort): ToolDef {
-  return { ...QIANDENGJI_CAST_TOOL, handler: async args => invokeQiandengjiCast(port, args) };
+  return { ...QIANDENGJI_CAST_TOOL, handler: async args => invokeQiandengjiCast(port, args, 'structured') };
 }
