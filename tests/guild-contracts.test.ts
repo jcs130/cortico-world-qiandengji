@@ -1,4 +1,5 @@
 import {expect,it} from 'vitest';
+import {duplicateContractAdvice, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
 import {RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
@@ -264,4 +265,53 @@ it('can retire a former obligation when another one is confirmed, never treating
   feed(page([{...item,sourceId:'new_lamp',itemId:'contract:new_lamp',title:'路灯',runId:'next-run-123',acceptedAt:2030}]),2100);
   expect(r.contractDropRejection(bound,2101)).toBeNull();
   expect(r.contractReminder([],2101)).toContain('contract:new_lamp');
+});
+
+
+it('replays unbound shorthand goals against the correct slot without binding them, even after a reconnect',()=>{
+  const {r,feed}=fixture(); feed(page([item]),1500);
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  engine.progressHere=()=>r;
+  engine.rpgProgress=r;
+  const original={text:'公会委托「灯台检查」：先登高',target:item.itemId,slot:3,revision:11,evidenceScope:r.scope(goal,none,1600)!};
+  const drafts=[1,2,4,5].map((slot,i)=>({text:'委托「灯台检查」：'+['从西边去','从东边去',' 从东边去','从营地登高'][i],
+    slot,revision:1,plan:{steps:[{state:'pending'}]}}));
+  const list=[drafts[0],original,...drafts.slice(1)];
+  engine.goalTable=()=>({list});
+  const before=JSON.stringify(list);
+  for(const draft of drafts){
+    expect(engine.extensionGoalAdmission(draft,[original])).toContain('#3 v11');
+    expect(engine.extensionGoalRejection(draft,'done')).toContain('#3 v11');
+    expect(engine.extensionGoalRejection(draft,'milestone','领取奖励')).toContain('#3 v11');
+    expect(r.scope(draft,none,1700)).toBeUndefined();
+    expect(r.contractAdmission(draft,1800)).toContain(item.itemId);
+    expect(r.rejection(draft,'done',none,undefined,undefined,1800)).toBeTruthy();
+    expect(r.contractDropRejection(draft,1800)).toBeNull();
+  }
+  expect(duplicateContractAdvice(list)).toContain('#1 v1、#2 v1、#4 v1、#5 v1');
+  expect(r.contractReminder(list,1800)).toBeUndefined();
+  expect(r.contractReminder(drafts,1800)).not.toContain('#1 v1');
+  expect(duplicateContractAdvice([original,{...drafts[0],revision:2},{...drafts[1],progress:{current:1}},
+    {...drafts[2],plan:{steps:[{state:'verified'}]}},{...drafts[3],signAnchor:{}}])).toBeUndefined();
+  expect(r.contractDropRejection(original,1800)).toContain('仍在办');
+  expect(r.contractAdmission(original,1800)).toBeNull();
+  expect(JSON.stringify(list)).toBe(before);
+});
+it('never equates titles across private jobs, independent builds, conflicting IDs or submission attempts',()=>{
+  const {r,feed}=fixture(); feed(page([item]),1500);
+  const bound={slot:2,text:'公会委托「灯台检查」',target:item.itemId,evidenceScope:r.scope(goal,none,1600)!};
+  const draft={text:'委托「灯台检查」：路上观察'};
+  const other={...draft,text:'委托「灯台检查二期」：继续观察'};
+  for(const candidate of [other,{text:'村民'+draft.text},{text:'玩家'+draft.text},{text:'托管'+draft.text},
+    {text:'村庄'+draft.text},{text:'不做'+draft.text},{text:'记录'+draft.text},{text:draft.text+' 玩家委托'},
+    {...draft,kind:'commission'},{...draft,projectId:'house'},{...draft,siteId:'site'},{...draft,structureId:'bridge'},
+    {...draft,blueprint:'house'},{...draft,evidenceScope:'trial:abc'},{...draft,target:'contract:other'}])
+    expect(matchingContractSlot(candidate,[bound])).toBeUndefined();
+  expect(unboundContractTitle({text:'委托《灯台检查》'})).toBe('灯台检查');
+  expect(matchingContractSlot(draft,[])).toBeUndefined();
+  expect(matchingContractSlot(draft,[bound,{...bound,slot:4}])).toBeUndefined();
+  expect(matchingContractSlot(draft,[{...bound,evidenceScope:undefined}])).toBeUndefined();
+  expect(r.scope({text:'公会'+other.text},none,1700)).toBeUndefined();
+  expect(r.scope({text:'公会'+draft.text,target:'contract:other'},none,1700)).toBeUndefined();
+  expect(r.contractAdmission(other,1800)).toBeNull();
 });

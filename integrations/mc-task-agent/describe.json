@@ -3636,7 +3636,7 @@
     },
     {
       "name": "mc_memory",
-      "description": "remember kind, summary, content, source at top level. summary<=180, content<=6000. revise needs all four + id+expectedRevision. source:{\"kind\":\"agent_note\"} or user_report with speaker+reference or hypothesis. topic only for help. Help: mc_tool_help {\"name\":\"mc_memory\",\"full\":true}.",
+      "description": "action:\"remember\" + kind, summary, content, source at top level. summary<=180, content<=6000. action:\"revise\" needs all four + id+expectedRevision. source:{\"kind\":\"agent_note\"} or user_report with speaker+reference or hypothesis.…（完整说明与参数：mc_tool_help {\"name\":\"mc_memory\"}）",
       "parameters": {
         "type": "object",
         "additionalProperties": false,

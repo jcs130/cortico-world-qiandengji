@@ -215,7 +215,14 @@ export function projectedSystemPacket(text:string) {
 
 function render(e:ProjectableEvent,partition:number):View | undefined {
   const m=e.meta;
-  if (!m?.scope || m.workerTaskId || m.playerPresence || m.taskOutcome && e.type!==EVIDENCE) return;
+  if (!m?.scope || m.playerPresence || m.taskOutcome && e.type!==EVIDENCE) return;
+  // A full working scene also includes ordinary environmental measurements.
+  // Only project validated snapshot spans. Worker callbacks or unscoped/malformed
+  // task envelopes always retain their original evidence and producer.
+  const working = m.workerTaskId !== undefined;
+  if (working && (e.type !== SNAPSHOT || typeof m.workerTaskId !== 'string' || !m.workerTaskId
+    || !m.bodyRun || !m.world || !m.contextScope || !Number.isSafeInteger(m.workerStepCount)
+    || (m.workerStepCount as number) < 0)) return;
   const prefix = /^\[Minecraft · [^\]\n]+\] /u.exec(e.text)?.[0];
   if (!prefix) return;
   const body=e.text.slice(prefix.length), pack=m.serverPack==='qiandengji';
@@ -223,7 +230,14 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
   const one=(part:Part):View=>({e,prefix,scope,parts:[part]});
   if (e.type===SNAPSHOT) {
     const compact = scene(body,m.sceneSpans,pack);
-    if (compact) return {e,prefix,scope,...compact};
+    if (compact) {
+      // A second action, even with the same label, is independent evidence.
+      // Do not collapse task-specific fields into the last worker of a batch.
+      if (working) for (const p of compact.parts) {
+        if (p.key === 'state:worker' || p.key === 'state:lastObstacle' || p.key === 'state:queue') p.key=undefined;
+      }
+      return {e,prefix,scope,...compact};
+    }
   }
   if (e.type===EVIDENCE && m.execution && typeof m.execution==='object') {
     const x=record(m.execution);

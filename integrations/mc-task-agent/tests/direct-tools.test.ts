@@ -135,7 +135,8 @@ test('exposes mixed retrieval, structured memory, and exact method promotion in 
   for (const name of ['mc_help', 'mc_tool_help']) assert.match(params(name), /"query"/u);
   assert.match(params('mc_memory'), /"distill"/u);
   const memory = worldTools.find(tool => tool.name === 'mc_memory')!;
-  assert.match(memory.description, /remember.*kind, summary, content, source.*top level/u);
+  assert.match(memory.description, /action:"remember".*kind, summary, content, source.*top level/u);
+  assert.match(memory.description, /action:"revise".*id\+expectedRevision/u);
   assert.match(memory.description, /agent_note.*user_report.*hypothesis/u);
   assert.match(params('mc_script'), /"promote"/u);
   assert.match(params('mc_script'), /"candidates"/u);

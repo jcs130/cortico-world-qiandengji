@@ -43,7 +43,7 @@ import { QiandengjiBridge } from './bridge.ts';
 import {publicDenial,sameBreak} from './public-structure.ts';
 import { NativeRpgState } from './native-rpg.ts';
 import {GuildEvidence} from './guild-evidence.ts';
-import {guildContractGoal, type ContractGoal} from './guild-contracts.ts';
+import {duplicateContractAdvice, guildContractGoal, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
 import {ChatPolicyState} from './chat-policy.ts';
 import { parseProtectReply, PROTECTION_CHANNEL } from './agentfriend-protection.ts';
 import { CombatSpells, type CombatSpell } from './combat-spells.ts';
@@ -439,12 +439,13 @@ protected readonly trialSearch = new TrialSearchState();
     const card=key?this.shelterCard():undefined;
     const before=activeShelter(card)?new Map(this.goals().list.map(g=>[g.slot,g.revision??1])):undefined;
     const receipt=super.setGoal(args);
+    const drafts=!Object.keys(args).length&&this.progressHere()?duplicateContractAdvice(this.goalTable().list):undefined;
     if(before&&activeShelter(card)){
       const linked=this.shelterGoals(card).find(g=>g.blueprint===key && before.get(g.slot)!==(g.revision??1));
       if(linked)this.roomPreview(key,'goal',linked.slot);
     }
     const reminder=rosterHistoryHint(receipt);
-    return reminder?reminder+'\n'+receipt:receipt;
+    return [drafts,reminder,receipt].filter(Boolean).join('\n');
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
@@ -457,14 +458,20 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalIdentity(goal:ContractGoal){
     return guildContractGoal(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
   }
-  protected extensionGoalAdmission(goal:ContractGoal){
-    if(!guildContractGoal(goal))return null;
+  protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[]){
+    const owner=matchingContractSlot(goal,others);
+    if(owner)return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+'，请核对后 revise，勿重复 add。';
+    if(!guildContractGoal(goal)&&!unboundContractTitle(goal))return null;
     const progress=this.progressHere();
     return progress?progress.contractAdmission(goal):'未连接到原世界，无法核实本人在办委托。';
   }
   protected extensionGoalRejection(goal:{kind?:string|null;text:string;target?:string|null},action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
     const now=Date.now();
     const progress=this.progressHere();
+    if(unboundContractTitle(goal)){
+      const owner=matchingContractSlot(goal,this.goalTable().list);
+      if(owner)return '该草稿未绑定，不能确认进度或交付。核对原槽 #'+owner.slot+' v'+(owner.revision??1)+'。';
+    }
     if(!progress&&guildContractGoal(goal))return '未连接到原世界，无法核实本人委托交付。';
     const trial=progress?this.trialSearch.facts(now):new TrialSearchState().facts(now);
     return this.rpgProgress?.rejection(goal,action,trial,milestone,evidenceScope,now,checkpoint)??null;
@@ -1900,9 +1907,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       return `${label}: ${c.presenceNote} 当前 ${JSON.stringify(current)}`;
     });
     const history=rosterHistoryHint(facts.parts?.find(p=>p.key==='goals')?.text??'');
+    const activePlans=rpg?this.goalTable().list:[];
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[history,this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,this.goalTable().list),rpg?.contractReminder?.(this.goalTable().list),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(this.goalTable().list,currentTrial),
-        rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:this.goalTable().list}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
+      parts=[{key:'rpgProgress',text:[history,this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
+        rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{

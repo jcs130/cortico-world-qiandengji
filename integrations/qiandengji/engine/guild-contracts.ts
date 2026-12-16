@@ -27,6 +27,43 @@ export function guildContractGoal(g:ContractGoal){
   return /\b(?:guild_)?contract\b|公会(?:生活)?委托|试炼塔?委托「/u.test(s)||
     /(?:完成|交付|交掉|接取).{0,32}委托|委托.{0,16}(?:交付|领奖|验收)/u.test(g.text);
 }
+// A quoted shorthand is a planning reference, never an owner/attempt ID.
+// Only the same board and a bound contract can corroborate a stale reference.
+export type ContractPlan = ContractGoal & {
+  projectId?:string|null; blueprint?:string|null; siteId?:string|null; structureId?:string|null;
+};
+type Slot = ContractPlan & {slot:number;revision?:number};
+function quotedContract(g:ContractGoal) {
+  const m=/^(?:(?:完成|交付|接取|领取|执行|承接)\s*)?(?:(?:公会(?:生活)?|试炼塔?)?委托)\s*(?:「([^」\r\n]{2,64})」|《([^》\r\n]{2,64})》|“([^”\r\n]{2,64})”)/u.exec(g.text.trim());
+  return m && (m[1]??m[2]??m[3]).trim();
+}
+export function unboundContractTitle(g:ContractPlan){
+  if(g.target||g.evidenceScope||g.blueprint||g.siteId||g.projectId||g.structureId||
+      g.kind&&!/^(?:quest|task|goal)$/u.test(g.kind)||guildContractGoal(g)||
+      /玩家|村民|村庄|托管|私人|私单|\b(?:commission|contract)\b|\b(?:pc|vq)_|@/iu.test(g.text))return;
+  return quotedContract(g)||undefined;
+}
+export function matchingContractSlot(g:ContractPlan,others:readonly Slot[]){
+  const title=unboundContractTitle(g);
+  if(!title)return;
+  const matches=others.filter(other=>other.evidenceScope?.startsWith('contract:')&&
+    other.target?.startsWith('contract:')&&quotedContract(other)===title);
+  return matches.length===1?matches[0]:undefined;
+}
+export function duplicateContractAdvice(goals:readonly (Slot & {
+  progress?:unknown; signAnchor?:unknown; status?:string;
+  plan?:{steps:readonly {state:string;blocker?:unknown;evidence?:unknown}[]};
+})[]){
+  const drafts=goals.filter(g=>(g.revision??1)===1&&(!g.status||g.status==='active')&&!g.progress&&!g.signAnchor&&
+    g.plan?.steps.length&&g.plan.steps.every(s=>s.state==='pending'&&!s.blocker&&!s.evidence));
+  for(const draft of drafts){
+    const owner=matchingContractSlot(draft,goals);
+    if(!owner)continue;
+    const ids=drafts.filter(g=>matchingContractSlot(g,goals)===owner).map(g=>'#'+g.slot+' v1');
+    return '委托原槽 #'+owner.slot+' v'+(owner.revision??1)+'。同名未绑定草稿 '+ids.join('、')+
+      '。核实重复后仅对草稿用 drop:{slot,expectedRevision,reason}，保留原槽，不算交付。';
+  }
+}
 function matches(g:ContractGoal,row:Contract){
   const value=[g.target,g.text].join(' ');
   const refs=Array.from(value.matchAll(/\bcontract:([\w.-]+)(?:@([\w.-]+))?|\b([\w.-]+)@([\w.-]+)/gu));
@@ -35,6 +72,8 @@ function matches(g:ContractGoal,row:Contract){
     return (id??key)!==row.id||run&&run!==row.run&&!(run.length>=8&&row.run.startsWith(run));
   }))return false;
   if(g.at!==undefined&&row.started!==undefined&&g.at<row.started)return false;
+  const title=quotedContract(g);
+  if(title&&row.names.length&&!names(title).some(n=>row.names.includes(n)))return false;
   return value.split(/[^\w.-]+/u).includes(row.id)||row.names.some(n=>value.includes(n));
 }
 export class GuildContracts {

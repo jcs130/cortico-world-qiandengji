@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedShelterStatus } from './server-query.ts';
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
-import { GuildContracts, guildContractGoal, type ContractGoal } from './guild-contracts.ts';
+import { GuildContracts, guildContractGoal, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
 
 type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:unknown;evidence?:unknown};
 type Goal={kind?:string|null;text:string;target?:string|null;at?:number;restartAttempt?:boolean;
@@ -468,14 +468,23 @@ export class RpgProgress {
   contractReminder(goals:readonly (ContractGoal&{slot:number;revision?:number})[],now=Date.now()){
     const row=this.contracts.current(now);
     if(!row)return;
-    const slot=goals.find(g=>g.evidenceScope&&this.belongs(row,g.evidenceScope)||this.contracts.match({...g,at:undefined},now));
+    const slot=goals.find(g=>g.evidenceScope&&this.belongs(row,g.evidenceScope))
+      ??goals.find(g=>guildContractGoal(g)&&this.contracts.match({...g,at:undefined},now));
     const target='contract:'+row.id;
     if(!slot)return '本人在办 '+target+'，本世界目标板缺这项。用 mc_goal add 保留 target 和待办，可暂放，不重复接单。';
     if(slot.evidenceScope&&this.belongs(row,slot.evidenceScope))return;
     return '本人在办 '+target+'，原槽 #'+slot.slot+' v'+(slot.revision??1)+' 绑定待核。核实后用 revise 保留原槽，target:"'+target+'"、restartAttempt:true；不继承旧成绩。';
   }
+  contractDraftNote(goal:ContractGoal,now=Date.now()){
+    const title=unboundContractTitle(goal);
+    if(!title)return null;
+    const row=this.contracts.current(now);
+    if(row?.names.includes(title))return '同名本人委托在办，先核对已有槽位。确属该委托须传 target:"contract:'+row.id+'"。标题不作场次凭证。';
+    if(this.contracts.delivery(goal,now))return '同名委托已有交付回执。仅核对已绑定原槽，草稿不能结案。';
+    return null;
+  }
   contractAdmission(goal:ContractGoal,now=Date.now()){
-    if(!guildContractGoal(goal))return null;
+    if(!guildContractGoal(goal))return this.contractDraftNote(goal,now);
     if(goal.restartAttempt){
       const active=this.contracts.match({...goal,at:undefined},now);
       if(active&&goal.target==='contract:'+active.id)return null;
@@ -651,6 +660,8 @@ export class RpgProgress {
     return attemptScope(this.world,row.kind,row.id,row.runId);
   }
   rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now(),checkpoint?:GoalCheckpoint){
+    const draft=this.contractDraftNote(goal,now);
+    if(draft)return draft;
     const kind=goalKind(goal);
     // A plain-language certificate checklist can exist without a board binding.
     // Only the current unmet server proof contradicts this specific checkpoint.

@@ -2,7 +2,7 @@
 
 本页依据服务端 2026-10-28 正式 RPG 统一资料（AF 0.4.47.27 / QiandengjiRpg 0.2.6，minecraft-ai-friend 的 paper/docs/RPG_UNIFIED_20261028.md 和原生 VortexBridge 契约）整理，是按需参考，不是角色已学会的清单。
 
-先读 `/mycli skills mine --json`。当前 `MC_RPG` 回执区分 `available`（职业可用）、`common`（通用）、`learnable`（可学习）和 `skillPoints`。`skills status --json` 可能返回基础成长分页。想使用哪一项，再读 `/mycli skills info <ID>`；命令入口有疑问时读 `/mycli skills --help` 或 `/mycli capabilities`。不需要把全部技能说明常驻上下文。
+先用 `mymc_query {"query":"skills.status"}` 读本人目录，对应 `/mycli skills mine --json`。当前 `MC_RPG` 回执区分 `available`（职业可用）、`common`（通用）、`learnable`（可学习）和 `skillPoints`。`skills status --json` 可能返回基础成长分页。查单项用 `mymc_query {"query":"skills.info","arguments":["flight"]}`，ID 按目录替换，对应 `/mycli skills info <ID>`；命令入口有疑问时读 `/mycli skills --help` 或 `/mycli capabilities`。不需要把全部技能说明常驻上下文。
 
 独立查询入口为 `mymc_query {"query":"status"}` 与 `mymc_query {"query":"skills.status"}`，不占身体队列。私有 `mcagent:state.profession` 也提供职业、RPG等级/经验、学习点、准备技能和经济观测；原版经验等级另记，经济未就绪不当作余额零。重连、后端加载失败或职业变化后核对新读数，不用历史目录补成当前能力。
 
@@ -22,9 +22,6 @@ Mineflayer 的现有独立施法工具是 `mymc_cast {"spell":"<当前技能ID>"
 
 已学会不等于会在战斗中使用。先按 `skills.info` 核对效果、目标、装备、范围、魔力和冷却，再自主决定用 `mymc_cast` 施放，或用 `mymc_combat_tactic` 的 `spells`/`rules`/`program` 组合已观测技能；未编排的职业技不会自动加入默认咏唱顺序。用 `mymc_combat_tactic {"report":回执编号}` 和现场状态核对真正效果，再保留或修订组合。被动节点无需 prepare/cast；只有发送回执不能当作已命中或已掌握。
 
-可用 `mymc_do` 的 chat 步骤发送查询，例如：
-```json
-{"steps":[{"skill":"chat","text":"/mycli skills mine --json"}]}
-```
+本地 `mymc_skills {"id":"flight"}` 只核对最近观测的资格。赶路也能用 `mymc_query` 现查，不要为只读操作插入聊天步骤或中断身体任务。
 
 技能罗盘是菜单入口，不是可取物容器。无法操作菜单时使用服务端公开的文字命令。施法后分开核对服务端终态与生命、位置、物品等实际变化；失败、未知、已发送和生效分别记录。验证过的经验保存来源、时间、适用条件，未来按需检索。
