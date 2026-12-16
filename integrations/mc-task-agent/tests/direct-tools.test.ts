@@ -208,3 +208,18 @@ test('goal outlines disclose attempt resets only if the installed validator supp
   assert.ok(!outline.validate({revise:body}));
   assert.ok(outline.validate({revise:{...body,restartAttempt:7}}));
 });
+
+test('policy help and deferred discovery advertise only the installed fight modes', () => {
+  const native = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_policy')!;
+  const modes = (native.parameters as { properties: { fight?: { enum: string[] } } }).properties.fight?.enum;
+  const direct = worldTools.find(t => t.name === 'mc_policy')!;
+  const deferred = outlines.get('mc_policy');
+  assert.ok(deferred);
+  for (const tool of [direct, deferred]) {
+    assert.doesNotMatch(tool.description, /no fight key/i);
+    if (modes?.length) assert.ok(tool.description.includes('fight:' + modes.join('|')));
+    else assert.doesNotMatch(tool.description, /\bfight:/);
+    assert.match(tool.description, /fleeHealth:0\.\.20/);
+    assert.match(tool.description, /onHurt:/);
+  }
+});

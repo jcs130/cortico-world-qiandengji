@@ -49,7 +49,12 @@ const detailedToolNames = new Set([
   'mc_goal', 'mc_svc', 'mc_voice', 'mc_tool_help',
 ]);
 
-type OutlineNode = {description?:string; type?:string; properties?:Record<string,OutlineNode>; required?:string[]; items?:OutlineNode};
+type OutlineNode = {description?:string; type?:string; enum?:readonly unknown[]; properties?:Record<string,OutlineNode>; required?:string[]; items?:OutlineNode};
+// Publish only choices actually available from the loaded SDK. Active engagement
+// and reacting after taking damage are different settings.
+const policySchema = MINECRAFT_TOOL_DECLS.find(tool => tool.name === 'mc_policy')?.parameters as OutlineNode | undefined;
+const engagement = policySchema?.properties?.fight?.enum;
+const engagementHint = engagement?.length ? 'fight:' + engagement.join('|') + '. ' : '';
 const goalSchema = MINECRAFT_TOOL_DECLS.find(tool => tool.name === 'mc_goal')?.parameters as OutlineNode | undefined;
 const revisionSchema = goalSchema?.properties?.revise;
 const planGuide = (minecraftClient as {GOAL_PLAN_OUTLINE?:string}).GOAL_PLAN_OUTLINE;
@@ -70,7 +75,7 @@ const discoveryDescriptions: Record<string, string> = {
   mc_analyze: 'Async view, blueprint, battle, diagnose, script (deep JS), status, cancel.',
   mc_options: 'Read intent:inspire for varied activities, explore for frontiers, travel for access.',
   mc_help: 'Action manual for mc_do. {"skill":"use"} or {"skills":["eat","take"]} (max 4), or query alone. {} lists actions. For tool parameters use mc_tool_help with name.',
-  mc_policy: 'Set posture, avoidBlocks/Mobs, noFight, fleeHealth 0..20, onHurt:default|fight|flee|report|ignore. No fight key.',
+  mc_policy: engagementHint + 'onHurt:default|fight|flee|report|ignore. fleeHealth:0..20|default. posture, avoidBlocks/Mobs, noFight.',
   mc_messages: 'List, search or read scoped server/chat history.',
   mc_window: 'Read only. Close via mc_do menu_close.',
 };

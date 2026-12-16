@@ -1456,7 +1456,7 @@
     },
     {
       "name": "mc_policy",
-      "description": "Set posture, avoidBlocks/Mobs, noFight, fleeHealth 0..20, onHurt:default|fight|flee|report|ignore. No fight key. Help: mc_tool_help {\"name\":\"mc_policy\",\"full\":true}.",
+      "description": "fight:auto|armed|off. onHurt:default|fight|flee|report|ignore. fleeHealth:0..20|default. posture, avoidBlocks/Mobs, noFight. Help: mc_tool_help {\"name\":\"mc_policy\",\"full\":true}.",
       "parameters": {
         "type": "object",
         "properties": {
