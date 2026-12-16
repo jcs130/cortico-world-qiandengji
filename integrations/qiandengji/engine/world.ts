@@ -1622,7 +1622,7 @@ protected castSpell(args: Record<string, unknown>): string | ToolOutcome {
         return bot ? { send: command => bot.chat(command), published: command => publishViewerCastCommand(bot, command) } : null;
       },
       log: (name, input, result) => this.toolLog(name, input, result),
-    }, args);
+    }, args, 'structured');
   }
 protected tryAutoSelfHeal(bot: Bot): boolean {
     if (commandPacingWaitMs(bot) > 0 || this.bodyInhibitReason || !this.selfHealAvailable || (bot.health ?? 0) <= 0) return false;
