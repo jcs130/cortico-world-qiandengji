@@ -331,3 +331,52 @@ it('distinguishes the early unbound command reading from the first world sample;
     }
   }
 });
+
+it('keeps the guidance but defers a status poll carrying the same class packet during login',()=>{
+  // The two transports can arrive in either order. The second event retains
+  // the first packet's ready spell and ability list with its *own* timestamp.
+  for(const size of [-1,0,3,12,13,48]){
+    const abilities=size<0?undefined:Array.from({length:size},(_,i)=>({id:'skill_'+i}));
+    const state=new NativeRpgState();
+    expect(state.packet('mcagent:state',packet({...profile,abilities}),at)).toBe(true);
+    const next='2026-10-28T00:00:00.017Z';
+    const guide={step:'survival',reason:'hungry',nextAction:'核实现场',queryOnly:true};
+    expect(state.chat(line({...status,guide}),next)).toBe(true);
+    const sample=state.brief(), view=nativeStateView(sample)!;
+    expect(view.unboundText).toContain('世界未确认');
+    expect(view.unboundText).toContain('MC_RPG status '+next);
+    expect(view.unboundText).toContain(sample.split('\n').at(-1)!);
+    expect(view.unboundText).not.toMatch(/\[RPG |学习点|职业技能现读|arcane_bolt/);
+    expect(view.text).toContain('准备 arcane_bolt');
+    if(size>=0){
+      expect(sample).toContain('职业技能现读] mcagent:state.profession '+at);
+      for(const other of [
+        sample.replace(at,'bad-time'),
+        sample.replace(at,'2026-10-28T00:00:01Z'),
+        sample.replace('职业可用：','职业可用：?'),
+        sample.replace('职业可用：','职业可用：skill_0、未识别；'),
+        sample.replace('职业技能现读','新状态'),
+        sample.replace('职业可用：','职业可用：x\n额外消息'),
+        sample.replace('通用/可学习清单尚未读取','其他规则'),
+        sample.replace('技能 arcane_bolt','技能 arcane_bolt；另有约束'),
+        sample+'\n[额外消息] 不可裁剪',
+      ]){
+        expect(other).not.toEqual(sample);
+        expect(nativeStateView(other)?.unboundText).toBeUndefined();
+      }
+    }
+    expect(state.brief()).toBe(sample);
+  }
+});
+
+it('never hides an unavailable class, a preview or skill details for a previous identity',()=>{
+  const state=new NativeRpgState();
+  state.packet('mcagent:state',packet({...profile,abilities:[{id:'first'}]}),at);
+  state.chat(line({...status,class:'knight',preview:true}),at);
+  const sample=state.brief();
+  expect(sample).toContain('服务端标记预览');
+  expect(sample).not.toContain('first');
+  expect(nativeStateView(sample)?.unboundText).toBeUndefined();
+  state.packet('mcagent:state',packet({available:false,backend:'vortex'}),at);
+  expect(nativeStateView(state.brief())?.unboundText).toBeUndefined();
+});

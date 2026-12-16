@@ -234,20 +234,39 @@ export function readNativeRpgPacket(channel: unknown, data: unknown): NativeRpgP
 const names: Record<string, string> = { none: '未选职业', knight: '骑士', mage: '法师', ranger: '游侠',
   cleric: '牧师', beastmaster: '驯兽师', engineer: '工程师' };
 /** Ephemeral connection-local readings; never load old class/money/mana as current. */
-// Match only the status-only bootstrap shape that brief() itself emits.
+// Match only the bootstrap shapes that brief() itself emits.
 // Any new field, extra line or malformed guide must stay visible for review.
 const PROFILE_SUFFIX='。RPG等级与原版经验等级分别记录；技能资格查 mc_query {"query":"skills.status"}，完整状态查 mc_query {"query":"status"}。';
 const GROWTH_SUFFIX='学习点与天赋点独立；学习候选为空不表示天赋或职业进阶已完成。mc_query skills.tree 读天赋；profession.info 加本人职业ID读成长/进阶条件；单项 skills.info。被动无需施法，按目标选择后才用服务端明确的 learn/进阶入口，回查实际点数和能力。';
 const SUGGESTION='服务端建议数据（沿用本次状态观察时间，未执行）：';
-export function initialCommandSample(lines:string[], head:string):string|undefined {
-  if(lines.length<2 || lines.length>3 || lines.some(x=>x.length>3200 || x.includes('\r')))return;
+const ABILITY_HELP='。mc_skills 读完整列表；mc_query {"query":"skills.info","arguments":["技能ID"]} 查目标/效果/消耗。已学不等于已编排，mc_combat_tactic 可按当前条件组合；发送不等于生效。';
+const PACKET_ONLY='；通用/可学习清单尚未读取';
+
+// A poll and the profession packet may race at login. A same-class poll keeps
+// points, the prepared spell and the earlier packet's abilities. Do not fold a
+// learnt list, a new field, a later reading, a different source or a warning.
+function inheritedAbilities(line:string, at:string):boolean {
+  const end=PACKET_ONLY+ABILITY_HELP;
+  if(!line.endsWith(end))return false;
+  const m=/^\[职业技能现读\] mcagent:state\.profession (\S+?)；职业可用：([\w:、-]+|无)(?:（共([1-9]\d?)项，摘要省略其余）)?$/u.exec(line.slice(0,-end.length));
+  if(!m || !(Date.parse(m[1]!)<=Date.parse(at)))return false;
+  const ids=m[2]==='无'?[]:m[2]!.split('、');
+  if(ids.length>12||new Set(ids).size!==ids.length||!ids.every(id))return false;
+  return !m[3] || (ids.length===12 && Number(m[3])>12 && Number(m[3])<=48);
+}
+
+export function initialCommandSample(lines:string[], head:string, at:string):string|undefined {
+  if(lines.length<2 || lines.length>4 || lines.some(x=>x.length>3200 || x.includes('\r')))return;
   const first=lines[0]!;
-  if(!first.startsWith(head)||!first.endsWith(PROFILE_SUFFIX)||
-      lines[1]!=='[职业成长] 天赋点与天赋树尚未读取。'+GROWTH_SUFFIX)return;
+  if(!first.startsWith(head)||!first.endsWith(PROFILE_SUFFIX))return;
   const facts=first.slice(head.length,-PROFILE_SUFFIX.length);
-  if(!/^职业 [\w\p{Script=Han}:-]{1,64}；RPG战斗等级 \d+，经验 [\d.]+；距下级 [\d.]+；魔力 [\d.]+\/[\d.]+；(?:服务端余额 [\d.]+|经济未就绪或余额未知)$/u.test(facts))return;
-  if(lines.length===2)return '';
-  const notice=lines[2]!;
+  const poll=/^职业 [\w\p{Script=Han}:-]{1,64}；RPG战斗等级 \d+，经验 [\d.]+；距下级 [\d.]+；(?:学习点 \d+；当前准备技能 ([\w:-]{1,64}|未准备)；)?魔力 [\d.]+\/[\d.]+；(?:服务端余额 [\d.]+|经济未就绪或余额未知)$/u.exec(facts);
+  if(!poll || (poll[1] && poll[1]!=='未准备' && !id(poll[1])))return;
+  const growth=poll[1] && inheritedAbilities(lines[1]!,at) ? 2 : 1;
+  if(lines[growth]!=='[职业成长] 天赋点与天赋树尚未读取。'+GROWTH_SUFFIX)return;
+  if(lines.length===growth+1)return '';
+  if(lines.length!==growth+2)return;
+  const notice=lines[growth+1]!;
   if(!notice.startsWith(SUGGESTION))return;
   const encoded=notice.slice(SUGGESTION.length);
   try {
@@ -365,8 +384,8 @@ export class NativeRpgState {
         + '。这是服务器清单；等级和学习点满足不代表已学习，详情与其他条件按 skills.info 回执核对。' : '')
       + (available ? '\n[职业技能现读] ' + current!.source + ' ' + current!.at + '；职业可用：'
         + (available.slice(0, 12).join('、') || '无') + (available.length > 12 ? `（共${available.length}项，摘要省略其余）` : '')
-        + (this.skills ? '；完整清单的原观察时间读 mc_skills' : '；通用/可学习清单尚未读取')
-        + '。mc_skills 读完整列表；mc_query {"query":"skills.info","arguments":["技能ID"]} 查目标/效果/消耗。已学不等于已编排，mc_combat_tactic 可按当前条件组合；发送不等于生效。' : '')
+        + (this.skills ? '；完整清单的原观察时间读 mc_skills' : PACKET_ONLY)
+        + ABILITY_HELP : '')
       + ([...this.details.values()].some(d => d.invocation === 'command') ? '\n已查专用入口（不是 /mycli cast）：'
         + [...this.details.values()].filter(d => d.invocation === 'command').slice(-4).map(d => `${d.id} → ${d.command}（${d.observedAt}）`).join('；') : '')
       + '\n[职业成长] '+(this.talents?`天赋点 ${this.talents.talentPoints}（${this.talents.observedAt}）；已分配 ${Object.values(this.talents.allocated).reduce((n,a)=>n+a.length,0)} 项，目录 ${Object.keys(this.talents.nodes).length} 项。`:'天赋点与天赋树尚未读取。')

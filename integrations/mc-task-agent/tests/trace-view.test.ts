@@ -1098,4 +1098,64 @@ test('command sync on login preserves an unbound warning, not a second current p
   assert.match(render([current]).get(1)??current.text,/职业 测试/);
   const other=event(1,boot,{realm:'server',world:undefined,contextScope:null,serverPack:'none'});
   assert.match(render([other]).get(1)??other.text,/职业 测试/);
+  // A profession packet can land before the login poll resolves. Nothing
+  // from the unbound observation may become the next world's baseline.
+  const overlap=boot.replace('；魔力','；学习点 4；当前准备技能 sample；魔力')
+    .replace('\n[职业成长]', '\n[职业技能现读] mcagent:state.profession 2026-01-01T00:00:00.983Z；职业可用：sample、other；通用/可学习清单尚未读取。mc_skills 读完整列表；mc_query {"query":"skills.info","arguments":["技能ID"]} 查目标/效果/消耗。已学不等于已编排，mc_combat_tactic 可按当前条件组合；发送不等于生效。\n[职业成长]');
+  const mixed=event(3,overlap,{realm:'server',world:undefined,contextScope:null});
+  const snap=scene(4,{nativeRpg:stamp('03'),goals:'keep-goal'});
+  for(const items of [[mixed,snap],[snap,mixed]]){
+    const frozen=JSON.stringify(items);
+    const rendered=render(items,new DisplayedScene());
+    const body=items.map(v=>rendered.has(v.cursor)?rendered.get(v.cursor):v.text).join('\n');
+    assert.equal(body.match(/\[RPG /gu)?.length,1);
+    assert.match(body,/keep-goal/);
+    assert.match(body,/世界未确认/);
+    assert.match(body,/low_health/);
+    assert.doesNotMatch(body,/职业 测试|学习点 4|sample、other/);
+    assert.equal(JSON.stringify(items),frozen);
+  }
+  const onServer=event(5,overlap,{realm:'server',contextScope:'bound'});
+  assert.match(render([onServer]).get(5)??onServer.text,/职业 测试/);
+  const extra=event(6,overlap+'\n[新字段] keep-alarm',{realm:'server',world:undefined,contextScope:null});
+  assert.match(render([extra]).get(6)??extra.text,/keep-alarm/);
+});
+
+test('rows of a personal stash keep their global slot, inventory boundary and sample time across delivery',()=>{
+  const slot=(cursor:number,n:number,patch={},tail='name=- enchants=-')=>({
+    ...event(cursor,'[MC 系统] MC_STASH slot='+n+' id=minecraft:birch_log count=4 '+tail,
+      {systemState:true,nativeType:'mymc.chat',realm:'sample',contextScope:'key',...patch},SYSTEM),
+    ts:'2026-03-01T01:01:01.103+08:00'
+  });
+  const page=[slot(1,55),slot(2,57),slot(3,58),slot(4,59,{},'name=林木 enchants=sample:1,other:2'),slot(5,60)];
+  const text=(arr:typeof page,h=new DisplayedScene())=>{
+    const view=render(arr,h);
+    return arr.map(t=>view.has(t.cursor)?view.get(t.cursor):t.text).join('\n');
+  };
+  const original=JSON.stringify(page);
+  const h=new DisplayedScene();
+  const group=text(page,h);
+  assert.equal(group.match(/个人箱采样/g)?.length,1);
+  assert.match(group,/2026-03-01T01:01:01\+08:00/);
+  assert.match(group,/第2页/);
+  assert.match(group,/非随身/);
+  assert.match(group,/55 birch_log×4/);
+  assert.match(group,/59 birch_log×4 name=林木 enchants=sample:1,other:2/);
+  assert.doesNotMatch(group,/56 birch_log|已取|领取成功/);
+  assert.equal(group.match(/birch_log×4/g)?.length,5);
+  assert.equal(JSON.stringify(page),original);
+  assert.equal(text(page.map(t=>({...t,cursor:t.cursor+10})),h).match(/birch_log×4/g)?.length,5);
+  const next=slot(6,109);
+  assert.match(text([...page,next]),/第3页/);
+  for(const isolated of [slot(6,61,{world:'world:b'}),slot(6,61,{contextScope:'another'}),
+    slot(6,61,{bodyRun:'body-b'}),{...slot(6,61),ts:'2026-03-01T01:01:02.000+08:00'}]){
+    assert.equal(text([...page,isolated]).match(/个人箱采样/g)?.length,2);
+  }
+  for(const raw of [
+    slot(1,0),slot(1,541),slot(1,55,{},'name=- enchants=- tier=rare'),
+    slot(1,55,{serverPack:'none'}),slot(1,55,{systemState:false}),
+    slot(1,55,{contextScope:null,world:undefined}),slot(1,55,{nativeType:'minecraft.event'}),
+    {...slot(1,55),type:'mc-task-agent.chat'}, {...slot(1,55),ts:'unknown'},
+    slot(1,55,{},'name=物品 enchants=a:1\n[额外消息] 保留'),slot(1,55,{},'name=unknown enchants=-…')
+  ])assert.match(text([raw]),/MC_STASH slot=/);
 });

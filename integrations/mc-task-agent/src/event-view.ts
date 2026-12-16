@@ -320,7 +320,8 @@ function render(e:ProjectableEvent,partition:number,live?:DeliveryState):View | 
     }
     const delivery=live && live.source===e.source && live.bodyRun===m.bodyRun && live.world===m.world &&
       live.contextScope===m.contextScope && !!m.bodyRun && !!m.contextScope && !!m.world ? live : undefined;
-    const s=systemStateView(body,delivery) ?? packetView(body);
+    const sampledAt=m.nativeType==='mymc.chat' && m.world && m.contextScope && m.bodyRun && m.realm ? e.ts : undefined;
+    const s=systemStateView(body,delivery,sampledAt) ?? packetView(body);
     if (s) return one(s);
   }
   // Reuse just the scope label for the same producer. All content and

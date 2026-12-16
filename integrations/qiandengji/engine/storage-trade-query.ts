@@ -278,6 +278,28 @@ function stashTable(reply: Readonly<{text:string;textTruncated:boolean;data?:unk
   return {text:reply.text,data:{itemColumns:[...itemColumns],...d,items}};
 }
 
+/** Text-only projection for the legacy burst of one event per personal-stash
+ * slot. Keep each event and its global slot even when it repeats. An unknown
+ * suffix (including item tier), namespace or truncated field stays verbatim. */
+export function sampledStashSlot(text:string, observedAt:string) {
+  if (!text.startsWith('[MC 系统] MC_STASH ') || text.length>480) return;
+  const time=/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,3})?(Z|[+-]\d\d:\d\d)$/u.exec(observedAt);
+  if (!time || !Number.isFinite(Date.parse(observedAt))) return;
+  const native=text.slice('[MC 系统] '.length);
+  const item=itemRow(native,'MC_STASH');
+  if (!item || !integer(item.slot,1) || item.slot>540 || !integer(item.count,1)
+      || typeof item.id!=='string' || !itemId.test(item.id))return;
+  const name=item.displayName??'-', enchant=item.enchantments??'-';
+  if (typeof name!=='string'|| !/^[\p{Script=Han}A-Za-z0-9_.-]{1,64}$/u.test(name)
+    || typeof enchant!=='string'|| !/^(?:-|[a-z_]{1,64}:\d{1,3}(?:,[a-z_]{1,64}:\d{1,3}){0,15})$/u.test(enchant)) return;
+  if (native!=='MC_STASH slot='+item.slot+' id='+item.id+' count='+item.count+' name='+name+' enchants='+enchant)return;
+  const page=Math.ceil(item.slot/54), stamp=time[1]!+time[2]!;
+  const header='[个人箱采样 '+stamp+' 第'+page+'页] 全局槽 minecraft:物品×数量，非随身，仅当时所见';
+  const row=item.slot+' '+item.id.slice('minecraft:'.length)+'×'+item.count
+    +(name==='-'?'':' name='+name)+(enchant==='-'?'':' enchants='+enchant);
+  return {text:header+' · '+row,series:{group:'stash:'+stamp+':'+page,header,row}};
+}
+
 function storage(kind: 'inventory' | 'stash'): ServerQueryDefinition {
   const stash = kind === 'stash';
   return { id: `storage.${kind}`, maxReplyParts: stash ? 54 : 36,

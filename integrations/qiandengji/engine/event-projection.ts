@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { sampledStashSlot } from './storage-trade-query.ts';
 import { initialCommandSample } from './native-rpg.ts';
 
 /** A display projection only. Never infer quest completion, permissions or
@@ -56,7 +57,7 @@ export function nativeStateView(text:string): {key:string;text:string;at?:number
     lines[1]!.startsWith('[职业技能现读] '+state[1]+' '+state[2]+'；职业可用：') &&
     lines[2]!.startsWith('[职业成长] 天赋点与天赋树尚未读取。') &&
     lines.every(line=>line.length<=800 && !line.includes('\r'));
-  const status=state[1]==='MC_RPG status' ? initialCommandSample(lines,state[0]) : undefined;
+  const status=state[1]==='MC_RPG status' ? initialCommandSample(lines,state[0],state[2]!) : undefined;
   return {key:'nativeRpg:profile', text:professionView(text), at:Date.parse(state[2]!),
     ...(bootstrap || status!==undefined
       ? {unboundText:'[职业采样 '+state[1]+' '+state[2]+'] 当时世界未确认，已归档，不作当前依据。'+(status??'')} : {})};
@@ -230,10 +231,11 @@ function offerListing(text:string,occupied:boolean) {
     listing:{id:id!,digest:createHash('sha256').update(text).digest('hex')}}};
 }
 
-export function systemStateView(text:string, delivery?:{readiness:unknown;now:number}): {key?:string;text:string;recap?:string;
-    series?:{group:string;header:string;row:string;repeated:string;
+export function systemStateView(text:string, delivery?:{readiness:unknown;now:number}, sampledAt?:string): {key?:string;text:string;recap?:string;
+    series?:{group:string;header:string;row:string;repeated?:string;
       listing?:{id:string;digest:string};
       index?:{label:string;lookup:string;id:string;bucket:string}}} | null {
+  if (sampledAt && text.startsWith('[MC 系统] MC_STASH ')) return sampledStashSlot(text,sampledAt)??null;
   const occupied=!!delivery && guildOccupied(delivery.readiness,delivery.now);
   if(occupied) {
     if(text==='[MC 系统] /mycli guild engineering <ID> 看步骤与坐标；guild accept <ID> 接单；guild verify 验收；guild claim 交付。')
