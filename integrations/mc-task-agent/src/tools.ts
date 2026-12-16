@@ -48,10 +48,16 @@ const detailedToolNames = new Set([
   'mc_goal', 'mc_svc', 'mc_voice', 'mc_tool_help',
 ]);
 
+type OutlineNode = {type?:string; properties?:Record<string,OutlineNode>; required?:string[]; items?:OutlineNode};
+const goalSchema = MINECRAFT_TOOL_DECLS.find(tool => tool.name === 'mc_goal')?.parameters as OutlineNode | undefined;
+const revisionSchema = goalSchema?.properties?.revise;
+const revisionHint = revisionSchema?.properties?.restartAttempt
+  ? ' Only for a verified new attempt, revise the same slot with target, restartAttempt:true and a new plan. Prior progress does not transfer.'
+  : '';
 const discoveryDescriptions: Record<string, string> = {
-  mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}]}, revise:{slot,expectedRevision,text,plan,reason?}, milestone:{slot,step,judgment}, step starts at 1. Put query results in judgment. Omit evidenceId unless copied from this step’s recorded landmark. '
+  mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason' + (revisionSchema?.required?.includes('reason') ? '' : '?') + '}, milestone:{slot,step,judgment}, step starts at 1. Put query results in judgment. Omit evidenceId unless copied from this step’s recorded landmark. '
     + 'Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot. Recheck to resume:slot. '
-    + 'done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.',
+    + 'done:slot after all milestones. drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.' + revisionHint,
   mc_knowledge: 'source:all searches skills, guides, memories and methods. Details by ID.',
   mc_memory: 'action:"remember" + kind, summary, content, source at top level. summary<=180, content<=6000. action:"revise" needs all four + id+expectedRevision. source:{"kind":"agent_note"} or user_report with speaker+reference or hypothesis. topic only for help.',
   mc_social: 'View/edit contacts, aliases and notes.',
@@ -140,6 +146,20 @@ export const outlines = new Map(worldTools.flatMap(tool => {
   const original = MINECRAFT_TOOL_DECLS.find(item => item.name === tool.name)!;
   const description = tool.description.replace(/ Exact parameter help: mc_tool_help .*$/u, '');
   const outline = deferToolParameters({ ...original, description });
+  // The native validator and exact help keep the complete nested schema. Show
+  // optimistic concurrency and reset fields from the installed SDK even in
+  // deferred presentation. Omitted optional properties must remain legal.
+  if (outline && tool.name === 'mc_goal' && revisionHint) {
+    const slim = outline.parameters as OutlineNode;
+    const revision = (tool.parameters as OutlineNode).properties?.revise;
+    const props = revision?.properties;
+    if (revision && slim.properties?.revise && props?.restartAttempt && props.target && props.plan?.type === 'array') {
+      const fields = new Set([...(revision.required ?? []),'reason','target','restartAttempt']);
+      slim.properties.revise = {type:'object',required:revision.required,
+        properties:Object.fromEntries([...fields].filter(k=>props[k]).map(k=>[k,k==='plan'
+          ? {...props[k],items:{type:'object'}} : props[k]]))};
+    }
+  }
   if (!outline || JSON.stringify(outline.parameters).length + outline.description.length
     >= JSON.stringify(tool.parameters).length + tool.description.length) return [];
   return [[tool.name, outline] as const];

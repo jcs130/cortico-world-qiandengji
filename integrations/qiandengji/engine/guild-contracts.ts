@@ -41,7 +41,9 @@ export function unboundContractTitle(g:ContractPlan){
   if(g.target||g.evidenceScope||g.blueprint||g.siteId||g.projectId||g.structureId||
       g.kind&&!/^(?:quest|task|goal)$/u.test(g.kind)||guildContractGoal(g)||
       /玩家|村民|村庄|托管|私人|私单|\b(?:commission|contract)\b|\b(?:pc|vq)_|@/iu.test(g.text))return;
-  return quotedContract(g)||undefined;
+  // Also observed as "title: ...". The exact prefix must still match a
+  // separately authenticated row or a unique, already-bound board slot.
+  return quotedContract(g)||/^([^:：，,。；;\r\n「」《》“”]{4,64})[：:]\s*\S/u.exec(g.text.trim())?.[1].trim();
 }
 export function matchingContractSlot(g:ContractPlan,others:readonly Slot[]){
   const title=unboundContractTitle(g);

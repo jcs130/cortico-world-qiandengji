@@ -289,6 +289,14 @@ it('replays unbound shorthand goals against the correct slot without binding the
     expect(r.contractDropRejection(draft,1800)).toBeNull();
   }
   expect(duplicateContractAdvice(list)).toContain('#1 v1、#2 v1、#4 v1、#5 v1');
+  const bare={...drafts[0],text:'灯台检查：从东边观察'};
+  expect(engine.extensionGoalAdmission(bare,[original])).toContain('#3 v11');
+  expect(engine.extensionGoalRejection(bare,'done')).toContain('#3 v11');
+  expect(duplicateContractAdvice([bare,original])).toContain('#1 v1');
+  expect(r.contractAdmission(bare,1800)).toContain(item.itemId);
+  expect(r.scope(bare,none,1800)).toBeUndefined();
+  for(const text of ['灯台检查二期：登高','顺便灯台检查：登高','不做灯台检查：登高','灯台检查：村民委托','灯台检查'])
+    expect(matchingContractSlot({text},[original])).toBeUndefined();
   expect(r.contractReminder(list,1800)).toBeUndefined();
   expect(r.contractReminder(drafts,1800)).not.toContain('#1 v1');
   expect(duplicateContractAdvice([original,{...drafts[0],revision:2},{...drafts[1],progress:{current:1}},
