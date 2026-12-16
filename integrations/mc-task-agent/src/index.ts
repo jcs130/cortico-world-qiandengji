@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerOutcome, workerReadFeedback } from './trace.ts';
+import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, archivedMapOutcome, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerOutcome, workerReadFeedback } from './trace.ts';
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -446,6 +446,17 @@ const definition = (hostBody?: HostBody) => ({
         eventObservers: [(event, facts) => {
           if (!current() || event.run !== body.journal.run) return;
           const normalized = hostBody ? hostBodyEvent(event) : packHostEvent(event, serverPack);
+          // Never sample the current scene or reset a live guard for archived body tasks.
+          if (!hostBody && normalized.type==='minecraft.task' && event.contextDelivery==='archive-only') {
+            const taskOutcome=archivedMapOutcome(event,serverPack==='qiandengji'?'mymc':'minecraft');
+            if (!taskOutcome) return;
+            if (active?.admission?.id===taskOutcome.taskId) active.admission=undefined;
+            void worldHost.pushEvent({type:OBSERVATION,ts:event.ts,source:context.id,origin:event.origin,
+              senderKey:context.id,text:'已归档原任务终态。',meta:{scope:instanceScope.scope,priorMap:true,
+                taskOutcome,serverPack,nativeType:event.type,bodyRun:event.run,bodyCursor:event.cursor}},
+              {trigger:'piggyback',deliver:false}).catch(error=>log.warn('Prior map task indexing failed',{error:String(error)}));
+            return;
+          }
           // Generic archive events intentionally bypass minecraftObservation.
           // A verified server receipt still belongs in the causal index. Pass
           // only the outcome to the host journal, never the raw text or a wake.

@@ -92,6 +92,20 @@ export function admissionTrace(name: string, args: Row, reply: Reply, run: strin
   return { ...base, taskId:native.id, ...(submit ? { submitted:true as const, skill:explore ? 'goto' : skills || name } : {}) };
 }
 
+/** Close an old admission in the trace only. Its map cannot be inferred from today's body facts. */
+export function archivedMapOutcome(event: client.EventEnvelope, source: 'mymc' | 'minecraft') {
+  const e=event.execution;
+  if (event.type!==source+'.task' || event.source!==source || event.origin!=='external' ||
+      event.senderKey!=='minecraft' || event.trigger!=='piggyback' || event.contextDelivery!=='archive-only' ||
+      !e?.terminal || e.kind!=='task' || e.goalCompleted!==false || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:[1-9]\d{0,14}$/u.test(e.id) ||
+      event.nativeId!==JSON.stringify(['task',e.id,e.phase]) ||
+      event.meta?.priorMap!==true || event.meta.taskPhase!==e.phase ||
+      event.meta.internalActionReceipt!==true || event.meta.taskSpeechVisibility!=='silent') return;
+  // Never copy receipt text, coordinates, or an inferred goal effect into the next world's journal.
+  const result=executionOutcome(e);
+  if (result) return {taskId:result.taskId,terminalStatus:result.terminalStatus};
+}
+
 export function executionOutcome(native: Reply['execution'], projected?:unknown): Facts | undefined {
   if (!native?.terminal || native.kind === 'observation' || !id(native.id)) return;
   const terminalStatus = ({ completed:'done', partial:'partial', blocked:'blocked', rejected:'failed',
