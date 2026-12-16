@@ -295,7 +295,7 @@ function render(e:ProjectableEvent,partition:number):View | undefined {
   if (e.type===SYSTEM && m.systemState===true && pack) {
     const packet=record(m.systemProjection);
     if(typeof packet.text==='string' && packet.text.length>0 && packet.text.length<=900 &&
-        /^\[MC 系统\] MC_(?:RPG|COMMUNICATION|WAYPOINT_LIST|WAYPOINT_RESULT|PROTECTION|INVENTORY_TIDY) \{/u.test(body)) {
+        /^\[MC 系统\] MC_(?:RPG|COMMUNICATION|WAYPOINT_LIST|WAYPOINT_RESULT|PROTECTION|INVENTORY_TIDY|ARENA_ECONOMY|INVENTORY_BATCH) \{/u.test(body)) {
       return one({text:packet.text,...(typeof packet.key==='string'?{key:packet.key}:{}),
         ...(typeof packet.at==='number'?{at:packet.at}:{})});
     }

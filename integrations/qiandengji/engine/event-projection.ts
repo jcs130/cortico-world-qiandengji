@@ -189,14 +189,66 @@ const plainId=(v:unknown):v is string=>typeof v==='string' && /^[a-zA-Z0-9_:.+-]
 const shortName=(v:unknown):v is string=>typeof v==='string' && v.length>0 && v.length<=48 && !/[\p{Cc}\p{Cf}]/u.test(v);
 const listNumbers=(...values:unknown[])=>values.every(v=>typeof v==='number' && Number.isFinite(v));
 
+// Project individual receipts without merging slots, transaction IDs or page
+// boundaries. The original packet remains in both event ledgers.
+const uuidString=(v:unknown)=>typeof v==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(v);
+const countValue=(v:unknown):v is number=>Number.isSafeInteger(v) && Number(v)>=0;
+const only=(r:object,allowed:string)=>Object.keys(r).every(k=>allowed.split(' ').includes(k));
+
+function recycleView(r:Record<string,unknown>):Display|null {
+  if(r.schemaVersion!==1 || !uuidString(r.requestId) || r.reason!=='ok'||r.success!==true || r.queryOnly!==true
+    || r.pending!==false || r.currency!=='金币' || r.balanceAvailable!==true || !countValue(r.balance)
+    || r.balanceCommand!=='/mycli trade wallet' || r.walletAlias!=='/mycli arena wallet') return null;
+  const common='schemaVersion requestId action queryOnly success reason item quantity balance pending currency balanceAvailable balanceCommand walletAlias';
+  const account=' 余额'+r.balance+'金币，非待对账 #'+r.requestId;
+  if(r.action==='recycle_list_end' && only(r,common+' page pages total') && r.item===null && r.total===r.quantity
+    && countValue(r.total) && countValue(r.page) && r.page>0 && countValue(r.pages) && r.pages>=r.page)
+    return {text:'[回收清单页尾·只读] 页'+r.page+'/'+r.pages+' 总条目'+r.total+account};
+  if(r.action!=='recycle_list' || !only(r,common+' source slot unitPrice') || r.quantity!==0
+    || !countValue(r.slot) || !countValue(r.unitPrice) || !(r.source==='bag' ? r.slot<=35 : r.source==='chest' && r.slot>=1 && r.slot<=540)) return null;
+  const item=r.item as Record<string,unknown>;
+  if(!item || typeof item!=='object' || !only(item,'id quantity name enchantments damage maxDurability remainingDurability componentHash serializedItemBase64')
+    || !plainId(item.id) || !shortName(item.name) || !countValue(item.quantity) || !item.quantity
+    || !countValue(item.damage) || !countValue(item.maxDurability) || !countValue(item.remainingDurability)
+    || item.remainingDurability+item.damage!==item.maxDurability || !Array.isArray(item.enchantments)
+    || typeof item.componentHash!=='string' || !/^[0-9a-f]{64}$/i.test(item.componentHash)
+    || typeof item.serializedItemBase64!=='string' || !/^[a-zA-Z\d+/]+=*$/u.test(item.serializedItemBase64)) return null;
+  const enchants=JSON.stringify(item.enchantments);
+  if(enchants.length>300)return null;
+  return {text:'[回收清单·只读非成交] '+r.source+'槽'+r.slot+' '+item.id+' '+JSON.stringify(item.name)+'×'+item.quantity+
+    ' 耐久'+item.remainingDurability+'/'+item.maxDurability+' 附魔'+enchants+' 参考单价'+r.unitPrice+account+' 组件'+item.componentHash};
+}
+
+function storageMoveView(r:Record<string,unknown>):Display|null {
+  if(!only(r,'action success reason dryRun moved plannedItems freedSlots plannedFreedSlots leftForCapacity leftForUnavailableChest manaSpent quotedMana items schemaVersion playerUuid requestId')
+    || r.schemaVersion!==1 || !uuidString(r.playerUuid) || r.action!=='store' || r.success!==true
+    || ![r.moved,r.plannedItems,r.freedSlots,r.plannedFreedSlots,r.manaSpent,r.quotedMana].every(countValue)
+    || r.leftForCapacity!==0 || r.leftForUnavailableChest!==0 || !r.items || typeof r.items!=='object'||Array.isArray(r.items))return null;
+  const items=Object.entries(r.items);
+  if(items.length>12 || !items.every(([id,n])=>plainId(id)&&countValue(n)&&n>0)
+    || items.reduce((sum,[,n])=>sum+n,0)!==r.plannedItems)return null;
+  const preview=r.dryRun===true && r.reason==='preview' && r.moved===0 && r.freedSlots===0 && r.manaSpent===0;
+  const complete=r.dryRun===false && r.reason==='completed' && uuidString(r.requestId) && r.moved===r.plannedItems && r.moved!==0
+    && r.freedSlots===r.plannedFreedSlots && r.manaSpent===r.quotedMana;
+  const empty=r.dryRun===false && r.reason==='nothing_to_move' && !items.length &&
+    [r.moved,r.freedSlots,r.plannedFreedSlots,r.manaSpent,r.quotedMana].every(n=>n===0);
+  if(!complete && (!(preview || empty) || 'requestId' in r))return null;
+  const who=' @'+r.playerUuid+(complete?' #'+r.requestId:'');
+  if(empty)return {text:'[存箱] 无可转移物品，未移动，未消耗魔力'+who};
+  return {text:(preview?'[存箱预览·未执行] 预计':'[存箱回执] 已存')+r.plannedItems+'件 释放'+r.plannedFreedSlots+
+    '格 魔力消耗'+r.quotedMana+' '+items.map(([id,n])=>id+'×'+n).join(' ')+who};
+}
+
 export function packetView(text:string):Display | null {
   if(text.length>64_000)return null;
-  const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT|MC_PROTECTION|MC_INVENTORY_TIDY) (\{[^\r\n]+\})$/u
+  const m=/^\[MC 系统\] (MC_COMMUNICATION|MC_RPG|MC_WAYPOINT_LIST|MC_WAYPOINT_RESULT|MC_PROTECTION|MC_INVENTORY_TIDY|MC_ARENA_ECONOMY|MC_INVENTORY_BATCH) (\{[^\r\n]+\})$/u
     .exec(text.replace(/ ⟨点击「[^」\n]+」→打开链接 [^\n⟩]+⟩$/u,''));
   if(!m)return null;
   try {
     const packet=JSON.parse(m[2]!);
     if(!packet || packet.error || packet.errors || packet.warning || packet.denied)return null;
+    if(m[1]==='MC_ARENA_ECONOMY')return recycleView(packet);
+    if(m[1]==='MC_INVENTORY_BATCH')return storageMoveView(packet);
     if(m[1]==='MC_INVENTORY_TIDY'){
       const r=packet;
       // Do not conflate an unchanged automatic pass with a successful move,

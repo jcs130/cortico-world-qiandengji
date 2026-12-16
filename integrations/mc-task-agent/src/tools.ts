@@ -104,7 +104,7 @@ const declarations: Array<(typeof MINECRAFT_TOOL_DECLS)[number]> = [
       ...tool, handler: async () => { throw new Error('Metadata only'); },
     });
     return { ...tool, parameters,
-      description: 'Use steps OR standalone explore (direction + distance, or at). Never mix explore with steps/queue. ' + tool.description };
+      description: 'Use steps OR standalone explore {"explore":{"direction":"east","distance":32}}. No steps/queue with explore. ' + tool.description };
   }),
   MESSAGE_TOOL,
   minecraftLifeTool(),

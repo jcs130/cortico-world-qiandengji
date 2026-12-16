@@ -525,3 +525,49 @@ test('a fresh repeated note refusal narrows only two choices and clears with the
   if (!('unavailableNoteChoices' in sdk)) return;
   assert.deepEqual(noteRestriction(f,101),{property:'action',values:['remember','revise']});
 });
+
+test('shortens only verified read-only recycle rows, preserving slots, value, durability and account identity',()=>{
+  const requestId=[8,4,4,4,12].map(n=>'1'.repeat(n)).join('-');
+  const item={id:'minecraft:iron_helmet',quantity:1,name:'头盔',damage:2,maxDurability:65,remainingDurability:63,
+    componentHash:'a'.repeat(64),enchantments:['unbreaking:1'],serializedItemBase64:'YSs='};
+  const sample={schemaVersion:1,requestId,queryOnly:true,success:true,action:'recycle_list',reason:'ok',pending:false,
+    balanceAvailable:true,balance:17,currency:'金币',balanceCommand:'/mycli trade wallet',walletAlias:'/mycli arena wallet',
+    source:'chest',slot:35,unitPrice:7,item,quantity:0};
+  const raw=(v:unknown)=>'[MC 系统] MC_ARENA_ECONOMY '+JSON.stringify(v);
+  const input=raw(sample), e=event(1,input,{systemState:true},SYSTEM);
+  const body=render([e]).get(1)!;
+  assert.ok(body.length<input.length*.6);
+  assert.match(body,/只读非成交.*chest槽35.*iron_helmet.*×1.*63\/65.*unbreaking:1.*参考单价7.*17金币/);
+  assert.ok(body.includes(requestId) && body.includes(item.componentHash));
+  assert.ok(!body.includes(item.serializedItemBase64));
+  assert.ok(e.text.endsWith(input));
+  const {source,slot,unitPrice,...meta}=sample;
+  const end={...meta,action:'recycle_list_end',item:null,page:1,pages:2,quantity:13,total:13};
+  assert.match(render([event(2,raw(end),{systemState:true},SYSTEM)]).get(2)!,/页尾.*1\/2.*13/);
+  const next=event(2,raw({...sample,slot:36}),{systemState:true},SYSTEM);
+  assert.match(render([e,next]).get(2)!,/chest槽36/);
+  for(const patch of [{action:'sell'},{action:'quote'},{success:false},{balance:null},{pending:true},{balanceAvailable:false},
+    {additional:true},{slot:541},{item:{...item,remainingDurability:80}},{queryOnly:false},{requestId:''},{reason:'unknown'}]){
+    assert.deepEqual(projectedSystemPacket(raw({...sample,...patch})),{});
+  }
+  for(const meta of [{serverPack:'none',systemState:true},{serverPack:'qiandengji',systemState:false}]) {
+    const copy=event(3,input,meta,SYSTEM);
+    assert.ok((render([copy]).get(3)??copy.text).includes('serializedItemBase64'));
+  }
+});
+
+test('distinguishes an empty stash operation from a plan, confirmed storage or a partial transfer',()=>{
+  const init={schemaVersion:1,action:'store',success:true,reason:'preview',dryRun:true,playerUuid:[8,4,4,4,12].map(n=>'2'.repeat(n)).join('-'),
+    moved:0,freedSlots:0,manaSpent:0,plannedItems:3,plannedFreedSlots:1,quotedMana:2,leftForCapacity:0,leftForUnavailableChest:0,
+    items:{'minecraft:carrot':3}};
+  const raw=(patch:object)=>'[MC 系统] MC_INVENTORY_BATCH '+JSON.stringify({...init,...patch});
+  const text=(patch:object)=>render([event(1,raw(patch),{systemState:true},SYSTEM)]).get(1)!;
+  assert.match(text({}),/预览·未执行.*预计3件.*1格.*魔力消耗2.*carrot×3/);
+  const done={reason:'completed',dryRun:false,moved:3,freedSlots:1,manaSpent:2,requestId:[8,4,4,4,12].map(n=>'4'.repeat(n)).join('-')};
+  assert.ok(text(done).includes(done.requestId));
+  assert.match(text(done),/已存3件.*carrot×3/);
+  assert.match(text({reason:'nothing_to_move',dryRun:false,items:{},plannedItems:0,plannedFreedSlots:0,quotedMana:0}),/未移动/);
+  for(const patch of [{...done,requestId:null},{requestId:done.requestId},{...done,leftForCapacity:1},{...done,moved:1},{...done,manaSpent:1},{success:false},{action:'clean'},
+    {action:'donate'},{moved:1},{unknown:true},{items:{}},{playerUuid:''},{reason:'completed'}])
+    assert.deepEqual(projectedSystemPacket(raw(patch)),{});
+});

@@ -411,3 +411,11 @@ it('routes only anchored guild reads, without the unsupported JSON flag or any a
   expect(q.matchReply(JSON.stringify({...row,remaining:2}),[],'Sample')).toBeNull();
   expect(board.matchReply(JSON.stringify({type:'MC_MARKET_BOARD',schemaVersion:1,command:'/mycli guild status',nextCommand:'/mycli guild status'}),[],'Sample')).toMatchObject({ok:true,data:{indexOnly:true}});
 });
+
+it('uses a canonical typed balance for the exact read alias, never for quotes or sales',()=>{
+  const definitions=qiandengjiServerQueriesForPlayer();
+  const wallet=definitions.find(d=>d.id==='trade.wallet')!;
+  expect(wallet.command([])).toBe('/mycli arena wallet --json');
+  expect(wallet.commandRoute).toEqual({optionalFormatFlag:'--json',fixedReadAliases:['/mycli trade wallet']});
+  expect(definitions.filter(d=>JSON.stringify(d.commandRoute)?.includes('fixedReadAliases')).map(d=>d.id)).toEqual(['trade.wallet']);
+});

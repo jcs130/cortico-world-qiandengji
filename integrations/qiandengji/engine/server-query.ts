@@ -309,9 +309,11 @@ function guildRead(kind:'status'|'board'):ServerQueryDefinition {
 const optionalFormat=new Set(['journal','guild.exam.promotion','guild.exam.status','guild.exam.info',
   'trial.status','status','skills.status','profession.list','profession.info','profession.status','skills.tree','skills.info',
   'dungeon.status','dungeon.info','dungeon.list','storage.overview','party.status','housing.status',
-  'trade.shop.list','trade.recycle.list','trade.recycle.status','trade.wallet']);
+  'trade.shop.list','trade.recycle.list','trade.recycle.status']);
 function routeRead(query:ServerQueryDefinition){
   if(query.id==='tasks.overview')return {...query,commandRoute:false as const};
+  // Same player account. Keep the canonical typed receipt with pending state.
+  if(query.id==='trade.wallet')return {...query,commandRoute:{optionalFormatFlag:'--json',fixedReadAliases:['/mycli trade wallet']}};
   return optionalFormat.has(query.id)?{...query,commandRoute:{optionalFormatFlag:'--json'}}:query;
 }
 

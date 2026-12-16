@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "mc_do",
-      "description": "Use steps OR standalone explore (direction + distance, or at). Never mix explore with steps/queue. Queue Minecraft actions, get a task ID on acceptance and check the terminal mc-task-agent.evidence event for completion or obstruction. Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. Default submission waits for combat and replaces pending tasks. Use queue:\"now\" for immediate food or escape.…（完整说明与参数：mc_tool_help {\"name\":\"mc_do\"}）",
+      "description": "Use steps OR standalone explore {\"explore\":{\"direction\":\"east\",\"distance\":32}}. No steps/queue with explore. Queue Minecraft actions, get a task ID on acceptance and check the terminal mc-task-agent.evidence event for completion or obstruction. Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. Default submission waits for combat and replaces pending tasks. Use queue:\"now\" for immediate food or escape.…（完整说明与参数：mc_tool_help {\"name\":\"mc_do\"}）",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5485,6 +5485,7 @@
                 "type": "string",
                 "enum": [
                   "dungeon.list",
+                  "trade.recycle.list",
                   "trade.auction.list",
                   "trade.auction.mine"
                 ]
@@ -5537,8 +5538,7 @@
               "query": {
                 "type": "string",
                 "enum": [
-                  "storage.stash",
-                  "trade.recycle.list"
+                  "storage.stash"
                 ]
               },
               "arguments": {
