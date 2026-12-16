@@ -6,6 +6,8 @@ export type ContractGoal = {kind?:string|null;text:string;target?:string|null;at
 type Contract = {
   id:string; run:string; seen:number; started?:number; deadline?:number;
   names:string[]; local?:string; session?:string;
+  /** For planning only. Never grants entry, building rights or completion. */
+  partyObserved?:number;
 };
 const liveStates = new Set(['active','accepted','in_progress','paused','ready_to_claim','ready_to_turn_in','blocked']);
 const validKey = (key:unknown):key is string => typeof key==='string' && /^[\w:.-]{1,100}$/u.test(key);
@@ -135,7 +137,26 @@ export class GuildContracts {
     this.clearActive(now);
     return this.settled;
   }
-  private start(item:Wire,at:number){
+  // The older two-stage journal uses an explicit party condition and arena
+  // command but has no typed partyRequirement. Never match free-form titles.
+  private legacyParty(item:Wire){
+    return item.sourceId==='tm_companion_trial' && item.itemId==='contract:'+item.sourceId &&
+      item.taskKey===item.itemId+':'+item.runId && item.partyRequirement===undefined &&
+      item.companionEligible===undefined && item.sourceState==='active' && item.state==='active' &&
+      item.phase==='active' && item.journalState==='in_progress' && item.readOnly===true && item.available!==false &&
+      item.stage===1 && item.stages===2 && item.remaining===1 && item.progress===0 && item.target===1 &&
+      (item.nextCommand==='/mycli arena start'||item.nextCommand==='/mycli arena status') &&
+      Array.isArray(item.missingConditions) && item.missingConditions.length===1 &&
+      typeof item.missingConditions[0]==='string' &&
+      /^(?:还需\s*1[；;]\s*)?至少[两二2]位队员一起通关第\s*[1-6]\s*层。?(?:（[^（）\n]{1,96}）)*$/u.test(item.missingConditions[0]);
+  }
+  partyPlan(now:number){
+    const row=this.active, seen=row?.partyObserved;
+    if(!row||seen===undefined||now<seen)return;
+    const expiresAt=Math.min(seen+30*60_000,row.deadline??Infinity);
+    if(now<expiresAt)return {id:row.id,run:row.run,seen,expiresAt,recheckOnly:now-seen>=120_000};
+  }
+  private start(item:Wire,at:number,mine=false){
     if(!validKey(item.sourceId)||!validKey(item.runId)||at<this.latest)return;
     const deadline=item.expiresAt??item.deadlineAt;
     if(deadline!==undefined&&deadline!==null&&(!Number.isSafeInteger(deadline)||Number(deadline)<=at))return;
@@ -147,6 +168,7 @@ export class GuildContracts {
     if(!same)this.clearActive();
     this.latest=at;
     this.active={id:item.sourceId,run:item.runId,seen:at,
+      ...(mine&&this.legacyParty(item)?{partyObserved:at}:{}),
       started:Number(item.acceptedAt)||(same?prev.started:undefined),
       deadline:Number(deadline)||(same?prev.deadline:undefined),
       names:[...new Set([...(same?prev.names:[]),...names(item.title)])].slice(0,12),
@@ -168,7 +190,10 @@ export class GuildContracts {
     }
     const row=rows[0];
     if(!row||row.subjectUuid!==undefined&&row.subjectUuid!==v.subjectUuid)return;
-    if(row.runId!==undefined){this.start(row,at);return;}
+    if(row.runId!==undefined){
+      this.start(row,at,fullMine&&v.scope==='self'&&v.readOnly===true&&typeof v.subjectUuid==='string');
+      return;
+    }
     // The daily guild board may attest the owner's contract without a runId.
     // Only use that shape to bind planning to a short-lived local observation.
     // It is neither a server run nor evidence of delivery or building rights.
@@ -203,6 +228,8 @@ export class GuildContracts {
       return;
     }
     const row=this.current(now);
+    if(at>=this.latest&&this.active&&v.sourceId===this.active.id&&
+        (v.runId===undefined||this.active.run===v.runId))delete this.active.partyObserved;
     if(!row||row.id!==v.sourceId||at<row.seen||v.runId!==undefined&&row.run!==v.runId)return;
     if(v.state==='complete'&&!v.runId&&row.run!==row.local&&recent(this.life,now,3000)&&
       Math.abs(at-now)<=5000&&(!row.session||v.sessionId===row.session)&&v.readOnly===false&&
@@ -239,6 +266,10 @@ export class GuildContracts {
       row.names=[...new Set([...row.names,...title])].slice(0,12);
       // A name alone cannot revive a timed-out attempt. A market status
       // also names the task key on the same authenticated connection.
+      if(stage&&text.startsWith('阶段已交付，继续：')&&row.partyObserved!==undefined){
+        delete row.partyObserved;
+        this.latest=now;
+      }
       if(this.current(now))this.latest=row.seen=now;
       this.ready=undefined;return;
     }
@@ -257,13 +288,21 @@ export class GuildContracts {
        v.worldKey!==undefined&&v.worldKey!==world||v.scope!==undefined&&v.scope!=='self')return;
     if(!delivery&&v.type==='MC_MARKET_STATUS'&&v.task===row.id&&v.command==='/mycli guild status'&&
       Number.isSafeInteger(v.progress)&&Number.isSafeInteger(v.target)&&Number(v.target)>0&&
-      (v.runId===undefined||v.runId===row.run))this.latest=row.seen=now;
+      (v.runId===undefined||v.runId===row.run)){
+      this.latest=row.seen=now;
+      if(v.progress===v.target)delete row.partyObserved;
+    }
     if(!this.current(now))return;
     if(!delivery&&v.type==='MC_MARKET_CHECK'){
       this.ready=v.task===row.id&&v.ready===true&&v.phase==='ready_to_submit'&&v.reason==='ready'&&
         (v.runId===undefined||v.runId===row.run)&&
         v.command==='/mycli guild claim'&&Number.isSafeInteger(v.target)&&Number(v.target)>0&&v.progress===v.target
         ?{at:now,amount:Number(v.target)}:undefined;
+      // Readiness supersedes the old prerequisite; it is not settlement.
+      if(this.ready&&row.partyObserved!==undefined){
+        delete row.partyObserved;
+        this.latest=now;
+      }
       return;
     }
     if(!delivery||!this.ready)return;

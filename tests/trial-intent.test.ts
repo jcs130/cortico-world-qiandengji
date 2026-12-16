@@ -1,9 +1,10 @@
 import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterEach,expect,it,vi} from 'vitest';
+import {afterEach,describe,expect,it,vi} from 'vitest';
+import {GuildContracts} from '../integrations/qiandengji/engine/guild-contracts.ts';
 import {Cooperation} from '../integrations/qiandengji/engine/cooperation.ts';
-import {RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
+import {attemptScope,RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 
@@ -465,4 +466,82 @@ it('keeps only a matched waiting draft subject to assembly when the journal is c
   expect(intent.need([{...bound,evidenceScope:undefined},wait],now)?.slots).toEqual([2]);
   expect(intent.need([bound,{...bound,slot:1},wait],now)?.slots).toEqual([2,1]);
   expect(goals).toEqual([bound,wait]);
+});
+
+
+// This older wire shape contains neither a typed partyRequirement nor
+// "试炼" in the goal or condition. The journal, world and run are decisive.
+describe('legacy assembly planning without free-form goal matching',()=>{
+  const run='d552cd99-0162-4c61-93e3-999a011cd411',id='tm_companion_trial';
+  const target='contract:'+id;
+  const goal=()=>({slot:2,status:'active',kind:'guild',target,text:'结伴练习在办，等正式队友。',
+    evidenceScope:attemptScope(world,'contract',id,run),at:Date.now()-30000});
+  const journal=(row={},page={})=>'MC_JOURNAL '+JSON.stringify({
+    schemaVersion:1,type:'journal',scope:'self',readOnly:true,subjectUuid:uuid,filter:'mine',groups:['guild','skills'],
+    page:1,pages:1,pageSize:7,counts:{accepted:1,in_progress:1,paused:0,ready_to_turn_in:0,ready_to_claim:0,blocked:0,closed:0,available:0,sourcesPending:0},
+    items:[{group:'guild',sourceSystem:'contract',itemId:target,sourceId:id,runId:run,taskKey:target+':'+run,
+      state:'active',sourceState:'active',phase:'active',reason:'observed',readOnly:true,title:'临时标题',
+      stage:1,stages:2,progress:0,target:1,remaining:1,journalState:'in_progress',nextCommand:'/mycli arena status',
+      missingConditions:['还需 1；至少两位队员一起通关第 2 层。（从第1层开始）（从第1层开始）'],...row}],...page});
+  it('retains a bound assembly prerequisite through title rewrites without claiming arrival or changing admission',()=>{
+    vi.useFakeTimers();
+    const a=rig(),now=Date.now();
+    a.goals.push(goal());
+    expect(a.w.extensionGoalRequirement(now)).toBeUndefined();
+    a.receive(journal());a.roster();
+    expect(a.w.extensionGoalRequirement(now)).toMatchObject({slots:[2],attempt:goal().evidenceScope,confirmed:2,participationReady:false});
+    expect(a.w.cooperationParty.intent.need(a.goals,now)).toBeUndefined();
+    a.goals[0].text='重新商量下一步';
+    expect(a.w.extensionGoalRequirement(now+119999)).toMatchObject({slots:[2]});
+    expect(a.w.extensionGoalRequirement(now+120000)).toMatchObject({slots:[2],recheckOnly:true});
+    expect(a.w.extensionGoalRequirement(now+1800000)).toBeUndefined();
+    expect(a.bot.chat).not.toHaveBeenCalled();
+  });
+  it('requires a single exact active binding, the correct body scope and a current self entry',()=>{
+    vi.useFakeTimers();const now=Date.now();
+    const first=rig(), {status:_,...implicitActive}=goal();
+    first.goals.push(implicitActive);first.receive(journal());
+    expect(first.w.extensionGoalRequirement(now)).toMatchObject({slots:[2]});
+    for(const patch of [{status:'paused'},{status:'blocked'},{recheckHold:true},{target:'contract:other'},{evidenceScope:undefined},
+      {evidenceScope:attemptScope(world,'contract',id,'other')},{evidenceScope:attemptScope('minecraft:other','contract',id,run)}]){
+      const a=rig();a.goals.push({...goal(),...patch});a.receive(journal());expect(a.w.extensionGoalRequirement(now)).toBeUndefined();
+    }
+    const duplicate=rig();duplicate.goals.push(goal(),{...goal(),slot:3});duplicate.receive(journal());
+    expect(duplicate.w.extensionGoalRequirement(now)).toBeUndefined();
+    for(const [row,page] of [[{}, {subjectUuid:peer}],[{worldKey:'minecraft:other'},{}],[{stage:2},{}],
+      [{sourceId:'else'},{}],[{readOnly:false},{}],[{partyRequirement:'unknown'},{}],[{nextCommand:'/mycli guild claim'},{}],
+      [{remaining:0},{}],[{missingConditions:['无需至少两位队员一起通关第 2 层。']},{}]]){
+      const a=rig();a.goals.push(goal());a.receive(journal(row,page));expect(a.w.extensionGoalRequirement(now)).toBeUndefined();
+    }
+  });
+  it('retires planning-only party cues on an authenticated step advance or readiness without treating it as a reward',()=>{
+    const at=Date.now();
+    const packet={type:'MC_MARKET_CHECK',schemaVersion:1,subjectUuid:uuid,task:id,runId:run,
+      command:'/mycli guild claim',ready:true,phase:'ready_to_submit',reason:'ready',progress:1,target:1};
+    for(const line of ['阶段已交付，继续：临时标题。',JSON.stringify(packet),
+      JSON.stringify({...packet,type:'MC_MARKET_STATUS',command:'/mycli guild status'})]){
+      const c=new GuildContracts(),page=JSON.parse(journal().slice('MC_JOURNAL '.length));
+      c.journal(page,world,at);
+      for(const patch of [{subjectUuid:peer},{runId:'other'},{task:'other'},{worldKey:'minecraft:other'},{progress:0}])
+        c.notice(JSON.stringify({...packet,...patch}),at+10,uuid,world);
+      c.notice('正在进行：临时标题。',at+20,uuid,world);
+      expect(c.partyPlan(at+20)).toMatchObject({id,run});
+      c.notice(line,at+30,uuid,world);
+      c.journal(page,world,at+25);
+      expect(c.partyPlan(at+31)).toBeUndefined();
+      expect(c.current(at+31)).toMatchObject({id,run});
+      expect(c.delivery(goal(),at+31)).toBeUndefined();
+    }
+  });
+  it('expires on the server deadline, settlement, a replacement or a confirmed release',()=>{
+    vi.useFakeTimers();const now=Date.now(),a=rig();a.goals.push(goal());
+    a.receive(journal({expiresAt:now+7000}));expect(a.w.extensionGoalRequirement(now)).toMatchObject({expiresAt:now+7000});
+    expect(a.w.extensionGoalRequirement(now+7000)).toBeUndefined();
+    for(const change of [journal({stage:2}),journal({runId:'new-take',taskKey:target+':new-take'}),
+        journal({journalState:'ready_to_turn_in',remaining:0,progress:1}),'当前没有在办的委托。']){
+      const x=rig();x.goals.push(goal());x.receive(journal({nextCommand:enter}));
+      expect(x.w.extensionGoalRequirement(now)).toMatchObject({slots:[2]});
+      x.receive(change);expect(x.w.extensionGoalRequirement(now)).toBeUndefined();
+    }
+  });
 });

@@ -177,7 +177,26 @@ function offerRouteReview(seen: Map<string, number> | undefined, event: EventEnv
   return true;
 }
 
+// A clock sample is useful to the event ledger. Project it before the host
+// wakes or arms a new scene. Do not infer this from title text, player identity,
+// or a server profile. Older clients emitted timer-only rows with debounce.
+export function isPassiveHudTimer(event: EventEnvelope): boolean {
+  if (event.type !== 'minecraft.event' || event.source !== 'minecraft' || event.origin !== 'external'
+      || event.senderKey !== 'minecraft' || event.execution || event.blobs?.length || event.tags?.length
+      || !event.meta || Object.keys(event.meta).length !== 1 || !event.text.trim()
+      || authenticationCommand.test(event.text)) return false;
+  const bar = event.meta.bossBar;
+  if (!bar || typeof bar !== 'object' || Array.isArray(bar)) return false;
+  const { kind, reason, id } = bar as Record<string,unknown>;
+  if (kind !== 'status' || reason !== 'timer' || !(id === null || typeof id === 'string')
+      || Object.keys(bar).some(k => !['id','reason','kind'].includes(k))) return false;
+  return event.contextDelivery === 'archive-only' && event.trigger === 'piggyback'
+    || event.contextDelivery === 'deliver' && event.trigger === 'debounce';
+}
+
 export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<string, number>, obstacle?: string): Observation | null {
+  if (isPassiveHudTimer(event)) return { type: OBSERVATION, text: bound(event.text, 1000),
+    trigger: 'piggyback', deliver: false };
   if (event.type === 'minecraft.event' && event.contextDelivery === 'archive-only') return null;
   if (event.type === 'minecraft.chat.reply' && event.text.trim()) {
     const archived = event.contextDelivery === 'archive-only';

@@ -415,6 +415,53 @@ test('mc_memory runs on the independent lane without blocking main body turns', 
   }
 });
 
+for (const pack of ['none','qiandengji']) {
+  test('raw HUD timer ticks are archived once without a model wake or a scene on '+pack, async t => {
+    const { world, host } = fixture(t,false,{},pack);
+    const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+    t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+    const push=t.mock.method(host,'pushEvent'), scene=t.mock.method(host,'pushDeferred');
+    await world.start(host);
+    try {
+      const body=connect.mock.calls[0].this as unknown as {journal:{run:string}; options:MinecraftClientOptions};
+      const observe=body.options.eventObservers![0];
+      const source=pack==='none'?'minecraft':'mymc', at=new Date().toISOString();
+      const tick={source,type:source+'.event',origin:'external',senderKey:'minecraft',run:body.journal.run,
+        protocol:'agent-mc/v1',ts:at,cursor:7,text:'[Minecraft] Contest: 8m 59s left',
+        contextDelivery:'archive-only',trigger:'piggyback',
+        meta:{bossBar:{kind:'status',reason:'timer',id:'a'}}} as EventEnvelope;
+      const before=push.mock.callCount(), deferred=scene.mock.callCount();
+      observe(tick,()=>null);
+      const old={...tick,contextDelivery:'deliver' as const,trigger:'debounce' as const,cursor:8};
+      observe(old,()=>null);
+      assert.equal(push.mock.callCount(),before+2);
+      assert.equal(scene.mock.callCount(),deferred);
+      for(const [i,c] of push.mock.calls.slice(-2).entries()) {
+        const [row,opt]=c.arguments;
+        assert.equal(row.ts,at);assert.equal(row.meta?.bodyCursor,7+i);
+        assert.deepEqual(row.meta?.bossBar,tick.meta?.bossBar);
+        assert.match(row.text,/8m 59s left/);
+        assert.deepEqual(opt,{trigger:'piggyback',deliver:false});
+      }
+      observe({...tick,cursor:9,meta:{private:true}},()=>null);
+      assert.equal(push.mock.callCount(),before+2);
+      for(const [i,reason] of ['appeared','progress','deadline','timer-restarted','removed'].entries()) {
+        observe({...old,cursor:10+i,meta:{bossBar:{kind:'status',reason,id:'a'}}},()=>null);
+        assert.equal(push.mock.callCount(),before+3+i);
+        assert.notEqual(push.mock.calls.at(-1)!.arguments[1]?.deliver,false);
+      }
+      for(const patch of [{senderKey:'other'},{trigger:'flush' as const},
+        {meta:{bossBar:{kind:'boss',reason:'timer',id:'a'}}},
+        {meta:{...tick.meta, extra:true}}]) {
+        const n=push.mock.callCount();
+        observe({...old,cursor:100+n,...patch},()=>null);
+        assert.equal(push.mock.callCount(),n+1);
+        assert.notEqual(push.mock.calls.at(-1)!.arguments[1]?.deliver,false);
+      }
+    } finally {await world.stop();}
+  });
+}
+
 test('a native transition delivers the destination key and retries its fresh scene once', async t => {
   const { world, host } = fixture(t);
   const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});

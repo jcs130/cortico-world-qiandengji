@@ -477,6 +477,17 @@ export class RpgProgress {
     if(!bound||this.contracts.canExclude(goal,now))return null;
     return '旧委托是否结束还未核实。查 mc_query {"query":"journal","arguments":["mine"]}，有撤单或不再在办的证据再核对旧槽；暂时做不了用 pause。';
   }
+  /** Require a unique active slot bound to the observed world and attempt. */
+  pendingPartyPlan(goals:readonly (ContractGoal&{slot:number;status?:string;recheckHold?:boolean})[],now=Date.now()){
+    const row=this.contracts.partyPlan(now);
+    if(!row)return;
+    const proof=attemptScope(this.world,'contract',row.id,row.run);
+    const bound=goals.filter(g=>g.target==='contract:'+row.id&&g.evidenceScope===proof);
+    // Newly added slots omit status. A recovered slot on hold is not active.
+    if(bound.length!==1||bound[0].recheckHold||(bound[0].status!==undefined&&bound[0].status!=='active'))return;
+    return {attempt:proof,since:row.seen,expiresAt:row.expiresAt,slots:[bound[0].slot],
+      label:'结伴委托上次要求两位队员',recheckOnly:row.recheckOnly};
+  }
   contractReminder(goals:readonly (ContractGoal&{slot:number;revision?:number})[],now=Date.now()){
     const row=this.contracts.current(now);
     if(!row)return;

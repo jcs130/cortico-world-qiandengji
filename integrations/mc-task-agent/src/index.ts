@@ -16,7 +16,7 @@ import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiand
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, isPassiveHudTimer, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { windowActionError, outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createRecovery } from './recovery.ts';
 import { practiceOptions, practiceTool } from './practice.ts';
@@ -451,7 +451,7 @@ const definition = (hostBody?: HostBody) => ({
           // only the outcome to the host journal, never the raw text or a wake.
           if (serverPack==='qiandengji' && !hostBody && event.type==='mymc.event' && event.source==='mymc'
               && event.origin==='external' && event.senderKey==='minecraft' && !event.execution
-              && event.contextDelivery==='archive-only' && event.trigger==='piggyback') {
+              && event.contextDelivery==='archive-only' && event.trigger==='piggyback' && !isPassiveHudTimer(normalized)) {
             const {receiptSource,companionObservation} = event.meta??{};
             if (receiptSource!=='server-push' && receiptSource!=='explicit-read') return;
             const taskOutcome=companionModeOutcome(companionObservation,event.run)
