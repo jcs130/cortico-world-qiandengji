@@ -499,7 +499,10 @@ describe('legacy assembly planning without free-form goal matching',()=>{
   });
   it('requires a single exact active binding, the correct body scope and a current self entry',()=>{
     vi.useFakeTimers();const now=Date.now();
-    for(const patch of [{status:'paused'},{status:'blocked'},{target:'contract:other'},{evidenceScope:undefined},
+    const first=rig(), {status:_,...implicitActive}=goal();
+    first.goals.push(implicitActive);first.receive(journal());
+    expect(first.w.extensionGoalRequirement(now)).toMatchObject({slots:[2]});
+    for(const patch of [{status:'paused'},{status:'blocked'},{recheckHold:true},{target:'contract:other'},{evidenceScope:undefined},
       {evidenceScope:attemptScope(world,'contract',id,'other')},{evidenceScope:attemptScope('minecraft:other','contract',id,run)}]){
       const a=rig();a.goals.push({...goal(),...patch});a.receive(journal());expect(a.w.extensionGoalRequirement(now)).toBeUndefined();
     }
