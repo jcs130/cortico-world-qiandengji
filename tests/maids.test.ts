@@ -1444,3 +1444,52 @@ it('keeps an unreadable request history intact and allows reads only',async({onT
   expect(rig.chat).not.toHaveBeenCalled();
   expect(readFileSync(file,'utf8')).toBe('corrupt');
 });
+
+it.each(['pending','complete','different-account','new-connection','different-origin'] as const)(
+  'only ends verification for this pending conversation and the departing world (%s)',async mode=>{
+    vi.useFakeTimers();
+    const rig=dialogueFixture(),engine=rig.engine as any;
+    const client=Object.assign(new EventEmitter(),{state:'play'});
+    const bot=Object.assign(new EventEmitter(),rig.bot,{_client:client});
+    engine.bridge.bot=bot;
+    const dispose=installWorldIdentity(bot as never);
+    const from='trial:rooms',to='minecraft:overworld';
+    const announce=(a:string,b:string)=>(QiandengjiEngine.prototype as any).emit.call(engine,
+      'minecraft.event','world switch',true,{meta:{worldTransition:{from:a,to:b}}});
+    try {
+      client.emit('login',{worldState:{name:from}});
+      await rig.start();
+      if(mode==='complete'){
+        rig.set('replied');await rig.read();
+        expect(rig.emit).toHaveBeenCalledTimes(1);
+        rig.emit.mockClear();
+      }
+      announce(from,to); // A claim before the native switch is insufficient.
+      expect(rig.emit).not.toHaveBeenCalled();
+      if(mode==='different-account')bot.player.uuid=id;
+      if(mode==='new-connection')engine.connectionGeneration+=1;
+      client.emit('respawn',{worldState:{name:to}});
+      announce(to,to);
+      expect(rig.emit).not.toHaveBeenCalled();
+      const before=mode==='different-origin'?'trial:other':from;
+      announce(before,to);
+      announce(before,to);
+      await vi.advanceTimersByTimeAsync(240000);
+      expect(rig.send).toHaveBeenCalledTimes(1);
+      expect(rig.port.request).toHaveBeenCalledTimes(mode==='complete'?1:0);
+      expect(rig.emit).toHaveBeenCalledTimes(mode==='pending'?1:0);
+      if(mode==='pending'){
+        expect(rig.emit).toHaveBeenCalledWith('minecraft.event',expect.any(String),false,
+          {deliver:false,trigger:'piggyback',meta:{receiptSource:'scope-ended',companionObservation:{
+            kind:'dialogue-boundary',action:'chat',companionId:id,operationId:'wait-1',status:'unknown',
+            reason:'world_changed',from,to,goalCompleted:false}}});
+        client.emit('respawn',{worldState:{name:from}});
+        engine.observeMaidReply({...rig.packet('wait-1','replied'),action:'chat-result'});
+        expect(await rig.read()).toMatchObject({failed:true,data:{reason:'world_changed',retryAllowed:false}});
+        expect(await rig.start()).toMatchObject({failed:true,data:{reason:'world_changed',retryAllowed:false}});
+        expect(rig.send).toHaveBeenCalledTimes(1);
+        expect(rig.port.request).not.toHaveBeenCalled();
+        expect(rig.emit).toHaveBeenCalledTimes(1);
+      }
+    } finally { dispose();vi.useRealTimers(); }
+  });
