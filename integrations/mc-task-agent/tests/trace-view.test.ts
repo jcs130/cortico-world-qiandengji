@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { requestStateText, noteRestriction, voiceRestriction, admissionTrace, dialogueOutcome, companionModeOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
+import { requestStateText, noteRestriction, voiceRestriction, disclosureSample, admissionTrace, dialogueOutcome, companionModeOutcome, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
 import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
@@ -837,4 +837,30 @@ test('a repeated market instruction requires an exact delivered copy in the same
   assert.ok(take(entry(5,126000,advice+'注意','body-b')).includes(advice+'注意'));
   h.reset();
   assert.ok(take(entry(6,126100,advice+'注意','body-b')).includes(advice+'注意'));
+});
+
+test('layout polling forwards the SDK same-layout marker to the request menu while the consumer retains full data',()=>{
+  const f={code:'same_layout',outcomeKind:'ok_reused',redundantPoll:true};
+  for (const mode of ['scene_graph','camp']){
+    const v={protocol:mode==='camp'?'agent-mc-camp-layout/v1':'agent-mc-scene-graph/v1',origin:[10,64,20],facilities:{count:1}};
+    const copy=structuredClone(v);
+    const g=new ObservationDisclosure();
+    const record=(n:number,data:unknown,opts={})=>g.record(g.epoch,'a',{mode,...opts},data,n);
+    assert.equal(record(0,disclosureSample(v)),false);
+    assert.equal(record(500,disclosureSample(v,f)),false);
+    assert.equal(record(800,disclosureSample(v,f)),true);
+    assert.equal(g.available(900),false);
+    assert.equal(record(1000,disclosureSample(v)),false);
+    assert.equal(g.available(1001),true);
+    assert.equal(record(1100,disclosureSample(v,f)),false);
+    assert.equal(record(1200,disclosureSample(v,f),{detail:'full'}),false);
+    assert.equal(record(1300,disclosureSample(v,f)),false);
+    assert.equal(record(1400,disclosureSample({...v,origin:[10,64,21]},f)),false);
+    assert.equal(disclosureSample(v,f,true),v);
+    assert.equal(disclosureSample(v,{...f,code:'other'}),v);
+    assert.equal(disclosureSample(v,{...f,redundantPoll:false}),v);
+    const other={...v,protocol:'unknown'};
+    assert.equal(disclosureSample(other,f),other);
+    assert.deepEqual(v,copy);
+  }
 });

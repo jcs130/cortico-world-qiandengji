@@ -32,6 +32,15 @@ export function voiceRestriction(facts: unknown, now=Date.now()) {
 export function noteRestriction(facts: unknown, now=Date.now()) {
   return hooks.unavailableNoteChoices?.(row(facts).readiness,now);
 }
+// Layout tools keep the complete data in the SDK and put the verified
+// unchanged bit in feedback. Forward that bit to the same menu policy as
+// other observations. Never derive sameness from prose, coordinates or time.
+export function disclosureSample(data:unknown,feedback?:Feedback,failed=false):unknown {
+  if(failed || feedback?.code!=='same_layout' || feedback.outcomeKind!=='ok_reused' || feedback.redundantPoll!==true) return data;
+  const packet=row(data);
+  if(packet.protocol!=='agent-mc-scene-graph/v1' && packet.protocol!=='agent-mc-camp-layout/v1')return data;
+  return {...packet,query_anchor:packet.origin,status:'unchanged',changed:false};
+}
 export function replyFeedback(reply:Reply & {feedback?:Feedback}) { return reply.feedback; }
 const row = (v: unknown): Row => v && typeof v === 'object' ? v as Row : {};
 const id = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 256 ? v : undefined;

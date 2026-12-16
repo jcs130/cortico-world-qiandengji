@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestStateText, noteRestriction, voiceRestriction, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
+import { requestStateText, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, executionOutcome, dialogueOutcome, companionModeOutcome, workerOutcome, workerReadFeedback } from './trace.ts';
 import { TrackingBarCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -1166,7 +1166,7 @@ const definition = (hostBody?: HostBody) => ({
             // RPC or hold the body to determine whether polling can yield.
             if (ctx.role !== 'main') return outcome;
             if (tool.name === 'mc_observe' && receivedScope?.world
-                && instance.observations.record(readEpoch,JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]),args,reply.data)) {
+                && instance.observations.record(readEpoch,JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]),args,disclosureSample(reply.data,feedback,reply.failed))) {
               return { ...outcome, terminalNoRetry:true as const, text: outcome.text + '\n[现场] 同地重复采样，观察暂收起最多 25 秒。按证据行动或结束本轮，新任务或新消息可提前恢复。' };
             }
             if (tool.name === 'mc_chat' && startingEpoch===instance.chatEpoch && !reply.failed &&
