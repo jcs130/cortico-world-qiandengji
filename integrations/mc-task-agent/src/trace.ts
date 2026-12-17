@@ -85,10 +85,11 @@ export function admissionTrace(name: string, args: Row, reply: Reply, run: strin
   const skills = Array.isArray(args.steps) ? args.steps.slice(0,16).map(s => id(row(s).skill)).filter(Boolean).join(',') : '';
   const explore = name==='mc_do' && !skills && Object.hasOwn(args,'explore')
     && row(reply.data?.exploration).skill==='goto' && native.kind==='task';
-  // Status, cancel, watch and continuation are never the submitting call.
+  // Reading, stopping and validating a program do not submit a body action.
+  // Preserve its local correlation id, but never leave an orphan execution.
   const submit = !reply.failed && f.outcomeKind !== 'ok_reused' && !native.terminal &&
     (native.phase === 'accepted' || native.phase === 'running') &&
-    (name === 'mc_do' || name === 'mc_script' || name === 'mc_task_action' || name === 'mc_body' && args.op === 'act');
+    (name === 'mc_do' || (name === 'mc_script' && args.validate !== true) || name === 'mc_task_action' || name === 'mc_body' && args.op === 'act');
   return { ...base, taskId:native.id, ...(submit ? { submitted:true as const, skill:explore ? 'goto' : skills || name } : {}) };
 }
 
@@ -135,7 +136,9 @@ export function executionOutcome(native: Reply['execution'], projected?:unknown)
     [milestone.slot,milestone.revision,milestone.step].every(v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0)));
   return { taskId:native.id, terminalStatus, ...(skills ? {skill:skills} : {}),
     ...(witnessed?{goalMilestoneAdvanced:milestone.advanced===true}:{}),
-    reason:terminalStatus === 'done' ? null : reason?.slice(0,360) ?? native.phase };
+    reason:terminalStatus === 'done'
+      ? (native.kind==='method' && native.evidence?.code==='work_noop' ? 'work_noop' : null)
+      : reason?.slice(0,360) ?? native.phase };
 }
 
 /** Verified by the server pack at the authenticated receipt boundary. A mode
