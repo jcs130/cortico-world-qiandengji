@@ -136,12 +136,21 @@ export function executionOutcome(native: Reply['execution'], projected?:unknown)
     native.evidence?.code, native.evidence?.reason]
     .find((v):v is string => typeof v === 'string' && v!==native.phase && /^[\w.:-]{1,96}$/u.test(v))
     ?? (approved && typeof shown.detail==='string' && shown.detail.trim() ? shown.detail : undefined);
+  // Preserve the native lifecycle success. Do not train a successful query,
+  // a preview or an identical placement as newly constructed blocks.
+  const buildOnly = steps.length > 0 && steps.every(s=>s.skill==='build' && row(s.observation).kind==='build');
+  const effects = buildOnly ? steps.map(s=>row(s.observation).effect) : [];
+  const noBuild = effects.length > 0 && effects.every(x=>x==='trial'||x==='already_matched');
   const milestone=row(native.evidence?.goalMilestone);
   // A verified subgoal can advance on a partial task. A terminal, a judgment
   // or goalCompleted alone never supplies this label.
   const witnessed = native.kind==='task' && (milestone.advanced===false || (
     milestone.advanced===true && ['position','inventory','block','equipment'].includes(String(milestone.source)) &&
     [milestone.slot,milestone.revision,milestone.step].every(v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0)));
+  if (noBuild && terminalStatus==='done' && !milestone.advanced) return {
+    taskId:native.id, terminalStatus:'partial', skill:skills,
+    goalMilestoneAdvanced:false, reason:effects.every(x=>x==='trial')?'build-preview':'already-satisfied',
+  };
   return { taskId:native.id, terminalStatus, ...(skills ? {skill:skills} : {}),
     ...(witnessed?{goalMilestoneAdvanced:milestone.advanced===true}:{}),
     reason:terminalStatus === 'done'
@@ -247,8 +256,13 @@ export function workerBoundary(status: string, steps: readonly WorkerStepRef[], 
   const error = refused && (status==='blocked'||status==='failed') ? historicalError : undefined;
   return { pending, error };
 }
-export function workerOutcome(attempt: string | undefined, status: string, durationMs?:number, reason?:string): Facts | undefined {
+export function workerOutcome(attempt: string | undefined, status: string, durationMs?:number, reason?:string, initiallyMet=false): Facts | undefined {
   if (!attempt) return;
+  // Verifying a pre-existing condition is a valid state report. It does not
+  // establish progress by the submitted instructions, even on a fresh read.
+  if (initiallyMet && (status === 'reported' || status === 'completed')) {
+    return {taskId:attempt, terminalStatus:'partial', durationMs, reason:'already-satisfied', skill:'mc_worker'};
+  }
   // 'reported' is a model claim without a verified goal predicate.
   const terminalStatus = status === 'completed' ? 'done' : status === 'cancelled' ? 'cancelled'
     : status === 'blocked' ? 'blocked' : ['failed','timed_out'].includes(status) ? 'failed' : 'partial';

@@ -2,6 +2,7 @@ import { personalActivity, personalStart, splitGameSpeech } from './personal-act
 import { runningQueueSubscription, ObservationDisclosure, rotatedRead, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { blockedWorkProjection } from './blocked-work.ts';
+import { blockedIdleDecision, type RecentBlock } from './idle-readiness.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -383,7 +384,8 @@ const definition = (hostBody?: HostBody) => ({
       let offeredChallenge: string | undefined;
       let presenceTransition: { key: string | null; at: number } | undefined;
       const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 10_000, retryAfterCueMs: 20_000,
-        recheckAfterRetryMs: 25_000, maxRechecks: 1 });
+        recheckAfterRetryMs: 25_000, maxRechecks: 3 });
+      let rechecked = false;
       // The pinned baseline predates the bounded refusal recheck. Do not
       // invent a second timer or disturb its movement and human-input resets.
       const refusalPolicy: { noteRefusal?(at:number):void; clearRefusals?():void } =
@@ -394,6 +396,7 @@ const definition = (hostBody?: HostBody) => ({
       let cursorKey: string | undefined;
       const resetIdleClock = () => {
         idleWake.reset();
+        rechecked = false;
         refusedAt = 0;
         idleSinceMs = null;
         anchor = undefined;
@@ -401,12 +404,17 @@ const definition = (hostBody?: HostBody) => ({
       };
       let idleHeld = false;
       let nativeIdleScope: string | undefined;
-      let recentBlock: { id: string; at: number } | undefined;
+      let recentBlock: RecentBlock | undefined;
+      const currentBlock = (now: number) => recentBlock && recentBlock.at <= now
+        && now - recentBlock.at <= 10 * 60_000 ? recentBlock : undefined;
       const observations = new ObservationDisclosure();
       const obstacles = blockedWorkProjection();
       const noteBodyActivity = (terminalAtMs?: number, acceptedId?: string) => {
         observations.reset();
-        if (acceptedId && acceptedId === recentBlock?.id) return;
+        // Queue admission can be followed by an immediate no-op (e.g. an
+        // already satisfied horizontal goto). The live queue suppresses wakes
+        // while busy. Let a verified effect clear the outstanding failure.
+        if (acceptedId && currentBlock(Date.now())) return;
         resetIdleClock();
         idleSinceMs = terminalAtMs ?? null;
         if (acceptedId) idleHeld = false;
@@ -503,12 +511,18 @@ const definition = (hostBody?: HostBody) => ({
             lastScene = undefined;
             noteBodyActivity();
           } else if (transitionResample) rearmTransitionScene(body.status());
-          if (normalized.type === 'minecraft.task' && !idleHeld) {
+          if (normalized.type === 'minecraft.task' && !idleHeld && !normalized.meta?.priorMap && event.contextDelivery !== 'archive-only') {
             const receipt = normalized.execution;
             if (idleTaskEffect(normalized)) noteBodyActivity(Date.now());
-            if (receipt?.terminal && (receipt.phase === 'blocked' || receipt.phase === 'partial')) {
+            if (receipt?.kind === 'task' && receipt.terminal && (receipt.phase === 'blocked' || receipt.phase === 'partial')
+              && !normalized.meta?.workerOwnedExecution && !active?.worker?.ownsExecution(receipt.kind, receipt.id)) {
               const at = Date.parse(event.ts);
-              if (Number.isFinite(at)) recentBlock = { id: receipt.id, at };
+              // Without a measured effect a partial does not supersede the
+              // SDK's last blocked task. Keep the same receipt/time pair.
+              if (Number.isFinite(at) && at <= Date.now() && (!recentBlock || at > recentBlock.at)
+                && (receipt.phase === 'blocked' || !currentBlock(at))) {
+                recentBlock = { id: receipt.id, at, lateCues: currentBlock(at)?.lateCues ?? 0 };
+              }
             }
           }
           const message = minecraftCommunicationEvent(normalized);
@@ -778,14 +792,20 @@ const definition = (hostBody?: HostBody) => ({
           else if (workerActive) idleSinceMs = null;
           return;
         }
-        if (busy) idleSinceMs = null;
+        if (busy) { idleSinceMs = null; rechecked = false; }
         else idleSinceMs ??= native.observedAt;
         const work = currentIdleWork(status.facts, now);
         const meal = work && 'meal' in work && !!work.meal;
-        const block = recentBlock && recentBlock.at <= native.observedAt
-          && native.observedAt - recentBlock.at <= 10 * 60_000 ? recentBlock : undefined;
-        const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck: !!(meal || work?.goal || work?.blockedBuild || block || (hostBody && bodyIntention(status.facts))) });
+        const block = currentBlock(native.observedAt);
+        const decision = !hostBody && block && work ? blockedIdleDecision(status.facts, block) : undefined;
+        const late = rechecked && decision?.late === true;
+        const recheck = rechecked ? late : !!(meal || work?.goal || work?.blockedBuild || block || (hostBody && bodyIntention(status.facts)));
+        const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck });
         if (cue) {
+          if (cue === 'recheck') {
+            if (late && block) block.lateCues++;
+            rechecked = true;
+          }
           const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
           const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
           armScene(scope.world, ts);
@@ -810,7 +830,10 @@ const definition = (hostBody?: HostBody) => ({
           // finish a turn here and let the SDK describe the actual board.
           const parked = !hostBody && !meal && work && 'parked' in work && work.parked;
           if (parked) contextLines.push('若受命停手、约好等人或仅有单次委托已收尾，就 end_turn。其余情况已有足够信息时直接行动，不重查。');
-          else if (!hostBody && !meal && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
+          else if (decision) contextLines.push('原动作已经结束，无需再等它的回执。遵守停手、休息、等人和审批约定。'
+            + '若安全且已获授权，按新证据行动，条件未变就换入口或前置步骤，缺关键事实才查一次。'
+            + (late ? '按实际位置和物资变化验收。若在脱困，只满足水平距离还要核对高度和出口。' : ''));
+          else if (!hostBody && !meal && !block && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
           void worldHost.pushEvent({
             type: OBSERVATION, ts, source: context.id, origin: 'external',
             senderKey: context.id,
@@ -1277,6 +1300,8 @@ const definition = (hostBody?: HostBody) => ({
                 origin.resumable = ['paused', 'waiting_window', 'blocked', 'interrupted'].includes(result.status);
               }
               const rep = result.report;
+              const checks = result.evidence?.observations;
+              const preexisting = checks?.verifiedBy === 'done_checks' && checks.initiallyMet === true;
               const boundary = workerBoundary(result.status, result.steps, rep?.lastError,
                 sameWorld && origin?.run === result.run ? origin.lastRequest : undefined);
               const summary = boundary.pending
@@ -1321,9 +1346,10 @@ const definition = (hostBody?: HostBody) => ({
                   // body's world/run to authenticate a ticket from another session.
                   ...(origin && origin.run === result.run && origin.attempt ? {
                     bodyRun:origin.run, serverPack:instance.serverPack, workerAttempt:origin.attempt,
-                    taskOutcome:workerOutcome(origin.attempt,result.status,rep?.elapsedMs,boundary.error),
+                    taskOutcome:workerOutcome(origin.attempt,result.status,rep?.elapsedMs,boundary.error,preexisting),
                   } : {}),
                   workerStatus: result.status,
+                  ...(preexisting ? {workerInitiallyMet:true} : {}),
                   workerSteps: result.steps.length,
                   ...(rep ? { workerReport: rep } : {}),
                 },

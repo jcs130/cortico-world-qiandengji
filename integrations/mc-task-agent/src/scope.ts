@@ -104,7 +104,7 @@ export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<
   const heading = prefix.length <= 70 ? prefix : '[Minecraft · ' + scope.world?.slice(0,54) + ']';
   return {
     scope: key, goal: (heading + ' ' + (parts.goals || '当前无已核实的登记目标')).slice(0,420 - (pending?.length ?? 0)),
-    receipts: select(parts.construction, parts.rpgProgress, parts.coBuild, parts.queue),
+    receipts: select(parts.goalMaterials, parts.construction, parts.rpgProgress, parts.coBuild, parts.queue),
     blockers: select(parts.lastObstacle),
     pending: select(pending, parts.commitments),
   };
