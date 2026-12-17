@@ -196,6 +196,15 @@ function offerRouteReview(seen: Map<string, number> | undefined, event: EventEnv
   return true;
 }
 
+/** Only a bare, native weather or ambient sound notification can accompany
+ * quiet time. Combat, messages, transitions and arbitrary server text cancel it. */
+export function passiveAmbient(event: EventEnvelope): boolean {
+  if (event.type !== 'minecraft.event' || event.source !== 'minecraft' || event.origin !== 'external'
+    || event.senderKey !== 'minecraft' || event.trigger === 'interrupt' || event.execution || event.blobs?.length
+    || event.tags?.length || Object.keys(event.meta ?? {}).length || event.text.length > 120) return false;
+  return /^(?:天亮了|夜幕降临了,敌对生物会开始出现|开始下雨了|雨停了|[东西南北]{1,2}边有[\p{Script=Han}]{1,12}的动静)。?$/u.test(event.text);
+}
+
 // A clock sample is useful to the event ledger. Project it before the host
 // wakes or arms a new scene. Do not infer this from title text, player identity,
 // or a server profile. Older clients emitted timer-only rows with debounce.

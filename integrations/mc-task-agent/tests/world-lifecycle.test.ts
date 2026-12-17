@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { WorldContext } from 'cortico/world.ts';
-import { MinecraftAgentClient, MinecraftTaskWorker, nullLogger, type EventEnvelope, type MinecraftClientOptions, type WorldRequestFacts } from 'agent-mc-world/client';
+import { IdleReadinessWakePolicy, MinecraftAgentClient, MinecraftTaskWorker, nullLogger, type EventEnvelope, type MinecraftClientOptions, type WorldRequestFacts } from 'agent-mc-world/client';
 import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
 import { MymcWorld } from '#qiandengji';
 import definition from '../src/index.ts';
@@ -1541,4 +1541,43 @@ test('a fresh parked board keeps the explicit wait exit without a generic retry 
       assert.doesNotMatch(event.text,/重新提交|重开|resume|先推进当前目标/);
     }
   }finally{await world.stop()}
+});
+
+for (const board of ['parked','blocked']) test(`independent choice on a ${board} board respects a stop and never sends a task`,async t=>{
+  t.mock.timers.enable({apis:['setInterval','Date'],now:1_000_000});
+  const {world,host}=fixture(t,false);
+  const sdk = 'parkedOpportunity' in IdleReadinessWakePolicy.prototype;
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  const sent=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'stopped'}));
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>({
+    connection:{ready:true},
+    facts:{
+      world:{key:'minecraft:ridge',source:'vanilla-login',dimensionType:'minecraft:overworld'},
+      performanceActivity:{mode:'idle',observedAt:Date.now(),activityId:'idle',scopeId:'native-scope'},
+      idleWork:{sampledAtMs:Date.now(),...(board==='parked'?{parked:{slots:[2],item:'fishing_rod'}}
+        :{obstacle:{slot:2,revision:3,reason:'unverified entrance'}})},
+      readiness:{at:Date.now(),gates:[],...(board==='parked'?{pausedGoalsOnly:true}:{blockedGoalsOnly:[2]})},
+      liveQueue:{observedAt:Date.now(),running:null,waiting:[],hold:null},
+    }
+  }));
+  const push=t.mock.method(host,'pushEvent');
+  const cues=()=>push.mock.calls.map(row=>row.arguments[0]).filter(e=>e.meta?.idleReadinessCue);
+  await world.start(host);
+  try {
+    const tick=(n:number)=>{for(let i=0;i<n;i++)t.mock.timers.tick(5000)};
+    tick(23);
+    assert.equal(cues().length,2);
+    tick(45);
+    assert.deepEqual(cues().map(e=>e.meta?.idleSeconds),sdk?[10,30,120]:[10,30]);
+    if(sdk){
+      assert.deepEqual(cues().filter(e=>e.meta?.independentChoice).map(e=>e.meta?.idleReadinessCue),['retry','recheck']);
+      assert.match(cues()[2].text,board==='parked'?/停手.*等人.*end_turn.*#2.*钓竿/:/停手.*等人.*end_turn.*#2.*受阻/);
+      assert.doesNotMatch(cues()[2].text,/resume|重开|先推进当前目标|inspire/);
+    }
+    assert.equal(sent.mock.callCount(),0);
+    await world.tools().find(item=>item.name==='mc_stop')!.handler({}, {role:'operator',log:host.log});
+    tick(60);
+    assert.equal(cues().length,sdk?3:2);
+  } finally {await world.stop()}
 });
