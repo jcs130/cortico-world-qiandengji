@@ -1191,3 +1191,26 @@ test('script validation is not a body admission and a normal return can still de
   assert.deepEqual(executionOutcome({...e,phase:'completed',terminal:true,evidence:{code:'work_noop'}}),
     {taskId:e.id,terminalStatus:'done',reason:'work_noop'});
 });
+test('binds an in-call method completion only to its proven original invocation',()=>{
+  const reply={text:'ok',execution:{id:'method:17',kind:'method',phase:'blocked',terminal:true,goalCompleted:false,
+    evidence:{localId:17,methodStarted:true}}} as const;
+  const routine={op:'run',id:'camp_torch_patrol'},args={routine,params:{},waitMs:1000};
+  const trace=admissionTrace('mc_script',args,reply,'run');
+  assert.ok('submitted' in trace&&trace.submitted===true);
+  assert.ok('taskId' in trace&&trace.taskId==='method:17');
+  for(const probe of [
+    admissionTrace('mc_script',{runId:17},reply,'run'),
+    admissionTrace('mc_script',{routine:{op:'read',id:'camp_torch_patrol'}},reply,'run'),
+    admissionTrace('mc_script',{...args,validate:true},reply,'run'),
+    admissionTrace('mc_script',{...args,runId:17},reply,'run'),
+    admissionTrace('mc_script',args,{...reply,execution:{...reply.execution,evidence:{localId:17}}},'run'),
+    admissionTrace('mc_script',args,{...reply,execution:{...reply.execution,phase:'validated'}},'run'),
+    admissionTrace('mc_script',args,{...reply,execution:{...reply.execution,phase:'rejected'}},'run'),
+    admissionTrace('mc_do',args,reply,'run'),
+    admissionTrace('mc_script',{...args,stop:true},reply,'run'),
+  ]) assert.ok(!('submitted' in probe)||!probe.submitted);
+  for(const setup of [{code:'return 1'},{native:{}},{procedure:{handle:'x',revision:'z'}}]) {
+    const admitted=admissionTrace('mc_script',setup,{...reply,execution:{...reply.execution,phase:'completed'}},'run');
+    assert.ok('submitted' in admitted&&admitted.submitted===true);
+  }
+});

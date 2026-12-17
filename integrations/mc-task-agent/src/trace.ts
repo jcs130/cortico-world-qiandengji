@@ -87,9 +87,17 @@ export function admissionTrace(name: string, args: Row, reply: Reply, run: strin
     && row(reply.data?.exploration).skill==='goto' && native.kind==='task';
   // Reading, stopping and validating a program do not submit a body action.
   // Preserve its local correlation id, but never leave an orphan execution.
-  const submit = !reply.failed && f.outcomeKind !== 'ok_reused' && !native.terminal &&
-    (native.phase === 'accepted' || native.phase === 'running') &&
+  // A short method may finish during an optional wait. Its terminal event
+  // can precede the tool reply. Link only the original invocation explicitly
+  // attested by the SDK. Status reads must never claim an earlier method.
+  const waitedStart = name === 'mc_script' && native.kind === 'method' && native.terminal === true
+    && row(native.evidence).methodStarted === true
+    && ['completed','blocked','partial','cancelled'].includes(native.phase)
+    && args.validate !== true && args.stop !== true && args.runId === undefined && args.call === undefined
+    && (row(args.routine).op === 'run' || typeof args.code === 'string' || args.native != null || args.procedure != null);
+  const pending = !native.terminal && (native.phase === 'accepted' || native.phase === 'running') &&
     (name === 'mc_do' || (name === 'mc_script' && args.validate !== true) || name === 'mc_task_action' || name === 'mc_body' && args.op === 'act');
+  const submit = !reply.failed && f.outcomeKind !== 'ok_reused' && (pending || waitedStart);
   return { ...base, taskId:native.id, ...(submit ? { submitted:true as const, skill:explore ? 'goto' : skills || name } : {}) };
 }
 
