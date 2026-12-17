@@ -1543,11 +1543,12 @@ test('a fresh parked board keeps the explicit wait exit without a generic retry 
   }finally{await world.stop()}
 });
 
-for (const board of ['parked','blocked']) test(`independent choice on a ${board} board respects a stop and never sends a task`,async t=>{
+for (const board of ['parked','blocked']) for(const pastBlock of [false,true])
+test(`independent choice on a ${board} board (previous block=${pastBlock}) respects a stop and never sends a task`,async t=>{
   t.mock.timers.enable({apis:['setInterval','Date'],now:1_000_000});
   const {world,host}=fixture(t,false);
   const sdk = 'parkedOpportunity' in IdleReadinessWakePolicy.prototype;
-  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  const connect=t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
   t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
   const sent=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({text:'stopped'}));
   t.mock.method(MinecraftAgentClient.prototype,'status',()=>({
@@ -1566,10 +1567,20 @@ for (const board of ['parked','blocked']) test(`independent choice on a ${board}
   await world.start(host);
   try {
     const tick=(n:number)=>{for(let i=0;i<n;i++)t.mock.timers.tick(5000)};
+    if(pastBlock){
+      const body=connect.mock.calls[0].this as unknown as { journal:{run:string}; options:MinecraftClientOptions; status():{facts:WorldRequestFacts} };
+      body.options.eventObservers![0]({
+        type:'minecraft.task',text:'blocked',source:'minecraft',origin:'external',
+        ts:new Date().toISOString(),run:body.journal.run,cursor:1,
+        execution:{id:'prior:8',kind:'task',terminal:true,phase:'blocked',goalCompleted:false},
+      },()=>body.status().facts);
+    }
     tick(23);
-    assert.equal(cues().length,2);
+    assert.equal(cues().length,!sdk && pastBlock ? 3 : 2);
     tick(45);
-    assert.deepEqual(cues().map(e=>e.meta?.idleSeconds),sdk?[10,30,120]:[10,30]);
+    const expected=sdk?[10,30,120]:pastBlock?[10,30,55]:[10,30];
+    assert.deepEqual(cues().map(e=>e.meta?.idleSeconds),expected);
+    if(pastBlock)assert.match(cues()[1].text,/prior:8/);
     if(sdk){
       assert.deepEqual(cues().filter(e=>e.meta?.independentChoice).map(e=>e.meta?.idleReadinessCue),['retry','recheck']);
       assert.match(cues()[2].text,board==='parked'?/停手.*等人.*end_turn.*#2.*钓竿/:/停手.*等人.*end_turn.*#2.*受阻/);
@@ -1578,6 +1589,6 @@ for (const board of ['parked','blocked']) test(`independent choice on a ${board}
     assert.equal(sent.mock.callCount(),0);
     await world.tools().find(item=>item.name==='mc_stop')!.handler({}, {role:'operator',log:host.log});
     tick(60);
-    assert.equal(cues().length,sdk?3:2);
+    assert.equal(cues().length,expected.length);
   } finally {await world.stop()}
 });

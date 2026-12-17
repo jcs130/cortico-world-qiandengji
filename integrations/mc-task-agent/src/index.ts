@@ -805,9 +805,12 @@ const definition = (hostBody?: HostBody) => ({
         const policy = idleWake as IdleReadinessWakePolicy & {
           parkedOpportunity?(facts: typeof status.facts, now: number, explore: boolean): { advice: string; due: boolean } | undefined;
         };
-        const alternative = !rechecked && !hostBody && work && !block && !boat && !cursor && !busy
+        // A past terminal receipt is diagnostic, not ownership of an idle body.
+        // The SDK checks current blockers and agreements. Keep the old receipt
+        // for context but don't spend this board's one later cue prematurely.
+        const alternative = !rechecked && !hostBody && work && !boat && !cursor && !busy
           ? policy.parkedOpportunity?.(status.facts, now, !!decisions) : undefined;
-        const recheck = rechecked ? late : !!(alternative?.due || meal || work?.goal || work?.blockedBuild || block || (hostBody && bodyIntention(status.facts)));
+        const recheck = rechecked ? late : !!(alternative?.due || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
         const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck });
         if (cue) {
           if (cue === 'recheck') {
