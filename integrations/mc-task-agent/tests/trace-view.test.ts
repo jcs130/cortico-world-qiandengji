@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { requestStateText, requestBodyState, noteRestriction, voiceRestriction, disclosureSample, admissionTrace, dialogueOutcome, companionModeOutcome, companionRecallRefusal, executionOutcome, workerOutcome, workerReadFeedback } from '../src/trace.ts';
+import { requestStateText, requestBodyState, noteRestriction, voiceRestriction, disclosureSample, admissionTrace, dialogueOutcome, companionModeOutcome, companionRecallRefusal, executionOutcome, workerBoundary, workerOutcome, workerReadFeedback } from '../src/trace.ts';
 import { DisplayedScene, projectedSystemPacket, projectMinecraftBatch as render, type ProjectableEvent } from '../src/event-view.ts';
 import { formatSceneUpdate, SNAPSHOT, SYSTEM, OBSERVATION, EVIDENCE } from '../src/observation.ts';
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
@@ -1213,4 +1213,31 @@ test('binds an in-call method completion only to its proven original invocation'
     const admitted=admissionTrace('mc_script',setup,{...reply,execution:{...reply.execution,phase:'completed'}},'run');
     assert.ok('submitted' in admitted&&admitted.submitted===true);
   }
+});
+
+test('a finished wait is not an earlier error or the original body terminal', () => {
+  const stale = 'mc_do: earlier argument rejection';
+  for (const status of ['waiting_window','interrupted','paused','limit','reported','completed','cancelled','timed_out']) {
+    const outcome=workerOutcome('attempt',status,100,stale);
+    assert.equal(outcome?.reason,status);
+    assert.equal(outcome?.taskId,'attempt');
+  }
+  assert.equal(workerOutcome('attempt','waiting_window',80,stale)?.terminalStatus,'partial');
+  assert.equal(workerOutcome('attempt','blocked',80,stale)?.reason,stale);
+  assert.equal(workerOutcome(undefined,'waiting_window',80,stale),undefined);
+});
+
+test('worker admission remains unsettled, while only a final step rejection supports the error label',()=>{
+  const refused={requestId:'r',returned:true,failed:true};
+  const active={requestId:'a',returned:true,requiresBody:true,execution:{terminal:false,kind:'task',phase:'accepted'}};
+  assert.deepEqual(workerBoundary('waiting_window',[refused,active],'old','a'),{pending:true,error:undefined});
+  assert.deepEqual(workerBoundary('waiting_window',[refused,{...active,requiresBody:false}],'old','a'),{pending:false,error:undefined});
+  assert.deepEqual(workerBoundary('waiting_window',[refused,{...active,execution:{...active.execution,kind:'observation'}}],'old','a'),{pending:false,error:undefined});
+  assert.deepEqual(workerBoundary('blocked',[refused,{requestId:'b',returned:true}],'old','b'),{pending:false,error:undefined});
+  assert.deepEqual(workerBoundary('blocked',[refused],'last','r'),{pending:false,error:'last'});
+  assert.deepEqual(workerBoundary('blocked',[],'old','r'),{pending:false,error:undefined});
+  assert.equal(workerBoundary('failed',[{...active,execution:{...active.execution,terminal:true,phase:'blocked'}}],'last','a').error,'last');
+  assert.equal(workerBoundary('failed',[refused],'old','other').error,undefined);
+  assert.equal(workerBoundary('failed',[refused],'old').error,undefined);
+  assert.equal(workerBoundary('waiting_window',[active],'old','other').pending,false);
 });

@@ -234,10 +234,25 @@ export function workerReadFeedback(res:unknown,action:unknown){
   if(reply.failed===true&&f.code==='worker_busy'&&f.outcomeKind==='fail_busy'&&f.terminalNoRetry===true)
     return {terminalNoRetry:true as const,trace:{outcomeKind:'fail_busy' as const,code:'worker_busy'}};
 }
+// Worker reports cover a whole ticket, possibly across several attempts.
+// Only the last returned step can substantiate an error for this boundary.
+type WorkerStepRef = { requestId?:string; returned:boolean; failed?:boolean; requiresBody?:boolean;
+  execution?:{terminal:boolean;phase:string;kind:string} };
+export function workerBoundary(status: string, steps: readonly WorkerStepRef[], historicalError?: string, currentRequest?: string) {
+  const last=steps.at(-1);
+  if (!currentRequest || last?.requestId !== currentRequest) return {pending:false,error:undefined};
+  const pending = status==='waiting_window' && !!last?.returned && last.requiresBody !== false
+    && !last.failed && last.execution?.terminal===false && last.execution.kind!=='observation';
+  const refused = last?.returned && (last.failed || last.execution?.phase==='blocked' || last.execution?.phase==='rejected');
+  const error = refused && (status==='blocked'||status==='failed') ? historicalError : undefined;
+  return { pending, error };
+}
 export function workerOutcome(attempt: string | undefined, status: string, durationMs?:number, reason?:string): Facts | undefined {
   if (!attempt) return;
   // 'reported' is a model claim without a verified goal predicate.
   const terminalStatus = status === 'completed' ? 'done' : status === 'cancelled' ? 'cancelled'
     : status === 'blocked' ? 'blocked' : ['failed','timed_out'].includes(status) ? 'failed' : 'partial';
-  return {taskId:attempt, terminalStatus, durationMs, reason:reason?.slice(0,360) || status, skill:'mc_worker'};
+  // A wait/turn budget, cancellation or success says nothing about a past failed step.
+  const detail=(status==='failed'||status==='blocked') ? reason?.slice(0,360) : undefined;
+  return {taskId:attempt, terminalStatus, durationMs, reason:detail || status, skill:'mc_worker'};
 }

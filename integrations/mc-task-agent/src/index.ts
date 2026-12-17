@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, archivedMapOutcome, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerOutcome, workerReadFeedback, connectionRefusal } from './trace.ts';
+import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, archivedMapOutcome, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerBoundary, workerOutcome, workerReadFeedback, connectionRefusal } from './trace.ts';
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -235,7 +235,7 @@ const definition = (hostBody?: HostBody) => ({
       combatDriver?: HostCombatDriver | null;
       worker?: MinecraftTaskWorker;
       foreground: ForegroundAdmission;
-      workerOrigin?: { attempt?: string; id: string; run: string; goal: string; scope: MinecraftScope; boundary?: string; resumable?: boolean };
+      workerOrigin?: { attempt?: string; lastRequest?: string; id: string; run: string; goal: string; scope: MinecraftScope; boundary?: string; resumable?: boolean };
       workerHost?: Parameters<World['start']>[0];
       desktopStore?: EventStoreReader;
       activityTimer?: NodeJS.Timeout;
@@ -643,7 +643,12 @@ const definition = (hostBody?: HostBody) => ({
             return;
           }
           if (event.type !== 'minecraft.task_agent.progress') return;
-          const meta = event.meta as { stage?: string; step?: { tool?: string; failed?: boolean; execution?: { phase?: string } }; stepCount?: number; steered?: string };
+          const meta = event.meta as { stage?: string; step?: { requestId?: string; tool?: string; failed?: boolean; execution?: { phase?: string } }; stepCount?: number; steered?: string };
+          // An accepted resume replaces workerOrigin. A stored step from a previous
+          // window is not evidence of a fresh request on this attempt.
+          const currentAttempt = instance.workerOrigin;
+          if (currentAttempt?.id === event.taskId && currentAttempt.run === event.bodyRun
+              && typeof meta.step?.requestId === 'string' && meta.step.requestId) currentAttempt.lastRequest = meta.step.requestId;
           const isMilestone = (meta.stage === 'terminal' || (meta.stage === 'returned' && !meta.step?.execution))
             && typeof meta.stepCount === 'number' && meta.stepCount > 0 && meta.stepCount % 4 === 0;
           if (!isMilestone && !meta.steered) return;
@@ -1271,11 +1276,15 @@ const definition = (hostBody?: HostBody) => ({
               if (sameWorld && origin && origin.run === result.run) {
                 origin.resumable = ['paused', 'waiting_window', 'blocked', 'interrupted'].includes(result.status);
               }
-              const summary = result.summary.replace(/\s+/gu, ' ').slice(0, 420);
               const rep = result.report;
+              const boundary = workerBoundary(result.status, result.steps, rep?.lastError,
+                sameWorld && origin?.run === result.run ? origin.lastRequest : undefined);
+              const summary = boundary.pending
+                ? '这次等待已结束，原动作尚无终态，不能当作失败。等原回执或先核对原动作，不重复发起。'
+                : result.summary.replace(/\s+/gu, ' ').slice(0, 420);
               const lines: string[] = [];
               const stepStat = rep
-                ? `${rep.stepsSucceeded}成功/${rep.stepsFailed}失败，耗时${Math.round(rep.elapsedMs / 1000)}s`
+                ? `累计${rep.stepsSucceeded}成功/${rep.stepsFailed}失败，本次${Math.round(rep.elapsedMs / 1000)}s`
                 : `${result.steps.length} 步`;
               lines.push(`[MC 执行 Worker 结束] 我这次尝试的结果：${result.status}（${stepStat}，目标是否达成要看实测）`);
               if (rep?.startPos && rep?.endPos) {
@@ -1292,10 +1301,10 @@ const definition = (hostBody?: HostBody) => ({
               if (rep?.finalScratchpad && !summary.includes(rep.finalScratchpad.slice(0, 40))) {
                 lines.push(`遗留便签: ${rep.finalScratchpad.slice(0, 220)}`);
               }
-              if (rep?.lastError && result.status !== 'completed' && result.status !== 'reported' && result.status !== 'paused' && result.status !== 'waiting_window') {
-                lines.push(`末次受阻: ${rep.lastError}`);
-              }
-              if (result.status === 'paused' || result.status === 'waiting_window' || result.status === 'interrupted') {
+              if (boundary.error) lines.push(`末次受阻: ${boundary.error}`);
+              if (boundary.pending) {
+                lines.push(`断点已保留，核对后按原编号 ${id} 续做。`);
+              } else if (result.status === 'paused' || result.status === 'waiting_window' || result.status === 'interrupted') {
                 lines.push(`断点已保留：可调用 mc_worker {"action":"resume","id":"${id}"} 接着推进（无需重开）。`);
               }
               void instance.workerHost.pushEvent({
@@ -1312,7 +1321,7 @@ const definition = (hostBody?: HostBody) => ({
                   // body's world/run to authenticate a ticket from another session.
                   ...(origin && origin.run === result.run && origin.attempt ? {
                     bodyRun:origin.run, serverPack:instance.serverPack, workerAttempt:origin.attempt,
-                    taskOutcome:workerOutcome(origin.attempt,result.status,rep?.elapsedMs,rep?.lastError),
+                    taskOutcome:workerOutcome(origin.attempt,result.status,rep?.elapsedMs,boundary.error),
                   } : {}),
                   workerStatus: result.status,
                   workerSteps: result.steps.length,
