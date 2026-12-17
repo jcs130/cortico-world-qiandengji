@@ -9,6 +9,8 @@ describe('server pack evidence for optional offline training triage',()=>{
     expect(QIANDENGJI_PACK_TOOLS).not.toContain('mc_maids');
     expect(rules.tools).toContain('mc_maids');
     expect(rules.tools).not.toContain('mc_do');
+    expect(rules.taskTransport).toEqual({source:'mymc',tool:'mymc_do'});
+    expect(rules.tools).not.toContain(rules.taskTransport.tool);
     expect(rules.commandRoots).toContain('mycli');
     expect(rules.commandRoots).not.toContain('warp');
     expect(rules.failureCodes).toContain('CAST_COOLDOWN');
