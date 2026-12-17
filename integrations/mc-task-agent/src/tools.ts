@@ -60,6 +60,8 @@ const revisionSchema = goalSchema?.properties?.revise;
 const goalCheck = goalSchema?.properties?.add?.properties?.plan?.items?.properties?.verify;
 const gearHint = goalCheck?.anyOf?.some(probe => probe.properties?.source?.enum?.includes('equipment'))
   ? ' Verify worn items with equipment(slot,item).' : '';
+// The current SDK provides both standalone examples. Older releases only advertise direction.
+const explorationGuide = (minecraftClient as {EXPLORATION_ACTION_OUTLINE?:string}).EXPLORATION_ACTION_OUTLINE;
 const planGuide = (minecraftClient as {GOAL_PLAN_OUTLINE?:string}).GOAL_PLAN_OUTLINE;
 const revisionHint = revisionSchema?.properties?.restartAttempt
   ? ' Verified new attempt only: revise same slot with target, restartAttempt:true and new plan. Progress resets.'
@@ -128,7 +130,7 @@ const declarations: Array<(typeof MINECRAFT_TOOL_DECLS)[number]> = [
       ...tool, handler: async () => { throw new Error('Metadata only'); },
     });
     return { ...tool, parameters,
-      description: 'Use steps with skill. No steps[i].queue. Or standalone explore {"explore":{"direction":"east","distance":32}} 顶层，勿放步骤或加 queue。定点 explore 只传 at。' + tool.description };
+      description: (explorationGuide ?? 'Use steps with skill. No steps[i].queue. Or standalone explore {"explore":{"direction":"east","distance":32}} 顶层，勿放步骤或加 queue。定点 explore 只传 at。') + tool.description };
   }),
   MESSAGE_TOOL,
   minecraftLifeTool(),
@@ -140,7 +142,7 @@ export const worldTools = declarations.map(({ name, description, parameters, tag
   // keeping required fields, enums, array shapes, and key safety hints inline.
   const limits = detailedToolNames.has(name)
     ? {
-        descriptionChars: name === 'mc_goal' ? 780 : 600,
+        descriptionChars: name === 'mc_goal' ? 780 : name === 'mc_do' && explorationGuide ? 620 : 600,
         parameterChars: denseCompactNames.has(name) ? 0 : 240,
         ...(['mc_do', 'mc_scout'].includes(name) ? { signatureChars: 800 } : {}),
       }
