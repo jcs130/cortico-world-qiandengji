@@ -17,7 +17,7 @@ import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiand
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, isPassiveHudTimer, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, isPassiveHudTimer, passiveAmbient, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { windowActionError, outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createRecovery } from './recovery.ts';
 import { practiceOptions, practiceTool } from './practice.ts';
@@ -574,6 +574,7 @@ const definition = (hostBody?: HostBody) => ({
               senderKey: presence?.account ?? observation.senderKey ?? context.id,
               text: withScopePrefix(scope, `${observation.text}${applied ? "\n[恢复方法] "+applied.text : ""}${greeting ? '这是可见的近场相遇，安全时可以主动简短打招呼。' : ''}`),
               meta: { ...scope, ...observation.meta, ...(applied ? { recoveryProbe:applied } : {}), contextScope: contextScopeKey(scope), ...(transition ? { worldTransition: transition } : {}),
+                ...(observation.type === OBSERVATION && passiveAmbient(normalized) ? { passiveAmbient: true } : {}),
                 ...(presence ? { playerPresence: { ...presence, ...(greeting ? { greetingOpportunity: true } : {}) } } : {}),
                 ...(workerOwned ? { workerOwnedExecution: true } : {}),
                 ...(taskOutcome ? { taskOutcome } : {}),
@@ -799,7 +800,14 @@ const definition = (hostBody?: HostBody) => ({
         const block = currentBlock(native.observedAt);
         const decision = !hostBody && block && work ? blockedIdleDecision(status.facts, block) : undefined;
         const late = rechecked && decision?.late === true;
-        const recheck = rechecked ? late : !!(meal || work?.goal || work?.blockedBuild || block || (hostBody && bodyIntention(status.facts)));
+        // Older SDKs omit parkedOpportunity. A pause by itself never buys
+        // another wake. Leave authorization, stops and worker ownership here.
+        const policy = idleWake as IdleReadinessWakePolicy & {
+          parkedOpportunity?(facts: typeof status.facts, now: number, explore: boolean): { advice: string; due: boolean } | undefined;
+        };
+        const alternative = !rechecked && !hostBody && work && !block && !boat && !cursor && !busy
+          ? policy.parkedOpportunity?.(status.facts, now, !!decisions) : undefined;
+        const recheck = rechecked ? late : !!(alternative?.due || meal || work?.goal || work?.blockedBuild || block || (hostBody && bodyIntention(status.facts)));
         const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck });
         if (cue) {
           if (cue === 'recheck') {
@@ -809,7 +817,7 @@ const definition = (hostBody?: HostBody) => ({
           const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
           const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
           armScene(scope.world, ts);
-          const contextLines = describeIdleWork(work);
+          const contextLines = alternative && cue !== 'initial' ? [] : describeIdleWork(work);
           if (!busy && refusedAt && now >= refusedAt && now - refusedAt < 90_000) {
             contextLines.push('上一条主动消息未发出，别反复喊话。若需要同伴，按正式名单和实际位置判断下一步；暂时无法会合就保留约定，先做一件可独立推进的事。');
             refusedAt = 0;
@@ -829,7 +837,11 @@ const definition = (hostBody?: HostBody) => ({
           // Parked goals are not assignments. Keep the host-specific way to
           // finish a turn here and let the SDK describe the actual board.
           const parked = !hostBody && !meal && work && 'parked' in work && work.parked;
-          if (parked) contextLines.push('若受命停手、约好等人或仅有单次委托已收尾，就 end_turn。其余情况已有足够信息时直接行动，不重查。');
+          if (alternative && cue !== 'initial') {
+            contextLines.push('若受命停手、休息、等人或只有已结束的单次委托，仍按约定 end_turn。'
+              + '有持续自主权限且没有这些约定时，按现场做一件能验收的事。观察和记笔记没有推进身体。'
+              + alternative.advice + '也可按现场另选目标，信息足够就直接行动。');
+          } else if (parked) contextLines.push('若受命停手、约好等人或仅有单次委托已收尾，就 end_turn。其余情况已有足够信息时直接行动，不重查。');
           else if (decision) contextLines.push('原动作已经结束，无需再等它的回执。遵守停手、休息、等人和审批约定。'
             + '若安全且已获授权，按新证据行动，条件未变就换入口或前置步骤，缺关键事实才查一次。'
             + (late ? '按实际位置和物资变化验收。若在脱困，只满足水平距离还要核对高度和出口。' : ''));
@@ -839,7 +851,7 @@ const definition = (hostBody?: HostBody) => ({
             senderKey: context.id,
             text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
               ...contextLines].join('\n'),
-            meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds, serverPack, bodyRun: body.journal.run },
+            meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds, ...(alternative && cue !== 'initial' ? { independentChoice: true } : {}), serverPack, bodyRun: body.journal.run },
           }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
         }
       };

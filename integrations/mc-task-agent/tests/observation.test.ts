@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EventEnvelope } from 'agent-mc-world/client';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, currentSceneParts, formatSceneUpdate, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, scopedPlayerPresence, SYSTEM, takeNearbyGreeting } from '../src/observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, currentSceneParts, formatSceneUpdate, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, passiveAmbient, scopedPlayerPresence, SYSTEM, takeNearbyGreeting } from '../src/observation.ts';
 
 
 const now = '2026-11-30T06:00:00.000Z';
@@ -442,4 +442,14 @@ test('verified material readings and cell units reach bounded projections withou
   assert(!JSON.stringify(body).includes('not-for-speech'));
   assert.match(view({mode:'manual',effect:'placed',project:{outsideCells:9}}).text,/图外目标9格/);
   assert.doesNotMatch(view({mode:'blueprint',effect:'blocked',project:{matchedAfter:'99',totalCells:9}}).text,/对上/);
+});
+
+test('only bare native ambient cues can accompany quiet time', () => {
+  const e = event('minecraft.event', { senderKey:'minecraft',text:'天亮了。' });
+  assert.equal(passiveAmbient(e),true);
+  assert.equal(passiveAmbient({...e,text:'西北边有僵尸的动静。'}),true);
+  for (const patch of [{origin:'internal'}, {senderKey:'another'}, {trigger:'interrupt'},
+    {text:'正在交战'}, {meta:{worldTransition:true}}, {type:'minecraft.chat'}] as Partial<EventEnvelope>[]) {
+    assert.equal(passiveAmbient({...e,...patch}),false);
+  }
 });
