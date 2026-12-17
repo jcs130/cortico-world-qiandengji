@@ -62,3 +62,10 @@ test('deduplicates minor movement and timestamps while retaining proximity, acti
   const update=formatSceneUpdate('a',{...jitter,place:'东边 4.1 格有 Alex',queue:'任务#2 已跑1s',nativeRpg:'state.x 2026-12-12T10:44:26.000Z 余额 120'},last,5000);
   assert.ok(update?.text.includes('4.1')&&update.text.includes('任务#2')&&update.text.includes('120'));
 });
+
+test('handoff keeps the live material readout before older job wording and drops it across a missing scope',()=>{
+  const scope={scope:'mc:abc',scopeLabel:'A',world:'minecraft:custom'};
+  const parts={goals:'gather torches',goalMaterials:'torch 16/4 已够',construction:'survey'};
+  assert.deepEqual(currentHandoff(scope,parts).receipts,['torch 16/4 已够','survey']);
+  assert.deepEqual(currentHandoff(undefined,parts).receipts,[]);
+});

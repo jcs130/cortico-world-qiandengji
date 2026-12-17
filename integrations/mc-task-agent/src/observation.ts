@@ -102,6 +102,25 @@ function bound(text: string, max: number): string {
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
 }
 
+/** Keep actor, site IDs and coordinates out of the speech projection. */
+function buildReading(value:unknown):string|undefined {
+  if (!value || typeof value!=='object') return;
+  const b=value as Record<string,unknown>;
+  if (b.kind!=='build') return;
+  if (b.effect==='trial') return '仅试算，未施工';
+  if (b.effect==='already_matched') return '原格已符合，新增0格';
+  if (!b.project || typeof b.project!=='object') return;
+  const p=b.project as Record<string,unknown>;
+  const count=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=1_000_000;
+  if (b.mode==='manual'&&count(p.outsideCells)&&p.outsideCells>0)
+    return '图外目标'+p.outsideCells+'格，勿计主体';
+  if (b.mode==='blueprint'&&count(p.matchedAfter)&&count(p.totalCells)&&p.totalCells>0&&p.matchedAfter<=p.totalCells) {
+    const delta=count(p.matchedBefore)&&p.matchedBefore<=p.totalCells&&p.matchedDelta===p.matchedAfter-p.matchedBefore
+      ? '，净变化'+p.matchedDelta+'格' : '，增量未核实';
+    return '对上'+p.matchedAfter+'/'+p.totalCells+'格，余'+(p.totalCells-p.matchedAfter)+'格'+delta;
+  }
+}
+
 function terminalEffect(effect: unknown): { changed: Partial<Record<typeof EFFECT_CHANGE_KEYS[number], boolean>> } | undefined {
   if (typeof effect !== 'object' || effect === null || !('schema' in effect)
     || effect.schema !== 'agent-mc-observed-effect/v1' || !('changed' in effect)) return undefined;
@@ -240,7 +259,9 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
     const { id, kind, phase, evidence } = event.execution;
     const stepViews = Array.isArray(evidence?.steps) ? evidence.steps.slice(0, 8).flatMap(step => {
       if (typeof step?.skill !== 'string' || !/^[a-z_]+$/u.test(step.skill) || typeof step.outcome !== 'string') return [];
+      const measured = step.skill==='build' ? buildReading(step.observation) : undefined;
       const summary = { skill: step.skill, outcome: bound(step.outcome, 32),
+        ...(measured ? { measured } : {}),
         ...(typeof step.decision?.reason === 'string' && /^[\w-]{1,60}$/u.test(step.decision.reason)
           ? { reason: step.decision.reason } : {}),
         ...(typeof step.detail?.text === 'string' && !/chat|say|command|voice/u.test(step.skill)
@@ -313,6 +334,10 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
   const sampledAt = facts?.decisionStability?.sampledAtMs ?? facts?.decision?.sampledAtMs;
   if (sampledAt === undefined || !Number.isFinite(sampledAt) || sampledAt < after) return null;
   const parts = facts?.parts?.filter(part => SCENE_PARTS.has(part.key) && part.text.trim()) ?? [];
+  // Deliver a changed verified threshold ahead of lengthy descriptions. Keep
+  // spans in the same order for downstream bounded snapshot consumers.
+  const priority=(p:typeof parts[number])=>p.key==='goalMaterials'&&p.text.startsWith('当前已满足 ')?0:1;
+  parts.sort((a,b)=>priority(a)-priority(b));
   const map: Record<string, string> = {};
   const partLimit = (key: string) =>
     key === 'rpgProgress' ? 500 : key === 'coBuild' ? 360 : key === 'construction' ? 380 : key === 'nativeRpg' ? 650

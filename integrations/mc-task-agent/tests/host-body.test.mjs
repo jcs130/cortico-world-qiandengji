@@ -463,12 +463,22 @@ test('mc_worker validates, reports, verifies, cancels and reads the original tic
     CORTICO_MINECRAFT_WORKER_URL: 'https://fixture.invalid/v1' })[name] ?? '';
   const world = f.open();
   let hold = false;
+  let moveOnFinish = false;
   const called = Promise.withResolvers();
   t.mock.method(globalThis, 'fetch', async (_url, { body, signal }) => {
     const tools = JSON.parse(body).tools.map(t => t.name);
     assert.ok(tools.includes('mc_body') && !tools.includes('mc_do'));
     assert.equal(tools.includes('mc_memory'), world.tools().some(t => t.name === 'mc_memory'));
     assert.ok(!tools.includes('mc_review_view'));
+    if (moveOnFinish) {
+      // Reaching a new location must be distinguishable from verifying
+      // the spawn point. Publish the new sample before the finish check.
+      moveOnFinish = false;
+      const sample = await f.binding.adapter.snapshot();
+      f.binding.adapter.snapshot = async () => ({ ...sample, sampledAt: new Date().toISOString(),
+        position: { ...sample.position, x: 4 } });
+      await f.call(world, 'mc_body', { op: 'observe' });
+    }
     if (hold) {
       called.resolve();
       return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
@@ -488,7 +498,20 @@ test('mc_worker validates, reports, verifies, cancels and reads the original tic
     };
     const unverified = await start('worker-001', []);
     assert.equal((await ticket('wait', unverified)).status, 'reported');
-    const verified = await start('worker-002', [reached]);
+    const baseline = await start('worker-already', [reached]);
+    assert.equal((await ticket('wait', baseline)).status, 'completed');
+    await setImmediate();
+    const prior = f.events.find(({event}) => event.meta?.workerTaskId === baseline.id && event.meta.taskOutcome)?.event.meta;
+    assert.ok(prior);
+    if (prior.workerInitiallyMet) {
+      assert.equal(prior.taskOutcome.terminalStatus, 'partial');
+      assert.equal(prior.taskOutcome.reason, 'already-satisfied');
+    } else {
+      // Older SDKs cannot distinguish a previous match.
+      assert.equal(prior.taskOutcome.terminalStatus, 'done');
+    }
+    moveOnFinish = true;
+    const verified = await start('worker-002', [{...reached, at:[4,64,2]}]);
     assert.equal((await ticket('wait', verified)).status, 'completed');
     await setImmediate();
     assert.ok(f.events.some(({ event, options }) => event.meta?.workerTaskId === verified.id

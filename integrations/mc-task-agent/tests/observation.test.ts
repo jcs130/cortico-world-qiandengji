@@ -426,3 +426,20 @@ test('archives reconnect chatter without dropping recovery and projects due site
     parts:[{key:'occupiedSites',text:'dungeon.status camp'}]} as unknown as Parameters<typeof currentSceneParts>[0], 10);
   assert.equal(scene?.occupiedSites,'dungeon.status camp');
 });
+
+test('verified material readings and cell units reach bounded projections without leaking raw site data',()=>{
+  const parts=currentSceneParts({decisionStability:{sampledAtMs:10},parts:[
+    {key:'goals',text:'old material list'},{key:'goalMaterials',text:'当前已满足 火把 16/4'},
+  ]} as any,5)!;
+  assert.equal(Object.keys(parts)[0],'goalMaterials');
+  const view=(observation:object)=>minecraftObservation(event('minecraft.task',{execution:{
+    kind:'task',id:'t:1',phase:'partial',terminal:true,goalCompleted:false,evidence:{
+      steps:[{skill:'build',outcome:'partial',detail:{text:'还有84步'},observation:{kind:'build',...observation}}]},
+  }}))!;
+  const body=JSON.parse(view({mode:'blueprint',effect:'readback',project:{
+    matchedBefore:405,matchedAfter:403,totalCells:576,matchedDelta:-2,key:'not-for-speech'}}).text);
+  assert.equal(body.steps[0].measured,'对上403/576格，余173格，净变化-2格');
+  assert(!JSON.stringify(body).includes('not-for-speech'));
+  assert.match(view({mode:'manual',effect:'placed',project:{outsideCells:9}}).text,/图外目标9格/);
+  assert.doesNotMatch(view({mode:'blueprint',effect:'blocked',project:{matchedAfter:'99',totalCells:9}}).text,/对上/);
+});

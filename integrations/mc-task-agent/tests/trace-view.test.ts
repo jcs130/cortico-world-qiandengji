@@ -1241,3 +1241,24 @@ test('worker admission remains unsettled, while only a final step rejection supp
   assert.equal(workerBoundary('failed',[refused],'old').error,undefined);
   assert.equal(workerBoundary('waiting_window',[active],'old','other').pending,false);
 });
+
+test('a state check that was already true is not proof of new worker progress', () => {
+  for (const status of ['completed','reported']) {
+    assert.deepEqual(workerOutcome('a',status,43,'old failure',true),{
+      taskId:'a',durationMs:43,reason:'already-satisfied',skill:'mc_worker',terminalStatus:'partial',
+    });
+  }
+  assert.equal(workerOutcome('a','completed',43)?.terminalStatus,'done');
+  assert.equal(workerOutcome('a','blocked',43,'blocked',true)?.terminalStatus,'blocked');
+  assert.equal(workerOutcome('a','cancelled',43,undefined,true)?.terminalStatus,'cancelled');
+  assert.equal(workerOutcome(undefined,'completed',43,undefined,true),undefined);
+});
+
+test('completed inspections or already-matching builds are not physical construction credit',()=>{
+  const receipt=(...effects:string[])=>executionOutcome({kind:'task',id:'body:1',phase:'completed',terminal:true,
+    goalCompleted:false,evidence:{steps:effects.map(effect=>({skill:'build',outcome:'ok',observation:{kind:'build',effect}}))}});
+  assert.equal(receipt('trial')?.reason,'build-preview');
+  assert.equal(receipt('already_matched','trial')?.terminalStatus,'partial');
+  assert.equal(receipt('already_matched')?.reason,'already-satisfied');
+  assert.equal(receipt('already_matched','placed')?.terminalStatus,'done');
+});

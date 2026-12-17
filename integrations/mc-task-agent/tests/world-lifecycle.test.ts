@@ -823,6 +823,61 @@ test('retains idle continuation after a read-only response, caps follow-up, and 
   }
 });
 
+test('an unresolved failure gets two late decisions, preserving the clock across no-op travel and end_turn', async t => {
+  const at = 5_000_000;
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: at });
+  const { world, host } = fixture(t);
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const call = t.mock.method(MinecraftAgentClient.prototype, 'call', async () => ({ text: 'accepted',
+    execution: { kind: 'task', id: 'run:43', phase: 'accepted', terminal: false, goalCompleted: false } }));
+  const facts = (): WorldRequestFacts & { readiness: unknown } => ({
+    text: '', snapshotTypes: [],
+    world: { schema: 'agent-mc-world-identity/v1', key: 'ridge', uuid: null, instanceId: null, dimensionType: 'overworld',
+      source: 'vanilla-login', revision: 1, observedAt: null },
+    liveQueue: { observedAt: Date.now(), running: null, waiting: [], hold: null },
+    readiness: { at: Date.now(), gates: [], ...(Date.now() >= at + 60_000 ? {afterBlock:{slot:2, at:at - 2}} : {}) },
+    performanceActivity: { mode: 'idle', observedAt: Date.now(), activityId:'idle', scopeId:'ridge' },
+    idleWork: { sampledAtMs: Date.now(), goal: { slot: 2, revision: 3, text:'修箭楼', next:'回到地面', completed:0, total:2 } },
+  });
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready:true }, facts:facts() }));
+  const push = t.mock.method(host, 'pushEvent');
+  const cues = () => push.mock.calls.map(row => row.arguments[0]).filter(e => e.meta?.idleReadinessCue);
+  const tick = (seconds:number) => { for (let i = 0; i < seconds; i += 5) t.mock.timers.tick(5000); };
+  await world.start(host);
+  try {
+    const body = connect.mock.calls[0].this as unknown as { journal:{run:string}; options:MinecraftClientOptions };
+    const report = (id:number, phase:string, moved = false) => body.options.eventObservers![0]({
+      source:'minecraft', type:'minecraft.task', origin:'external', text:'receipt', ts:new Date().toISOString(),
+      run:body.journal.run, cursor:id,
+      meta: phase === 'blocked' ? {repeatFailure:{scope:'target',attempts:2,observation:'unchanged'}} : {},
+      execution: { id:'run:' + id, kind:'task', terminal:true, phase, goalCompleted:false,
+        evidence: {steps: phase === 'blocked' ? [{skill:'collect',outcome:'fail'}] : [{skill:'goto',outcome:'ok',
+          observedEffect:{schema:'agent-mc-observed-effect/v1',changed:{position:moved}}}]} },
+    } as EventEnvelope, facts);
+    report(42, 'blocked');
+    tick(55);
+    assert.deepEqual(cues().map(e => e.meta?.idleSeconds), [10,30,55]);
+    world.onTurnEnded?.();
+    tick(45);
+    const go = world.tools().find(item => item.name === 'mc_do')!;
+    await go.handler({steps:[{skill:'goto',at:[9,4]}]}, {role:'main',log:host.log});
+    report(43, 'completed');
+    tick(10);
+    report(44, 'partial');
+    tick(130);
+    assert.deepEqual(cues().map(e => e.meta?.idleSeconds), [10,30,55,120,240]);
+    assert.match(cues()[3].text, /run:42[\s\S]*无需再等[\s\S]*停手[\s\S]*水平距离/);
+    tick(395);
+    assert.equal(cues().length, 5);
+    assert.equal(call.mock.callCount(), 1);
+    report(45, 'completed', true);
+    tick(15);
+    assert.equal(cues().at(-1)?.meta?.idleReadinessCue, 'initial');
+    assert.doesNotMatch(cues().at(-1)!.text, /run:42|无需再等/);
+  } finally { await world.stop(); }
+});
+
 test('a same-connection native world change clears the earlier blocked cue', async t => {
   const now = 5_000_000;
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now });

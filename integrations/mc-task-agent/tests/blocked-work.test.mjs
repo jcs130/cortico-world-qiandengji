@@ -2,7 +2,37 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as sdk from 'agent-mc-world/client';
 import { blockedWorkProjection } from '../src/blocked-work.ts';
+import { blockedIdleDecision } from '../src/idle-readiness.ts';
 import { minecraftObservation } from '../src/observation.ts';
+
+test('late recovery requires one fresh safe sample with an SDK-confirmed unresolved action and an open goal', () => {
+  const now = 700_000, at = now - 120_000;
+  const block = {id:'run:42',at,lateCues:0};
+  const facts = {
+    performanceActivity:{mode:'idle',observedAt:now},
+    liveQueue:{observedAt:now,hold:null,running:null,waiting:[]},
+    idleWork:{sampledAtMs:now,goal:{slot:2}},
+    readiness:{at:now,afterBlock:{slot:2,at}},
+  };
+  const late = overrides => blockedIdleDecision({...facts,...overrides},block)?.late === true;
+  assert.equal(late(),true);
+  assert.equal(late({readiness:undefined}),false);
+  assert.equal(late({liveQueue:undefined}),false);
+  for (const guard of [{at:now-1}, {afterBlock:{slot:3,at}}, {afterBlock:{slot:2,at:at-60_000}},
+    {afterBlock:undefined}, {pausedGoalsOnly:true}, {blockedGoalsOnly:[2]}, {collaboration:{phase:'waiting'}},
+    {meal:{pending:true}}, {commandBusy:true}, {windowId:0}, {submerged:{}}, {engaging:'zombie'}, {escaping:true}]) {
+    assert.equal(late({readiness:{...facts.readiness,...guard}}),false,JSON.stringify(guard));
+  }
+  for (const guard of [{observedAt:now-1},{running:{id:43}},{waiting:[{id:43}]},{hold:'player'}]) {
+    assert.equal(late({liveQueue:{...facts.liveQueue,...guard}}),false);
+  }
+  for (const guard of [{sampledAtMs:now-1},{parked:{slots:[2]}},{goal:undefined},{meal:{pending:true}}]) {
+    assert.equal(late({idleWork:{...facts.idleWork,...guard}}),false);
+  }
+  assert.equal(late({performanceActivity:{mode:'busy',observedAt:now}}),false);
+  block.lateCues = 1;
+  assert.equal(late(),false);
+});
 
 test('only current work receives bounded recovery advice on the existing task receipt', () => {
   const recovery = blockedWorkProjection();
