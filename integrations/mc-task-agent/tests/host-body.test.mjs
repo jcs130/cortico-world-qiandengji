@@ -493,6 +493,20 @@ test('mc_worker validates, reports, verifies, cancels and reads the original tic
     await setImmediate();
     assert.ok(f.events.some(({ event, options }) => event.meta?.workerTaskId === verified.id
       && event.meta.workerStatus === 'completed' && options?.deliver !== false));
+    for (const [handle, status] of [[verified,'done'],[unverified,'partial']]) {
+      const records=f.events.map(({event})=>event.meta).filter(meta=>meta?.workerTaskId===handle.id);
+      const accepted=records.find(meta=>meta.workerPhase==='accepted');
+      const result=records.find(meta=>meta.taskOutcome);
+      assert.equal(accepted.bodyRun,handle.run);
+      assert.match(accepted.workerAttempt,/^worker:[a-f0-9]{64}$/);
+      assert.equal(result.workerAttempt,accepted.workerAttempt);
+      assert.equal(result.taskOutcome.taskId,accepted.workerAttempt);
+      assert.equal(result.taskOutcome.terminalStatus,status);
+      assert.equal(result.bodyRun,handle.run);
+      assert.equal(result.serverPack,accepted.serverPack);
+      assert.ok(['none','qiandengji'].includes(result.serverPack));
+      assert.equal(result.contextScope,accepted.contextScope);
+    }
     const identity = f.binding.adapter.identity;
     f.binding.adapter.identity = () => ({ ...identity(), world: { ...identity().world, worldKey: null } });
     const unscoped = await start('worker-unknown-level', []);

@@ -11,7 +11,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, archivedMapOutcome, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerOutcome, workerReadFeedback } from './trace.ts';
+import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, archivedMapOutcome, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerOutcome, workerReadFeedback, connectionRefusal } from './trace.ts';
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -636,7 +636,9 @@ const definition = (hostBody?: HostBody) => ({
               origin: 'external',
               senderKey: context.id,
               text: withScopePrefix(scope, `[正在做任务] 我${meta.resumed ? '接着做' : '开始尝试'}「${goalText}」。这只是计划，结果还没确认。`),
-              meta: { ...scope, contextScope: contextScopeKey(scope), workerTaskId: event.taskId, workerPhase: meta.resumed ? 'resumed' : 'accepted' },
+              meta: { ...scope, contextScope: contextScopeKey(scope), workerTaskId: event.taskId,
+                bodyRun:event.bodyRun, serverPack, workerAttempt:instance.workerOrigin.attempt,
+                workerPhase: meta.resumed ? 'resumed' : 'accepted' },
             }, { trigger: 'piggyback' }).catch(() => {});
             return;
           }
@@ -659,7 +661,9 @@ const definition = (hostBody?: HostBody) => ({
             origin: 'external',
             senderKey: context.id,
             text: withScopePrefix(scope, msg),
-            meta: { ...scope, contextScope: contextScopeKey(scope), workerTaskId: event.taskId, workerProgressStep: meta.stepCount, workerLastTool: meta.step?.tool, workerLastPhase: meta.step?.execution?.phase, workerLastFailed: meta.step?.failed },
+            meta: { ...scope, contextScope: contextScopeKey(scope), workerTaskId: event.taskId,
+              ...(instance.workerOrigin.run===event.bodyRun ? {bodyRun:event.bodyRun, serverPack, workerAttempt:instance.workerOrigin.attempt} : {}),
+              workerProgressStep: meta.stepCount, workerLastTool: meta.step?.tool, workerLastPhase: meta.step?.execution?.phase, workerLastFailed: meta.step?.failed },
           }, meta.steered ? { trigger: 'piggyback' } : { trigger: 'piggyback', deliver: false }).catch(() => {});
         },
       }) : undefined;
@@ -1072,8 +1076,8 @@ const definition = (hostBody?: HostBody) => ({
             parameters: outlines.get(tool.name)!.parameters,
           } : {}),
           async handler(args, ctx) {
-            if (!instance || !active) return { text: 'Minecraft World is not connected.', failed: true };
-            if (instance !== active) return { text: 'Minecraft connection changed. Recheck the current scene.', failed: true };
+            if (!instance || !active) return connectionRefusal('offline');
+            if (instance !== active) return connectionRefusal('stale');
             const connection = qdj ? instance.body.status().connection : undefined;
             // No heartbeat (e.g. an expired proxy sample) is not evidence of an auth failure.
             if ((qdj && !connection) || (connection && !connection.ready && (connection.phase === 'connecting' || connection.phase === 'retrying'))) {
@@ -1128,7 +1132,7 @@ const definition = (hostBody?: HostBody) => ({
             const independent = independentNames.has(tool.name) || (tool.name === 'mc_body' && args.op !== 'act');
             if (!independent && ctx.role === 'main' && ctx.round !== undefined) {
               await instance.closingTurn;
-              if (instance !== active) return { text: 'Minecraft connection changed.', failed: true };
+              if (instance !== active) return connectionRefusal('stale');
               ctx.signal?.throwIfAborted();
               instance.turnId ??= body.beginTurn().id;
               turnId = instance.turnId;
@@ -1162,7 +1166,7 @@ const definition = (hostBody?: HostBody) => ({
             });
             if (!reply || instance !== active || !sameGeneration(generation, body.executionState())
                 || (boundary && boundary !== bodyDeliveryKey(body.status()))) {
-              return { text: 'Minecraft connection changed. Recheck the current scene before acting again.', failed: true };
+              return connectionRefusal('unconfirmed');
             }
             if (acceptedIdleWork(call.name, call.args, reply)) {
               instance.noteBodyActivity?.(undefined, reply.execution?.id);
@@ -1300,7 +1304,12 @@ const definition = (hostBody?: HostBody) => ({
                 meta: {
                   ...scope,
                   contextScope: contextScopeKey(scope), workerTaskId: id,
-                  taskOutcome: origin?.run === result.run ? workerOutcome(origin?.attempt,result.status,rep?.elapsedMs,rep?.lastError) : undefined,
+                  // Use the accepted attempt's identity. Never borrow the active
+                  // body's world/run to authenticate a ticket from another session.
+                  ...(origin && origin.run === result.run && origin.attempt ? {
+                    bodyRun:origin.run, serverPack:instance.serverPack, workerAttempt:origin.attempt,
+                    taskOutcome:workerOutcome(origin.attempt,result.status,rep?.elapsedMs,rep?.lastError),
+                  } : {}),
                   workerStatus: result.status,
                   workerSteps: result.steps.length,
                   ...(rep ? { workerReport: rep } : {}),
@@ -1314,24 +1323,29 @@ const definition = (hostBody?: HostBody) => ({
             parameters: workerTool.parameters,
             tags: ['act'],
             handler: async (args, ctx) => {
-              if (!instance || active !== instance) return { text: 'Minecraft World is not connected.', failed: true };
+              if (!instance || !active) return connectionRefusal('offline');
+              if (active !== instance) return connectionRefusal('stale');
               if (['cancel', 'status', 'wait', 'reconcile'].includes(String(args.action))
                   && (typeof args.id !== 'string' || !args.id.trim())) {
-                return { text: 'Supply the original worker id from start or list.', failed: true };
+                return { text: 'Supply the original worker id from start or list.', failed: true,
+                  trace:{ outcomeKind:'fail_schema' as const, code:'arguments.worker_handle' } };
               }
               if (['start', 'steer', 'resume'].includes(String(args.action)) && !instance.body.status().connection?.ready) {
-                return { text: '还没连上，尚未开始。等待上线事件，不要重复提交。', failed: true, terminalNoRetry: true as const };
+                return { text: '还没连上，尚未开始。等待上线事件，不要重复提交。', failed: true, terminalNoRetry: true as const,
+                  trace:{outcomeKind:'fail_auth_guard' as const,code:'DISCONNECTED'} };
               }
               const invalidTicket = legacyTicketError(args);
               if (invalidTicket) return invalidTicket;
               const priorAttempt = instance.workerOrigin?.attempt;
               const res = await workerTool.handler(args, { role: ctx.role, callId: ctx.callId, signal: ctx.signal, log: ctx.log });
+              if(instance!==active) return connectionRefusal('unconfirmed');
               const base = typeof res === 'string' ? { text: res } : { text: res.text, ...(res.failed ? { failed: true as const } : {}) };
               const signal=workerReadFeedback(res,args.action);
               if (base.failed && (signal?.trace.outcomeKind==='fail_busy'||base.text.startsWith('Another goal is running:'))) {
                 return { text: '我还在做上一件事，没重复开始。等实际进展。', failed: true, terminalNoRetry: true as const,
                   ...(signal ? {trace:{...signal.trace,decisionId:ctx.callId}} : {}) };
               }
+              if (base.failed && signal) return { ...base, ...signal };
               if (ctx.role !== 'main' || base.failed || typeof res === 'string') return base;
               const snap = res.data as { id?: string; status?: string } | undefined;
               if (snap?.status === 'running' && typeof snap.id === 'string') {

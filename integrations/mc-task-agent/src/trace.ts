@@ -192,12 +192,34 @@ export function dialogueOutcome(observation: unknown, run: string): Facts | unde
   return { ...key, terminalStatus, reason:String(c.status) };
 }
 
+/** An instance boundary invalidates old handles. Once handed off to the
+ * SDK, don't infer whether a command took effect or replay it on a new body. */
+export function connectionRefusal(phase:'offline'|'stale'|'unconfirmed'){
+  if (phase==='offline') return {
+    text:'Minecraft World is not connected.',failed:true as const,terminalNoRetry:true as const,
+    trace:{outcomeKind:'fail_auth_guard' as const,code:'DISCONNECTED'},
+  };
+  const late=phase==='unconfirmed';
+  return {
+    text:late?'连接或世界已变，原操作结果未确认。先核对原回执与新现场，不要重发。':'连接或世界已变，未发送。等待新现场，不要对旧连接重试。',
+    failed:true as const,terminalNoRetry:true as const,
+    trace:{outcomeKind:'fail_precondition' as const,code:late?'receipt_missing':'execution-context-changed'},
+  };
+}
+
 /** A running snapshot alone is not proof of a redundant read. */
 export function workerReadFeedback(res:unknown,action:unknown){
   const reply=row(res), f=row(reply.feedback), snap=row(reply.data);
   if(action==='status'&&!reply.failed&&snap.status==='running'&&typeof snap.id==='string'&&snap.id.trim()
      &&f.code==='worker_status_unchanged'&&f.outcomeKind==='ok_reused'&&f.redundantPoll===true&&f.terminalNoRetry===true)
     return {terminalNoRetry:true as const,trace:{outcomeKind:'ok_reused' as const,code:'worker_status_unchanged',redundantPoll:true as const}};
+  if(reply.failed===true && snap.executed===false && snap.code===f.code){
+    if(f.code==='worker_ticket_unavailable'&&f.outcomeKind==='fail_precondition'&&f.terminalNoRetry===true)
+      return {terminalNoRetry:true as const,trace:{outcomeKind:'fail_precondition' as const,code:'worker_ticket_unavailable'}};
+    if(f.outcomeKind==='fail_schema'&&(f.code==='arguments.worker_handle'||
+      (action==='wait'&&f.code==='arguments.worker_wait')))
+      return {trace:{outcomeKind:'fail_schema' as const,code:f.code}};
+  }
   if(reply.failed===true&&f.code==='worker_busy'&&f.outcomeKind==='fail_busy'&&f.terminalNoRetry===true)
     return {terminalNoRetry:true as const,trace:{outcomeKind:'fail_busy' as const,code:'worker_busy'}};
 }

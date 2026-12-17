@@ -4672,7 +4672,7 @@
     },
     {
       "name": "mc_analyze",
-      "description": "Async view, blueprint, battle, diagnose, script (deep JS), status, cancel.",
+      "description": "Async view/blueprint/battle/diagnose/script. status/cancel use original job_id.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
