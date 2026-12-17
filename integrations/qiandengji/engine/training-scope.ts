@@ -52,6 +52,9 @@ function orderRefusal(trace:{tool?:unknown;args?:unknown;failed?:unknown;code?:u
 }
 
 export const QIANDENGJI_TRACE_RULES = {
+  // The SDK tool remains mc_do. This is a transport alias, not an RPG rule.
+  // Only bind to it after proving this pack, the connection and the actual world.
+  taskTransport: {source:'mymc', tool:'mymc_do'},
   orderRefusal,
   tools: [...QIANDENGJI_PACK_TOOLS, 'mc_maids'], // historical wire name, never registered
   commandRoots: ['mycli', 'qdcompanion'],
