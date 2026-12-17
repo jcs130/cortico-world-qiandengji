@@ -139,7 +139,8 @@ test('the adapter uses one SDK body and speech bypasses a pending main tool', as
   });
   const tool = (name: string) => world.tools().find(item => item.name === name)!;
   const role = { role: 'main', round: 1, log: host.log };
-  assert.deepEqual(await tool('mc_bag').handler({}, role), { text: 'Minecraft World is not connected.', failed: true });
+  assert.deepEqual(await tool('mc_bag').handler({}, role), { text: 'Minecraft World is not connected.', failed: true,
+    terminalNoRetry:true,trace:{outcomeKind:'fail_auth_guard',code:'DISCONNECTED'} });
   await world.start(host);
   await world.start(host);
   assert.ok(!world.tools().some(tool => tool.name === 'mc_choose'));
@@ -1400,5 +1401,62 @@ for (const pack of ['none','qiandengji']) test('archive cancelled map work witho
     assert.equal(event.meta?.contextScope,undefined);
     assert.deepEqual(event.meta?.taskOutcome,{taskId:id,terminalStatus:'cancelled'});
     assert.doesNotMatch(JSON.stringify(event),/old-location-never-forward|new-map|minecraft:destination/);
+  }finally{await world.stop();}
+});
+
+test('a tool kept across restart cannot send on the new body or present a late receipt as a definitive failure',async t=>{
+  const {world,host}=fixture(t);
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  let finish!:()=>void;
+  const barrier=new Promise<void>(resolve=>{finish=resolve;});
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>{
+    await barrier;
+    return {text:'old-receipt-private'};
+  });
+  await world.start(host);
+  try{
+    const role={role:'main',log:host.log};
+    const old=world.tools().find(t=>t.name==='mc_bag')!;
+    const pending=old.handler({},role);
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(call.mock.calls.length,1);
+    await world.stop();
+    await world.start(host);
+    const stale=await old.handler({},role);
+    assert.equal(call.mock.calls.length,1);
+    finish();
+    const late=await pending;
+    for(const r of [stale,late] as any[]){
+      assert.equal(r.failed,true);
+      assert.equal(r.terminalNoRetry,true);
+      assert.deepEqual(r.trace,{outcomeKind:'fail_precondition',code:r===stale?'execution-context-changed':'receipt_missing'});
+      assert.doesNotMatch(r.text,/old-receipt-private/);
+    }
+    assert.match((stale as any).text,/未发送/);
+    assert.match((late as any).text,/结果未确认/);
+  }finally{finish();await world.stop();}
+});
+test('worker diagnostic fields survive the host adapter without a false task or decision',async t=>{
+  const {world,host,context}=fixture(t);
+  context.secret=name=>name==='CORTICO_MINECRAFT_WORKER_MODEL'?'fixture'
+    : name==='CORTICO_MINECRAFT_WORKER_URL'?'https://fixture.invalid/v1':'';
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  t.mock.method(MinecraftTaskWorker.prototype,'status',()=>null);
+  t.mock.method(MinecraftTaskWorker.prototype,'inspectTicket',()=>null);
+  await world.start(host);
+  try{
+    const worker=world.tools().find(t=>t.name==='mc_worker')!;
+    const role={role:'main',callId:'local',log:host.log};
+    const invalid=await worker.handler({action:'status',id:37},role) as any;
+    assert.deepEqual(invalid.trace,{outcomeKind:'fail_schema',code:'arguments.worker_handle'});
+    // Legacy SDKs return plain failures. A current SDK also attaches the diagnostic.
+    const missing=await worker.handler({action:'status',id:'fixture'},role) as any;
+    assert.equal(missing.failed,true);
+    if (missing.trace) {
+      assert.deepEqual(missing.trace,{outcomeKind:'fail_precondition',code:'worker_ticket_unavailable'});
+      assert.equal(missing.terminalNoRetry,true);
+    }
   }finally{await world.stop();}
 });

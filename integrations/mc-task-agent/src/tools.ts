@@ -75,7 +75,7 @@ const discoveryDescriptions: Record<string, string> = {
   mc_queue: 'Missing receipts only, read once per turn. {} summary, taskId for the original in this world, detail:"full" for latest. Wait for task events. Do not poll or resubmit.',
   mc_svc: 'Native SVC. {} handshake. After UDP auth upload(audio_handle,requestId?) PCM16 WAV 0.1–30s. songs lists vocals, perform(trackId,requestId) async, status/cancel by requestId. Speech takes priority. No body lease. sent only confirms UDP writes. Use mc_voice for speech.',
   mc_map: 'List/mark ≤24 landmarks (set:[{name,pos,kind(家/床/箱/工作站/危险区/资源点/门户/农田/地标),note,radius}], camp:{name,pos,radius}, drop, rename). Call {} to list.',
-  mc_analyze: 'Async view, blueprint, battle, diagnose, script (deep JS), status, cancel.',
+  mc_analyze: 'Async view/blueprint/battle/diagnose/script. status/cancel use original job_id.',
   mc_options: 'Read intent:inspire for varied activities, explore for frontiers, travel for access.',
   mc_help: 'Action manual for mc_do. {"skill":"use"} or {"skills":["eat","take"]} (max 4), or query alone. {} lists actions. For tool parameters use mc_tool_help with name.',
   mc_policy: engagementHint + 'onHurt:default|fight|flee|report|ignore. fleeHealth:0..20|default. posture, avoidBlocks/Mobs, noFight.',

@@ -1159,3 +1159,20 @@ test('rows of a personal stash keep their global slot, inventory boundary and sa
     slot(1,55,{},'name=物品 enchants=a:1\n[额外消息] 保留'),slot(1,55,{},'name=unknown enchants=-…')
   ])assert.match(text([raw]),/MC_STASH slot=/);
 });
+
+test('worker handoff carries only confirmed ticket errors, never another tool result or a fabricated trace',()=>{
+  const fail=(code:string,outcomeKind:string,extra:object={})=>({
+    failed:true,feedback:{outcomeKind,code,...extra},data:{executed:false,code,debug:'private'},
+  });
+  const missing=fail('worker_ticket_unavailable','fail_precondition',{terminalNoRetry:true});
+  const wait=fail('arguments.worker_wait','fail_schema');
+  const handle=fail('arguments.worker_handle','fail_schema');
+  assert.deepEqual(workerReadFeedback(missing,'status'),{terminalNoRetry:true,trace:{outcomeKind:'fail_precondition',code:'worker_ticket_unavailable'}});
+  assert.deepEqual(workerReadFeedback(wait,'wait'),{trace:{outcomeKind:'fail_schema',code:'arguments.worker_wait'}});
+  assert.deepEqual(workerReadFeedback(handle,'cancel'),{trace:{outcomeKind:'fail_schema',code:'arguments.worker_handle'}});
+  for(const wrong of [{...missing,failed:false},{...missing,data:{executed:true}},
+    fail('other','fail_schema'),fail('worker_ticket_unavailable','fail_schema'),
+    fail('worker_ticket_unavailable','fail_precondition'),wait]){
+    assert.equal(workerReadFeedback(wrong,'status'),undefined);
+  }
+});
