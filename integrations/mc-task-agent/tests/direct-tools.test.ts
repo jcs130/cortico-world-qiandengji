@@ -155,6 +155,13 @@ test('exposes mixed retrieval, structured memory, and exact method promotion in 
   assert.match(memory.description, /user_report.*speaker (?:AND|和) reference/u);
   const act=worldTools.find(tool=>tool.name==='mc_do')!;
   assert.match(act.description, /steps.*skill.*standalone explore.*顶层.*只传 at/u);
+  const guide = (minecraftClientNamespace as {EXPLORATION_ACTION_OUTLINE?:string}).EXPLORATION_ACTION_OUTLINE;
+  if (guide) {
+    assert.ok(act.description.startsWith(guide));
+    assert.ok(act.description.includes('{"explore":{"at":[12,34]}}'));
+    assert.ok(act.description.includes('take:item+count（at、from互斥）或at+all:true'));
+    assert.ok(!act.description.slice(guide.length).includes('standalone explore'));
+  }
   if (MINECRAFT_TOOL_DECLS.find(t=>t.name==='mc_do')!.description.includes('harvest:block+at')) {
     for (const cue of ['harvest:block+at','grindstone:item','实体不写 at','anvil combine/repair:item+with']) {
       assert.ok(act.description.includes(cue), 'explore decorator must preserve SDK hint '+cue);
