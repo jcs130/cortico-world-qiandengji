@@ -1460,3 +1460,30 @@ test('worker diagnostic fields survive the host adapter without a false task or 
     }
   }finally{await world.stop();}
 });
+
+test('a fresh parked board keeps the explicit wait exit without a generic retry instruction or new wake loop', async t => {
+  t.mock.timers.enable({apis:['setInterval','Date'], now:1_000_000});
+  const {world,host}=fixture(t,false);
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>({
+    connection:{ready:true},
+    facts:{
+      world:{key:'minecraft:ridge',source:'vanilla-login',dimensionType:'minecraft:overworld'},
+      performanceActivity:{mode:'idle',observedAt:Date.now(),activityId:'idle',scopeId:'native-scope'},
+      idleWork:{sampledAtMs:Date.now(),parked:{slots:[2],item:'fishing_rod'}},
+    }
+  }));
+  const push=t.mock.method(host,'pushEvent');
+  await world.start(host);
+  try {
+    t.mock.timers.tick(10_000);
+    t.mock.timers.tick(20_000);
+    t.mock.timers.tick(300_000);
+    assert.equal(push.mock.callCount(),2);
+    for(const {arguments:[event]} of push.mock.calls){
+      assert.match(event.text,/受命停手.*等人.*单次委托.*end_turn/);
+      assert.doesNotMatch(event.text,/重新提交|重开|resume|先推进当前目标/);
+    }
+  }finally{await world.stop()}
+});

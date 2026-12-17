@@ -801,7 +801,11 @@ const definition = (hostBody?: HostBody) => ({
           }
           if (boat) contextLines.push(`仍在船上（实体 ${boat.id}），船已停稳。按目标判断下一步，先确认能否驾驶及船的归属，不要默认离船或收船。`);
           if (block) contextLines.push(`最近未完成的原生动作 ${block.id}。现场条件没有改善时，避免原样重试。`);
-          if (!hostBody && !meal && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
+          // Parked goals are not assignments. Keep the host-specific way to
+          // finish a turn here and let the SDK describe the actual board.
+          const parked = !hostBody && !meal && work && 'parked' in work && work.parked;
+          if (parked) contextLines.push('若受命停手、约好等人或仅有单次委托已收尾，就 end_turn。其余情况已有足够信息时直接行动，不重查。');
+          else if (!hostBody && !meal && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
           void worldHost.pushEvent({
             type: OBSERVATION, ts, source: context.id, origin: 'external',
             senderKey: context.id,

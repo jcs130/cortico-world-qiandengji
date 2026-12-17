@@ -1176,3 +1176,17 @@ test('worker handoff carries only confirmed ticket errors, never another tool re
     assert.equal(workerReadFeedback(wrong,'status'),undefined);
   }
 });
+
+test('script validation is not a body admission and a normal return can still describe blocked work',()=>{
+  const e={id:'method:9',kind:'method' as const,phase:'accepted' as const,terminal:false,goalCompleted:false};
+  const reply={text:'ok',execution:e};
+  const check=admissionTrace('mc_script',{validate:true},reply,'run');
+  assert.equal(check.submitted,undefined);
+  assert.equal(check.taskId,e.id);
+  assert.equal(admissionTrace('mc_script',{validate:false},reply,'run').submitted,true);
+  assert.equal(executionOutcome({...e,terminal:true,phase:'validated'}),undefined);
+  assert.deepEqual(executionOutcome({...e,phase:'blocked',terminal:true,evidence:{code:'missing_torch'}}),
+    {taskId:e.id,terminalStatus:'blocked',reason:'missing_torch'});
+  assert.deepEqual(executionOutcome({...e,phase:'completed',terminal:true,evidence:{code:'work_noop'}}),
+    {taskId:e.id,terminalStatus:'done',reason:'work_noop'});
+});
