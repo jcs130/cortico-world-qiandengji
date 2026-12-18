@@ -872,6 +872,11 @@ test('an unresolved failure gets two late decisions, preserving the clock across
     report(44, 'partial');
     tick(130);
     assert.deepEqual(cues().map(e => e.meta?.idleSeconds), [10,30,55,120,240]);
+    if ('followThrough' in IdleReadinessWakePolicy.prototype) {
+      assert.equal(cues()[0].meta?.progressRecheck,undefined);
+      assert.deepEqual(cues()[2].meta?.progressRecheck,{slot:2,revision:3,observations:3});
+      assert.match(cues()[2].text,/还没有推进凭证/);
+    }
     assert.match(cues()[3].text, /run:42[\s\S]*无需再等[\s\S]*停手[\s\S]*水平距离/);
     tick(395);
     assert.equal(cues().length, 5);

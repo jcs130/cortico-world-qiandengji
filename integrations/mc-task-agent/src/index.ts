@@ -385,6 +385,12 @@ const definition = (hostBody?: HostBody) => ({
       let presenceTransition: { key: string | null; at: number } | undefined;
       const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 10_000, retryAfterCueMs: 20_000,
         recheckAfterRetryMs: 25_000, maxRechecks: 3 });
+      // Older public SDKs only schedule cues. A newer SDK additionally
+      // owns progress comparison across wake windows and harmless reads.
+      const continuity = idleWake as IdleReadinessWakePolicy & {
+        followThrough?(facts: unknown, now:number): {slot:number;revision:number;observations:number;note:string}|undefined;
+        clearFollowThrough?():void;
+      };
       let rechecked = false;
       // The pinned baseline predates the bounded refusal recheck. Do not
       // invent a second timer or disturb its movement and human-input resets.
@@ -421,6 +427,7 @@ const definition = (hostBody?: HostBody) => ({
         recentBlock = undefined;
       };
       const holdIdleWake = () => {
+        continuity.clearFollowThrough?.();
         resetIdleClock();
         idleHeld = true;
         recentBlock = undefined;
@@ -509,11 +516,19 @@ const definition = (hostBody?: HostBody) => ({
             transitionResample = undefined;
             pendingScene = undefined;
             lastScene = undefined;
+            continuity.clearFollowThrough?.();
             noteBodyActivity();
           } else if (transitionResample) rearmTransitionScene(body.status());
           if (normalized.type === 'minecraft.task' && !idleHeld && !normalized.meta?.priorMap && event.contextDelivery !== 'archive-only') {
             const receipt = normalized.execution;
-            if (idleTaskEffect(normalized)) noteBodyActivity(Date.now());
+            if (idleTaskEffect(normalized)) {
+              const steps = receipt?.evidence?.steps;
+              if (Array.isArray(steps) && steps.some(step => (step?.outcome === 'ok' || step?.outcome === 'partial') &&
+                step.observedEffect?.schema === 'agent-mc-observed-effect/v1' &&
+                (step.observedEffect.changed?.target === true || step.observedEffect.changed?.inventory === true)))
+                continuity.clearFollowThrough?.();
+              noteBodyActivity(Date.now());
+            }
             if (receipt?.kind === 'task' && receipt.terminal && (receipt.phase === 'blocked' || receipt.phase === 'partial')
               && !normalized.meta?.workerOwnedExecution && !active?.worker?.ownsExecution(receipt.kind, receipt.id)) {
               const at = Date.parse(event.ts);
@@ -740,6 +755,7 @@ const definition = (hostBody?: HostBody) => ({
         if (!ready || !native || !Number.isFinite(sampleAge) || sampleAge < 0 || sampleAge > 2 * ACTIVITY_POLL_MS) {
           resetIdleClock();
           if (!ready) {
+            continuity.clearFollowThrough?.();
             obstacles.reset();
             nativeIdleScope = undefined;
             recentBlock = undefined;
@@ -821,6 +837,9 @@ const definition = (hostBody?: HostBody) => ({
           const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
           armScene(scope.world, ts);
           const contextLines = alternative && cue !== 'initial' ? [] : describeIdleWork(work);
+          const follow = !hostBody && !cursor && !boat && !meal && !busy && work
+            ? continuity.followThrough?.(status.facts,now) : undefined;
+          if (follow) contextLines.unshift(follow.note);
           if (!busy && refusedAt && now >= refusedAt && now - refusedAt < 90_000) {
             contextLines.push('上一条主动消息未发出，别反复喊话。若需要同伴，按正式名单和实际位置判断下一步；暂时无法会合就保留约定，先做一件可独立推进的事。');
             refusedAt = 0;
@@ -831,7 +850,8 @@ const definition = (hostBody?: HostBody) => ({
               : '没有空格，先核对 mc_bag 再决定腾位。') + '不要丢弃光标物品或反复查询仓储。');
           const challenge = status.facts?.options?.options.find(o => o.id === 'core.revisit-challenge');
           const key = challenge?.source.observedAt;
-          if (!meal && !cursor && !boat && !block && challenge && key && offeredChallenge !== key) {
+          const hasProject = work && 'project' in work && work.project;
+          if (!meal && !cursor && !boat && !block && !follow && !work?.goal && !hasProject && challenge && key && offeredChallenge !== key) {
             offeredChallenge = key;
             contextLines.push(`可选的旧挑战（${key}）：${challenge.evidence[0]}。有兴趣时用 mc_options {intent:"explore"} 查历史位置，先想这次要验证什么。已有约定优先。`);
           }
@@ -854,7 +874,9 @@ const definition = (hostBody?: HostBody) => ({
             senderKey: context.id,
             text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
               ...contextLines].join('\n'),
-            meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds, ...(alternative && cue !== 'initial' ? { independentChoice: true } : {}), serverPack, bodyRun: body.journal.run },
+            meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds,
+              ...(follow ? { progressRecheck:{slot:follow.slot,revision:follow.revision,observations:follow.observations} } : {}),
+              ...(alternative && cue !== 'initial' ? { independentChoice: true } : {}), serverPack, bodyRun: body.journal.run },
           }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
         }
       };
