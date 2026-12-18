@@ -53,6 +53,11 @@ test('only an admitted now action yields the current worker; emergency stop stay
     assert.ok(world.tools().some(t => t.name === 'mc_worker'));
     const invoke = (name:string,args:Record<string,unknown>) =>
       world.tools().find(t => t.name === name)!.handler(args,{role:'main',log:host.log});
+    for (const args of [{}, {queue:'replace'}]) {
+      const result = await invoke('mc_do',{...args,steps:[{skill:'goto',at:[1,1]}]});
+      assert.match((result as {text:string}).text,/未覆盖/);
+    }
+    assert.deepEqual(order, []);
     await invoke('mc_do',{queue:'now',steps:[{skill:'follow'}]});
     await invoke('mc_do',{queue:'append',steps:[{skill:'goto',at:[0,1]}]});
     assert.deepEqual(order,['mc_do','mc_do']);

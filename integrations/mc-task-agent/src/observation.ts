@@ -174,7 +174,25 @@ function historicalLesson(event: EventEnvelope, seen?: Map<string, number>) {
     ...(ref ? { lessonRef: ref, usage: '仅当确实据此调整行动，才在 mc_do 顶层带 lessonRef。效果看新回执。' } : {}) };
 }
 
-const reviewHint = '先改变方法：请勿在主循环继续原地重试，多步清障/备料/续建优先用 mc_worker {"action":"start","role":"builder|gatherer",...} 接着做，或调 mc_analyze {"op":"diagnose"} 查因。需要保留反例时可用 mc_memory {"action":"experience","operation":"distill","input":{"maxLessons":1}}，核对实际归类。';
+const reviewHint = '核对原单位置和阻碍。条件未变别重复派单，先换可达面或做独立步骤。必要时用 mc_analyze {"op":"diagnose"} 查因，保留反例用 mc_memory {"action":"experience","operation":"distill","input":{"maxLessons":1}}。';
+
+// Only surface measurements produced by this terminal. No private scope, free text or plan data.
+function projectReading(raw: unknown, id: string) {
+  const receipt = raw as {task?:unknown; reference?:Record<string,unknown>;
+    measurement?:Record<string,unknown>; conflicts?:unknown} | undefined;
+  const ref = receipt?.reference, m = receipt?.measurement;
+  if (!id || receipt?.task !== id || !ref || ![ref.slot,ref.revision,ref.step].every(Number.isSafeInteger)) return;
+  const conflicts = Array.isArray(receipt.conflicts) ? receipt.conflicts.slice(0, 3).flatMap(cell => {
+    const at = cell?.at;
+    return Array.isArray(at) && at.length === 3 && at.every(Number.isSafeInteger) ? [at] : [];
+  }) : [];
+  const measured = m && [m.matched,m.total,m.delta].every(Number.isSafeInteger)
+    && Number(m.matched) >= 0 && Number(m.total) >= Number(m.matched) && Number(m.total) > 0
+    ? { matched:m.matched, total:m.total, delta:m.delta } : undefined;
+  if (!measured && !conflicts.length) return;
+  return { slot:ref.slot, revision:ref.revision, step:ref.step,
+    ...(measured ? {measured} : {}), ...(conflicts.length ? {conflicts} : {}) };
+}
 
 // Presentation only. Different destinations can produce the same diagnosis without
 // incrementing the body's identical-target retry counter. Never write a lesson here.
@@ -305,7 +323,10 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
     const validRoute = failedTask && route && ['noStand','noSupport','sealed'].includes(String(route.code))
       && typeof route.reason === 'string' && !authenticationCommand.test(route.reason);
     const reviewRoute = validRoute && !event.meta?.recoveryLesson && offerRouteReview(seenLessons,event,String(route.code),id);
+    const project = event.type === 'minecraft.task' && kind === 'task'
+      ? projectReading(event.meta?.projectReceipt, id) : undefined;
     const context = {
+      ...(project ? { project } : {}),
       ...(failedTask && obstacle && !reviewRoute && !recoveryLesson
         && !(repeat?.observation === 'unchanged' && repeat.attempts === 3)
         ? { obstacle } : {}),
