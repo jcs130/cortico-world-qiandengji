@@ -80,6 +80,18 @@ test('server command feedback stays available as a system event without waking a
   assert.equal(minecraftObservation(event('minecraft.chat', { ...notice, meta: { channel: 'whisper' } })), null);
 });
 
+test('project readings belong to one native terminal and never forward private scope', () => {
+  const projectReceipt = { task:'run:7', reference:{slot:2,revision:9,step:3,scope:{account:'secret'}},
+    measurement:{matched:32,total:50,delta:2}, conflicts:[{at:[1,2,3],actual:'secret'}, {at:[1,'secret',3]}] };
+  const read = (id:string) => minecraftObservation(event('minecraft.task', { execution:{
+    id, kind:'task', phase:'partial', terminal:true, goalCompleted:false }, meta:{projectReceipt} }))!;
+  const result = read('run:7');
+  assert.deepEqual(JSON.parse(result.text).project,{slot:2,revision:9,step:3,
+    measured:{matched:32,total:50,delta:2}, conflicts:[[1,2,3]]});
+  assert.doesNotMatch(JSON.stringify(result),/secret/u);
+  assert.equal(JSON.parse(read('run:8').text).project,undefined);
+});
+
 test('direct native action terminals retain the original wake and omit raw commands', () => {
   const execution: NonNullable<EventEnvelope['execution']> = {
     kind: 'task', id: 'run:7', phase: 'completed', terminal: true, goalCompleted: false,
@@ -306,6 +318,7 @@ test('bounded historical lessons reach the decision exactly once per short windo
   assert.doesNotMatch(retry.text,/secret/u);
   const third = minecraftObservation({...sample,meta:{repeatFailure:{attempts:3,scope:'target',observation:'unchanged'}}})!;
   assert.match(JSON.parse(third.text).repeatFailure.review,/distill/u);
+  assert.doesNotMatch(JSON.parse(third.text).repeatFailure.review,/mc_worker/u);
   const completedLoop = minecraftObservation({...sample,execution:{...sample.execution!,phase:'completed'},
     meta:{repeatFailure:{attempts:3,scope:'target',observation:'unchanged'}}})!;
   assert.match(JSON.parse(completedLoop.text).repeatFailure.review,/distill/u);

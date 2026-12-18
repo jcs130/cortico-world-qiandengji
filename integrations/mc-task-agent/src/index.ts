@@ -1188,6 +1188,15 @@ const definition = (hostBody?: HostBody) => ({
             const scopedBodyTool = hostBody && (tool.name === 'mc_memory' || tool.name === 'mc_review_view');
             const boundary = scopedBodyTool ? bodyDeliveryKey(body.status()) : undefined;
             if (scopedBodyTool && !boundary) return { failed: true, text: 'Current body level is unknown.' };
+            // Recheck after closingTurn. The worker calls the SDK directly, so this only
+            // arbitrates foreground replacements. A rejected "now" must never pause it.
+            if (instance.worker?.activeTask() && (
+              (tool.name === 'mc_do' && (args.queue == null || args.queue === 'replace')) ||
+              (tool.name === 'mc_script' && body.inspectCall(tool.name, args).requiresBody === true)
+            )) {
+              return { failed: true, terminalNoRetry: true,
+                text: '原任务仍在执行，未覆盖。等原单结果或按原单调整；顺序追加用 append，紧急避险才用 now。' };
+            }
             const generation = body.executionState();
             const owner = instance.workerOrigin;
             const startingEpoch = instance.chatEpoch;
