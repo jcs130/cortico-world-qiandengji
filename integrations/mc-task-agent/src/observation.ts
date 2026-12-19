@@ -16,7 +16,7 @@ const OBSERVATIONS = new Set([
 // The scoped goal board carries current intent across handoffs without replaying tool or task history.
 // Server-pack RPG parts (nativeRpg, guildState, companions, etc.) are only emitted by packs that support them (0 overhead on vanilla/TIG).
 const SCENE_PARTS = new Set([
-  'place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'socialRoster', 'goals', 'explorationPulse', 'travelOptions',
+  'place', 'clock', 'body', 'life', 'queue', 'worker', 'ownBase', 'socialRoster', 'goals', 'explorationPulse', 'visualSight', 'travelOptions',
   'construction', 'goalMaterials', 'commitments', 'lastObstacle', 'rpgProgress', 'coBuild',
   'nativeRpg', 'guildState', 'currentTrial', 'trialHistory', 'companions', 'occupiedSites', 'adventureGatherings', 'communication', 'messages',
 ]);
@@ -375,6 +375,7 @@ export function currentSceneParts(facts: WorldRequestFacts | null, after: number
         : key === 'guildState' || key === 'companions' ? 450
           : key === 'travelOptions' ? 420
             : key === 'explorationPulse' ? 360
+              : key === 'visualSight' ? 220
               : key === 'currentTrial' ? 350
                 : key === 'socialRoster' ? 280
                   : key === 'adventureGatherings' ? 260
