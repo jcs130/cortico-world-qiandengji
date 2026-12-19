@@ -1762,8 +1762,11 @@ protected tryAutoCombatSpell(bot: Bot): void {
     if (this.bodyInhibitReason || this.bridge?.bot !== bot) return;
     const fighting = (this.combat?.fighting ?? false) || (this.executor?.attacking ?? false);
     const underThreat = (this.combat?.active ?? false) || fighting;
-    if (underThreat && this.selfHealAvailable
-      && (this.combatSpells.wantsHeal(bot.health ?? 0) || (bot.health ?? 0) <= 6)) {
+    const hp = bot.health ?? 0;
+    const maxHp = Math.max(20, Number((bot as { maxHealth?: number }).maxHealth) || 20);
+    const outOfCombatCritical = !underThreat && hp > 0 && hp < Math.min(maxHp * 0.45, 36);
+    if ((underThreat || outOfCombatCritical) && this.selfHealAvailable
+      && (outOfCombatCritical || this.combatSpells.wantsHeal(hp) || hp <= 6)) {
       // A desired heal must not starve every other authored spell while the
       // heal is cooling down, lacks mana, or failed to send.
       if (this.tryAutoSelfHeal(bot)) return;
@@ -2344,7 +2347,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.maidPort?.close();this.maidPort=null;this.maids.reset();
     this.clearCompanionWrites();
     this.releaseMaidIdentity?.();
-    const releaseIdentity=bindEntityIdentityResolver(bot,entity=>this.maids.identity(entity.uuid));
+    const releaseIdentity=bindEntityIdentityResolver(bot,entity=>this.maids.identityForEntity(entity));
     this.releaseMaidIdentity=releaseIdentity;
     try { this.maidPort=createMaidPort(bot); } catch(error) {
       this.diag.write({lane:'link',event:'maid-port-unavailable',msg:String(error)});

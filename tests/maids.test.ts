@@ -288,6 +288,24 @@ it('retains compact native identity and equipment instance names alongside regis
   expect(state.summary()[0]).toMatchObject({entityIdentity:{uuid:id,kind:'companion',source:'qiandengji-maids/v1',originalEntity:true,viewerAppearance:'vanilla_compat_projection'},
     equipment:{main:{id:'minecraft:iron_sword',displayName:'赤铜柄·闪现匕首',count:1}}});
 });
+it('binds vanilla_compat_projection [伙伴] player entities to the unique live owned companion for presence and scene speech',()=>{
+  const state=new MaidState();
+  state.observe(reply('context',{...context,name:'肥鱼',fullOriginalEntityMaid:true,viewerAppearance:'vanilla_compat_projection',lifeState:'alive'}));
+  const projUuid='40000000-0000-2000-8000-000000000099';
+  expect(state.identityForEntity({uuid:projUuid,type:'player',username:'Kirito'})).toBeNull();
+  const resolved=state.identityForEntity({uuid:projUuid,type:'player',username:'§b[伙伴] §f肥鱼'});
+  expect(resolved).toMatchObject({uuid:projUuid,kind:'companion',name:'肥鱼',label:'肥鱼',ownerUuid:owner});
+  const now=Date.parse(at)+1000;
+  const decisions=state.decisionSummary(now,[{
+    uuid:projUuid,
+    identitySource:'qiandengji-maids/v1',
+    sampledAt:new Date(now).toISOString(),
+  } as any]);
+  expect(decisions[0]?.presence).toBe('observed-here');
+  expect(state.nearbySceneSpeech('[MC 系统] <肥鱼> 可米，我就在你身后3格。',new Set([projUuid]))).toMatchObject({
+    text:'[MC 伙伴] 肥鱼: 可米，我就在你身后3格。',
+  });
+});
 it('projects the observed conversation route with its own timestamp without inventing absent capabilities',()=>{
   const state=new MaidState();state.observe(reply());
   expect(state.summary()[0].conversation).toBeNull();

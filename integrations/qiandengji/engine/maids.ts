@@ -145,6 +145,7 @@ const receiptOf=(reply:MaidReply):MaidReceipt=>({protocol:reply.protocol,recipie
   action:reply.action,requestId:reply.requestId,sampledAt:reply.sampledAt});
 type MaidRecord={maidId:string;ownerId:string;name:string;sampledAt:string;sourceReceipt:MaidReceipt;lifeState:string;loaded:boolean|null;
   originalEntity:boolean;viewerAppearance:string|null;modelId:string|null;appearance:Record<string,unknown>|null;
+  projectedEntityUuid:string|null;
   health:number|null;maxHealth:number|null;taskId:string|null;dialogueMode:string|null;death:Record<string,unknown>|null;
   lastAliveAt:string|null;historicalDeath:Record<string,unknown>|null;recovery:Record<string,unknown>|null;
   sitting:boolean|null;canMove:boolean|null;dimension:string|null;position:number[]|null;
@@ -226,8 +227,13 @@ export class MaidState {
     if(boundary!==undefined){if(this.scene!==undefined&&boundary!==this.scene)this.sceneChangedAt=now;this.scene=boundary;}
     return this.summary().map(row=>{
       const age=now-Date.parse(row.observedAt),current=Number.isFinite(age)&&age>=0&&age<=10_000&&Date.parse(row.observedAt)>=this.sceneChangedAt;
-      const entityObservation=observations.find(e=>e.uuid.toLowerCase()===row.maidId.toLowerCase()
-        &&e.identitySource==='qiandengji-maids/v1'&&now-Date.parse(e.sampledAt)>=0&&now-Date.parse(e.sampledAt)<=10_000)??null;
+      const stored=this.rows.get(row.maidId.toLowerCase());
+      const projectedUuid=stored?.projectedEntityUuid;
+      const entityObservation=observations.find(e=>{
+        const id=e.uuid.toLowerCase();
+        return (id===row.maidId.toLowerCase()||(!!projectedUuid&&id===projectedUuid))
+          &&e.identitySource==='qiandengji-maids/v1'&&now-Date.parse(e.sampledAt)>=0&&now-Date.parse(e.sampledAt)<=10_000;
+      })??null;
       const presence={entityObservation,presence:entityObservation?'observed-here' as const:'unknown' as const,
         presenceNote:entityObservation?'当前实体快照按服务端 UUID 匹配；这里的距离与可见性优先于旧 context 位置。不是声音或交互许可。':'本次未观察到，不证明未传送、掉队或死亡。无需为等伙伴而冻结自身任务；跟随由实际配置和服务端处理。'};
       if(current&&!entityObservation)return {...row,...presence,follow:decisionFollow(row.follow,now),freshness:'recent' as const,ageMs:age};
@@ -238,12 +244,33 @@ export class MaidState {
         note:'context 是独立时刻的服务端采样；本次实体位置来自 entityObservation。旧位置不证明掉队；无实体观察也不能推出未传送。身体详情按需 mc_companions context 核对。'};
     });
   }
-  /** Join only a server-owned UUID from this connection, never a custom-name guess. */
+  /** Join only a server-owned UUID (or verified projection UUID) from this connection. */
   identity(entityUuid:string|undefined):EntityIdentity|null {
-    if(!entityUuid)return null;
-    const row=[...this.rows.values()].find(row=>row.maidId.toLowerCase()===entityUuid.toLowerCase());
+    if(!entityUuid||!uuid.test(entityUuid))return null;
+    const target=entityUuid.toLowerCase();
+    const row=[...this.rows.values()].find(row=>row.maidId.toLowerCase()===target||row.projectedEntityUuid===target);
     if(!row)return null;
-    return {uuid:row.maidId,kind:'companion',name:row.name,label:row.name,
+    return {uuid:row.maidId.toLowerCase()===target?row.maidId:entityUuid,kind:'companion',name:row.name,label:row.name,
+      ownerUuid:row.ownerId,source:'qiandengji-maids/v1',observedAt:row.sampledAt};
+  }
+  /** Resolve either direct companion UUID, server-reported projectedEntityUuid, or unique live
+   * vanilla-compat `[伙伴] <name>` player projection for an already server-attested owned companion. */
+  identityForEntity(entity:{uuid?:string;type?:string;name?:string;username?:string}|null|undefined):EntityIdentity|null {
+    if(!entity?.uuid||!uuid.test(entity.uuid))return null;
+    const direct=this.identity(entity.uuid);
+    if(direct)return direct;
+    if(entity.type!=='player'&&entity.name!=='player')return null;
+    const cleanName=String(entity.username??'').replace(/§[0-9a-fk-or]/gi,'').trim();
+    const tag=/^\[(?:伙伴|女仆)\]\s*(.+)$/u.exec(cleanName);
+    if(!tag)return null;
+    const compName=tag[1].trim();
+    if(!compName)return null;
+    const matches=[...this.rows.values()].filter(row=>row.name===compName&&row.lifeState!=='dead'
+      &&(row.viewerAppearance==='vanilla_compat_projection'||!row.originalEntity));
+    if(matches.length!==1)return null;
+    const row=matches[0];
+    row.projectedEntityUuid=entity.uuid.toLowerCase();
+    return {uuid:entity.uuid,kind:'companion',name:row.name,label:row.name,
       ownerUuid:row.ownerId,source:'qiandengji-maids/v1',observedAt:row.sampledAt};
   }
   /** Match the literal server presentation format against a current native entity.
@@ -256,7 +283,8 @@ export class MaidState {
     const body = match[2].trim();
     if (!speaker || !body) return;
     const known = [...this.rows.values()].filter(row => row.name === speaker && row.lifeState !== 'dead'
-      && currentEntityUuids.has(row.maidId.toLowerCase()));
+      && (currentEntityUuids.has(row.maidId.toLowerCase())
+        || (!!row.projectedEntityUuid && currentEntityUuids.has(row.projectedEntityUuid))));
     if (known.length !== 1) return;
     const { maidId, name } = known[0];
     return { text: `[MC 伙伴] ${name}: ${body}`, senderKey: `companion:${maidId}`,
@@ -346,6 +374,7 @@ export class MaidState {
       const next:MaidRecord={maidId:row.maidId,ownerId:row.ownerId,name:text(row.name)||previous?.name||row.maidId,
         originalEntity:typeof row.fullOriginalEntityMaid==='boolean'?row.fullOriginalEntityMaid:previous?.originalEntity??false,
         viewerAppearance:typeof row.viewerAppearance==='string'?text(row.viewerAppearance,80):previous?.viewerAppearance??null,
+        projectedEntityUuid:typeof row.projectedEntityUuid==='string'&&uuid.test(row.projectedEntityUuid)?row.projectedEntityUuid.toLowerCase():previous?.projectedEntityUuid??null,
         modelId:typeof row.modelId==='string'&&text(row.modelId,128)?text(row.modelId,128):previous?.modelId??null,
         appearance:object(row.appearance)?{...row.appearance}:previous?.appearance??null,
         sampledAt:reply.sampledAt,sourceReceipt:receiptOf(reply),lifeState,loaded:typeof row.loaded==='boolean'?row.loaded:null,
