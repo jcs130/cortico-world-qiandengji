@@ -14,9 +14,10 @@ const validKey = (key:unknown):key is string => typeof key==='string' && /^[\w:.
 const recent = (time:number|undefined,now:number,ttl=120000) => time!==undefined && now>=time && now-time<=ttl;
 export const guildContractReleased=(text:string)=>text==='当前没有在办的委托。'||
   /^已放弃(?:(?:公会)?委托|「[^」\r\n]+」(?:，本次进度清零；可重新接单。|。)$)/u.test(text);
+const normZh=(s:string)=>s.includes('罂粟')?s.replace(/罂粟盆栽/gu,'虞美人盆栽').replace(/罂粟花?/gu,'虞美人'):s;
 function names(title:unknown) {
   if(typeof title!=='string'||title.length>150)return [];
-  const parts=title.split(/\s+·\s+(?:\d+\/\d+\s+)?/u);
+  const parts=normZh(title).split(/\s+·\s+(?:\d+\/\d+\s+)?/u);
   return parts.filter(x=>x.length>=2&&x.length<=64&&!/[\r\n]/u.test(x));
 }
 export function guildContractGoal(g:ContractGoal){
@@ -36,7 +37,7 @@ export type ContractPlan = ContractGoal & {
 };
 type Slot = ContractPlan & {slot:number;revision?:number};
 function quotedContract(g:ContractGoal) {
-  const m=/^(?:(?:完成|交付|接取|领取|执行|承接)\s*)?(?:(?:公会(?:生活)?|试炼塔?)?委托)\s*(?:「([^」\r\n]{2,64})」|《([^》\r\n]{2,64})》|“([^”\r\n]{2,64})”)/u.exec(g.text.trim());
+  const m=/^(?:(?:完成|交付|接取|领取|执行|承接)\s*)?(?:(?:公会(?:生活)?|试炼塔?)?委托)\s*(?:「([^」\r\n]{2,64})」|《([^》\r\n]{2,64})》|“([^”\r\n]{2,64})”)/u.exec(normZh(g.text.trim()));
   return m && (m[1]??m[2]??m[3]).trim();
 }
 export function unboundContractTitle(g:ContractPlan){
@@ -89,7 +90,7 @@ export function duplicateContractAdvice(goals:readonly (Slot & {
   }
 }
 function matches(g:ContractGoal,row:Contract){
-  const value=[g.target,g.text].join(' ');
+  const value=normZh([g.target,g.text].join(' '));
   const refs=Array.from(value.matchAll(/\bcontract:([\w.-]+)(?:@([\w.-]+))?|\b([\w.-]+)@([\w.-]+)/gu));
   if(refs.some(([,id,instance,key,suffix])=>{
     const run=instance??suffix;
@@ -250,7 +251,7 @@ export class GuildContracts {
     }
     const entry=this.accepted;
     const detail=/^\[委托\] ([^（）\n]+)（([a-z][a-z0-9_]{1,63})），共\d+阶段/u.exec(text);
-    if(entry&&detail&&entry.names[0]===detail[1]&&recent(entry.at,now,3000)){
+    if(entry&&detail&&entry.names[0]===normZh(detail[1])&&recent(entry.at,now,3000)){
       // A local receipt identity, never displayed or sent as a server runId.
       const local='accept-'+entry.at;
       this.active={id:detail[2],run:local,local,started:entry.at,seen:now,names:entry.names};

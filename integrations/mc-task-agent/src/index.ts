@@ -896,9 +896,9 @@ const definition = (hostBody?: HostBody) => ({
           // finish a turn here and let the SDK describe the actual board.
           const parked = !hostBody && !meal && work && 'parked' in work && work.parked;
           if (alternative && cue !== 'initial') {
-            contextLines.push('若受命停手、休息、等人或只有已结束的单次委托，仍按约定 end_turn。'
-              + '有持续自主权限且没有这些约定时，按现场做一件能验收的事。观察和记笔记没有推进身体。'
-              + alternative.advice + '也可按现场另选目标，信息足够就直接行动。');
+            contextLines.push('仅当真人刚刚明确要求原地停手、休息或原地死等人不动，或只有已结束的单次委托时，才按约定 end_turn；'
+              + '若只是某个组队委托暂缺搭档到场且你有持续自主游玩权限，不要原地空转等待，立即离开集合点用 mc_do 做一件单人能验收的事（观察和记笔记不算推进身体）。'
+              + alternative.advice + '也可按现场另选单人事项，信息足够就直接行动。');
           } else if (parked) contextLines.push('若受命停手、约好等人或仅有单次委托已收尾，就 end_turn。其余情况已有足够信息时直接行动，不重查。');
           else if (decision) contextLines.push('原动作已经结束，无需再等它的回执。遵守停手、休息、等人和审批约定。'
             + '若安全且已获授权，按新证据行动，条件未变就换入口或前置步骤，缺关键事实才查一次。'
