@@ -9,7 +9,7 @@ type Part = { key?:string; text:string; recap?:string; series?:{group:string;hea
 type View = { e:ProjectableEvent; scope:string; prefix:string; parts:Part[]; header?:string };
 type Span = [key:string,length:number];
 const movable = new Set(['place','clock','body','life','queue','worker','goals','goalMaterials','currentTrial','travelOptions',
-  'socialRoster','lastObstacle','trialHistory','companions','construction','nativeRpg','rpgProgress','coBuild','guildState','communication','messages','explorationPulse','ownBase']);
+  'socialRoster','lastObstacle','trialHistory','companions','construction','nativeRpg','rpgProgress','coBuild','guildState','communication','messages','explorationPulse','visualSight','ownBase']);
 function record(v:unknown):Record<string,unknown> { return v && typeof v==='object' ? v as Record<string,unknown> : {}; }
 
 // Spans come from the same formatter that writes the ledger text, not from

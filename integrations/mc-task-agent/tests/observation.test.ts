@@ -466,3 +466,17 @@ test('only bare native ambient cues can accompany quiet time', () => {
     assert.equal(passiveAmbient({...e,...patch}),false);
   }
 });
+
+test('visualSight passes through currentSceneParts and formatSceneUpdate within its bounded limit', () => {
+  const cue = '[视觉视野] 本次在当前世界尚未实景看图；需要看清地形、建筑外观或风景时，可调 mc_review_view {"mode":"third","focus":"..."}。';
+  const scene = {
+    text: '',
+    snapshotTypes: [],
+    decision: { sampledAtMs: 4_000, state: {} },
+    parts: [{ key: 'visualSight', text: cue }],
+  };
+  const parts = currentSceneParts(scene, 4_000)!;
+  assert.equal(parts.visualSight, cue);
+  const full = formatSceneUpdate('minecraft:overworld', parts, undefined, 4_000)!;
+  assert.match(full.text, /视觉视野.*mc_review_view/u);
+});

@@ -310,6 +310,14 @@ const definition = (hostBody?: HostBody) => ({
       const current = () => active?.lease === lease;
       let pendingScene: { key: string; at: number; after: number; transition: boolean } | undefined;
       let lastScene: SceneAnchor | undefined;
+      let lastCommentarySnapAt = 0;
+      const commentarySceneText = (scope: MinecraftScope, rawParts: Record<string, string> | null | undefined): string | null => {
+        if (!rawParts) return null;
+        const lines = ['place', 'clock', 'life', 'goals', 'construction']
+          .map(k => rawParts[k]?.trim())
+          .filter((v): v is string => Boolean(v));
+        return lines.length ? `${scopePrefix(scope)} [当前现场]\n${lines.join('\n')}` : null;
+      };
       let transitionResample: { key: string; after: number } | undefined;
       const armScene = (key: string | undefined, eventTime?: string, transition = false, travelChanged = false) => {
         const now = Date.now();
@@ -360,7 +368,9 @@ const definition = (hostBody?: HostBody) => ({
             });
             if (!update) return null;
             lastScene = update.next;
-            Object.assign(meta, scope, { contextScope: contextScopeKey(scope) });
+            const commentaryText = commentarySceneText(scope, rawParts);
+            Object.assign(meta, scope, { contextScope: contextScopeKey(scope), ...(commentaryText ? { commentary: { text: commentaryText } } : {}) });
+            if (commentaryText) lastCommentarySnapAt = renderNow;
             return `${scopePrefix(scope)} ${update.header}\n${update.text}`;
           },
         }, { trigger: 'piggyback' });
@@ -603,6 +613,31 @@ const definition = (hostBody?: HostBody) => ({
                       ? projectedSystemPacket(normalized.text) : {})} : {}),
                 nativeType: event.type, bodyRun: event.run, bodyCursor: event.cursor },
             }, suppressWorkerSubstep || quietTracking ? { trigger: 'piggyback', deliver: false } : { trigger: passiveTitle ? 'piggyback' : effectiveTrigger, deliver: observation.deliver }).catch(error => log.warn('Minecraft observation delivery failed', { error: String(error) }));
+            if (terminalTask && !suppressWorkerSubstep && !quietTracking && observation.deliver !== false
+              && nowMs - lastCommentarySnapAt >= 20_000) {
+              queueMicrotask(() => {
+                if (!current()) return;
+                const postNow = Date.now();
+                if (postNow - lastCommentarySnapAt < 20_000) return;
+                const latestStatus = body.status();
+                if (latestStatus.connection?.ready !== true) return;
+                const latestScope = observedScope(instanceScope, latestStatus.facts);
+                const freshParts = sceneParts(latestStatus.facts, postNow - 10_000);
+                const text = commentarySceneText(latestScope, freshParts);
+                if (!text) return;
+                lastCommentarySnapAt = postNow;
+                void worldHost.pushEvent({
+                  type: SNAPSHOT,
+                  ts: new Date(postNow).toISOString(),
+                  source: context.id,
+                  origin: 'external',
+                  senderKey: context.id,
+                  tags: ['snapshot'],
+                  text,
+                  meta: { ...latestScope, contextScope: contextScopeKey(latestScope), serverPack, bodyRun: body.journal.run, commentary: { text } },
+                }, { trigger: 'piggyback', deliver: false }).catch(() => {});
+              });
+            }
             return;
           }
           const incoming = message.kind === 'incoming';
