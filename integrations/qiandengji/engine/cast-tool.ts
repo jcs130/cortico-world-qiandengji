@@ -113,7 +113,7 @@ export function invokeQiandengjiCast(port: QiandengjiCastToolPort, args: Record<
       const until = port.abilities.castReadyAt?.(spell, now);
       if (until && Number.isFinite(until) && until > now) {
         readyAt = until;
-        hint = `；${spell} 暂缓约${Math.ceil((until - now)/1000)}秒，冷却时勿重发或轮询`;
+        hint = `；${spell} 暂缓约${Math.ceil((until - now)/1000)}秒，冷却时勿重发或轮询（冷却结束不会自动唤醒；安全时无需原地空等冷却，可同时推进移动或其他动作，若仅等待请直接调用 end_turn）`;
       }
     } catch { /* optional readout on older adapters */ }
     const submitted = {
