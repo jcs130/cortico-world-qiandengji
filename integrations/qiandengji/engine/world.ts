@@ -592,10 +592,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private partyHelp(name:string,id:string,scope:string,body:string,at:number,now:number){
     if(now<at||now-at>30_000||this.bridge?.bot?.players?.[name]?.uuid!==id||
        !this.cooperationParty.joined(scope,now,name,id))return;
-    if((this as unknown as GoalPort).notePeerPlan?.(name,'party',body,at)){
-      super.emit('minecraft.event','队友提到自己的计划。看【互助】，可先做一件对对方有用的准备，不以此认定答应同行。',false,
-        {trigger:'debounce',meta:{channel:'system',replyEligibility:'system',chatRoutingSource:'party-help'}},'server-extension');
-    }
+    // The core samples inventory, checks real landmarks and schedules a
+    // confirmed meeting. Do not emit a second synthetic "go prepare" event.
+    (this as unknown as GoalPort).notePeerPlan?.(name,'party',body,at);
   }
   private gatherDestination(command:string){
     const m=/^\/mycli\s+social\s+party\s+(?:gather|rally)(?:\s+(arena|here))?(?:\s+--json)?$/iu.exec(command.trim());

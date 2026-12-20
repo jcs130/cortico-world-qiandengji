@@ -777,13 +777,14 @@ test('retains idle continuation after a read-only response, caps follow-up, and 
   t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
   t.mock.method(MinecraftAgentClient.prototype, 'call', async (name: string) => name === 'mc_stop' ? { text: 'stopped' }
     : { text: 'Task accepted', execution: { id: 'admitted:1', kind: 'task', phase: 'accepted', terminal: false, goalCompleted: false } });
+  let completed = 0;
   let mode: 'idle' | 'busy' = 'idle';
   t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
     connection: { ready: true },
     facts: {
       world: { key: 'minecraft:world_new', source: 'vanilla-login', dimensionType: 'minecraft:overworld' },
       performanceActivity: { mode, observedAt: Date.now(), activityId: `act:${mode}`, scopeId: 'native-scope' },
-      idleWork: { sampledAtMs: Date.now(), goal: { slot: 2, revision: 3, text: '备好远行工具', next: '补供给', completed: 0, total: 2 },
+      idleWork: { sampledAtMs: Date.now(), goal: { slot: 2, revision: 3, text: '备好远行工具', next: '补供给', completed, total: 3 },
         furnace: { at: [2, 64, 2], loadedAtMs: now - 1000, estimatedDoneAtMs: now + 600_000 } },
     },
   }));
@@ -811,14 +812,20 @@ test('retains idle continuation after a read-only response, caps follow-up, and 
     t.mock.timers.tick(150_000);
     assert.equal(cue().length, 3);
 
+    completed=1;
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(cue().map(row=>row.meta?.idleReadinessCue),['initial','retry','recheck','recheck']);
+    completed=0; t.mock.timers.tick(30_000); completed=1; t.mock.timers.tick(90_000);
+    assert.equal(cue().length,4);
+    completed=2;
     const stop = world.tools().find(item => item.name === 'mc_stop')!;
     await stop.handler({}, { role: 'operator', log: host.log });
     t.mock.timers.tick(600_000);
-    assert.equal(cue().length, 3);
+    assert.equal(cue().length, 4);
     await mcDo.handler({ steps: [{ skill: 'goto', at: [1, 64, 1] }] }, { role: 'main', log: host.log });
     mode = 'busy';
     t.mock.timers.tick(70_000);
-    assert.equal(cue().length, 3);
+    assert.equal(cue().length, 4);
     mode = 'idle';
     t.mock.timers.tick(5_000);
     t.mock.timers.tick(10_000);

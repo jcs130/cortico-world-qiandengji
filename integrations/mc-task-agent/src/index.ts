@@ -402,6 +402,9 @@ const definition = (hostBody?: HostBody) => ({
         clearFollowThrough?():void;
       };
       let rechecked = false;
+      // Only a newly completed step on the same board can make a recheck
+      // useful again. Reads, text edits and switching slots are not progress.
+      const checkedSteps = new Map<number,number>();
       // The pinned baseline predates the bounded refusal recheck. Do not
       // invent a second timer or disturb its movement and human-input resets.
       const refusalPolicy: { noteRefusal?(at:number):void; clearRefusals?():void } =
@@ -412,6 +415,7 @@ const definition = (hostBody?: HostBody) => ({
       let cursorKey: string | undefined;
       const resetIdleClock = () => {
         idleWake.reset();
+        checkedSteps.clear();
         rechecked = false;
         refusedAt = 0;
         idleSinceMs = null;
@@ -864,10 +868,15 @@ const definition = (hostBody?: HostBody) => ({
         const help = !busy && !hostBody && !cursor && !meal && !boat
           ? status.facts?.parts?.find(p=>p.key==='commitments')?.text.match(/【互助】[^。\n]*(?:。(?!\s*有效约定：)[^。\n]*){0,4}。?/u)?.[0]
           : undefined;
-        const recheck = rechecked ? late : !!(alternative?.due || help || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
+        const activeStep = !hostBody && !busy && !meal && !boat && !cursor && !block ? work?.goal : undefined;
+        const priorStep = activeStep && checkedSteps.get(activeStep.slot);
+        const advanced = !!activeStep && priorStep !== undefined && activeStep.completed > priorStep
+          && activeStep.completed < activeStep.total;
+        const recheck = rechecked ? late || advanced : !!(alternative?.due || help || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
         const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck });
         if (cue) {
           if (cue === 'recheck') {
+            if(activeStep)checkedSteps.set(activeStep.slot, Math.max(priorStep ?? 0,activeStep.completed));
             if (late && block) block.lateCues++;
             rechecked = true;
           }
