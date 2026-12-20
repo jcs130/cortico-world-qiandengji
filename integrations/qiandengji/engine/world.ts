@@ -99,6 +99,7 @@ const fittings={
 const fixtureName={bed:'完整床',door:'双格门',window:'外窗玻璃'};
 // The published minimum peer predates goal adjustment. Older SDKs stay passive.
 type GoalPort={
+  notePeerPlan?:(account:string,channel:'party',text:string,at:number)=>boolean;
   goalAdjustment?:(now:number)=>{phase:string;cue:string;partner?:string;shortfalls?:number}|undefined;
   noteGoalContact?:(account:string)=>void;
   noteGoalShortfall?:(run:string)=>void;
@@ -581,7 +582,19 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private platformRead?:{scope:string;at:number};
   private assemblyCue?:{scope:string;at:number;text:string};
   private partySignal?:{scope:string;at:number;destination:string};
-  private locateTrip?:{scope:string;at:number;until?:number};
+  private locateTrip?:{scope:string;at:number;until?:number;target:string;bot:Bot|undefined;generation:number};
+  private metPeer?:{bot:Bot;generation:number;at:number;name:string;world:string};
+  // A late roster may only corroborate a recent, already authenticated party
+  // line. Never infer a task, a destination or permission from the text.
+  private pendingPeers?:Map<string,{name:string;id:string;scope:string;at:number;body:string}>;
+  private partyHelp(name:string,id:string,scope:string,body:string,at:number,now:number){
+    if(now<at||now-at>30_000||this.bridge?.bot?.players?.[name]?.uuid!==id||
+       !this.cooperationParty.joined(scope,now,name,id))return;
+    if((this as unknown as GoalPort).notePeerPlan?.(name,'party',body,at)){
+      super.emit('minecraft.event','队友提到自己的计划。看【互助】，可先做一件对对方有用的准备，不以此认定答应同行。',false,
+        {trigger:'debounce',meta:{channel:'system',replyEligibility:'system',chatRoutingSource:'party-help'}},'server-extension');
+    }
+  }
   private gatherDestination(command:string){
     const m=/^\/mycli\s+social\s+party\s+(?:gather|rally)(?:\s+(arena|here))?(?:\s+--json)?$/iu.exec(command.trim());
     return m?(m[1]?.toLowerCase()??'here'):undefined;
@@ -654,6 +667,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     void withCommandPacing(bot,undefined,()=>{
       if(this.shuttingDown||bot!==this.bridge?.bot||this.cooperationIdentity()?.scope!==who.scope
         ||bot._client?.state!=='play'||!(this.progressHere()?.cooperation()||this.retryNeed(Date.now())||
+          this.pendingPeers&&Array.from(this.pendingPeers.values()).some(p=>p.scope===who.scope&&Date.now()-p.at<=30_000)||
           this.cooperationParty.waiting(who.scope,Date.now())||this.cooperationParty.intent.need(this.goalTable().list,Date.now())))return;
       bot.chat('/mycli social party status --json');
     },5000).catch(()=>{this.diag.write({lane:'link',event:'party-read-unavailable',msg:'No party observation'});});
@@ -666,7 +680,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     if(locateTarget(command)){
       const who=this.cooperationIdentity();
-      if(who)this.locateTrip={scope:who.scope,at:Date.now()};
+      if(who)this.locateTrip={scope:who.scope,at:Date.now(),target:locateTarget(command)!,
+        bot:this.bridge?.bot??undefined,generation:this.connectionGeneration};
     }
     const destination=this.gatherDestination(command);
     if(destination){
@@ -762,6 +777,13 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       if(last?.until&&now>=last.at&&now<last.until&&last.scope===this.cooperationIdentity()?.scope)
         return '未传送。队友传送冷却约剩 '+Math.ceil((last.until-now)/1000)+' 秒，换名字也不重发。它只移动本人，集结应由队友自己到场。';
     }
+    const met=this.metPeer;
+    const body=met?.bot.entity as (Bot['entity'] & {isInWater?:boolean;isInLava?:boolean})|undefined;
+    if(met&&body&&met.bot===this.bridge?.bot&&met.generation===this.connectionGeneration&&Date.now()>=met.at&&Date.now()-met.at<12_000&&
+      /^\/mycli\s+goto\s+arena$/iu.test(command.trim())&&met.world===this.cooperationIdentity()?.world&&
+      met.bot.health>=16&&!body.isInWater&&!body.isInLava&&
+      this.cooperationParty?.intent.need(this.goalTable().list,Date.now()))
+      return '刚到 '+met.name+' 身边，暂不独自折返试炼场。先核实会合目的、对方计划和同行意愿。紧急时优先自救。';
     if(this.partySignal&&this.gatherDestination(command)===this.partySignal.destination&&
       this.partySignal.scope===this.cooperationIdentity()?.scope&&Date.now()-this.partySignal.at<15_000)
       return '刚提交过同一集结，未重发。集结只是通知，先核实本人和队友在平台上能否入场。';
@@ -877,6 +899,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     try{JSON.parse(body.slice('MC_PARTY_STATE '.length));}
     catch{return '[队伍] 广播内容不完整，不据此判定入队或退队。需要确认时查 mc_query {"query":"party.status"}。';}
   }
+  private lastVillageHint?:{bot:Bot|undefined;generation:number;world:string|null;at:number;id:string};
   protected override emit(...args: Parameters<TacticalMinecraftWorld['emit']>): void {
     const [type, text, urgent, options] = args;
     const bot = this.bridge?.bot;
@@ -916,12 +939,20 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       const at=entity?.position;
       return !!at&&player?.uuid===id&&entity?.uuid===id&&entity.isValid!==false&&Math.hypot(at.x-x,at.y-y,at.z-z)<=16;
     });
-    if (type === 'minecraft.chat' && options?.deliver !== false && !args[4]
+    if (type === 'minecraft.chat' && !args[4] && !options?.meta?.outgoing
       && options?.meta?.channel === 'public' && !options.meta.senderUuid && !options.meta.uname
       && typeof body === 'string' && text === '[MC] ' + body) {
       const alert = this.chatPolicy.villageAlert(body, false);
       if (alert) {
-        super.emit('minecraft.event', '[未核实的聊天线索] ' + alert + '。先核实村庄状态。', false,
+        // Legacy broadcasts are archived by the general unsolicited-chat policy.
+        // Surface a bounded observation only. Never treat this as an authenticated
+        // request, permission to travel, a command or an invitation to reply.
+        const now=Date.now(),last=this.lastVillageHint,world=bot?readWorldIdentity(bot).key:null;
+        const id=alert.split(' ')[1]!;
+        if(last&&last.bot===bot&&last.generation===this.connectionGeneration&&last.world===world&&
+          now>=last.at&&now-last.at<(last.id===id?180_000:45_000))return;
+        this.lastVillageHint={bot:bot??undefined,generation:this.connectionGeneration,world,at:now,id};
+        super.emit('minecraft.event', '[未核实的聊天线索] ' + alert + '。先核实村庄状态。核实前不传送、不接单；有余力时可主动帮助村民。', false,
           {trigger:'piggyback',meta:{channel:'system', replyEligibility:'system', chatRoutingSource:'unverified-village-hint'}});
         return;
       }
@@ -965,6 +996,29 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(type==='minecraft.chat'&&feedback?.kind==='server-message'&&(!args[4]||args[4]==='server-extension')&&
        typeof body!=='string'&&!options?.meta?.senderUuid&&!options?.meta?.uname&&
        (options?.meta?.channel===undefined||options.meta.channel==='system')&&hasExecutionFeedbackContext(text,feedback)){
+      if(args[4]==='server-extension' && text.startsWith('[MC 插件] {"type":"MC_MARKET_STATUS"')
+        &&this.cooperationParty&&this.cooperationIdentity()){
+        this.cooperationParty.intent.market(text.slice('[MC 插件] '.length),Date.now());
+      }
+      // Party chat is context, not consent or execution feedback. An unbound
+      // display name must never acquire private player history or a task.
+      const party=/^\[MC 系统\] 千灯纪 » \[Party\] (?:★ )?([A-Za-z0-9_]{1,16}): ([^\r\n]{1,320})$/u.exec(text);
+      if(party&&bot&&this.cooperationParty){
+        const now=Date.now(),who=this.cooperationIdentity();
+        const name=party[1]!,id=bot.players?.[name]?.uuid;
+        if(who&&id&&name.toLowerCase()!==who.name.toLowerCase()){
+          if(this.cooperationParty.joined(who.scope,now,name,id))this.partyHelp(name,id,who.scope,party[2]!,now,now);
+          else if(now-(this.cooperationParty.rosterAt(who.scope)??-Infinity)>60_000){
+            const pending={name,id,scope:who.scope,body:party[2]!,at:now};
+            const peers=this.pendingPeers??=new Map();
+            peers.delete(id);
+            peers.set(id,pending);
+            if(peers.size>8)peers.delete(peers.keys().next().value!);
+            setTimeout(()=>{if(peers.get(id)===pending)peers.delete(id);},30_001).unref();
+            this.readPartyOnce();
+          }
+        }
+      }
       const shown=this.partyNotice?.(text,bot??undefined)??companionNotice(censusLine(text));
       if(shown!==text){
         // The host verifies the exact text before condensing a party packet.
@@ -1863,7 +1917,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       && previous.connectionGeneration === this.connectionGeneration && at - previous.at < 500) return true;
     this.lastNearbyRelay = { text, worldRevision: world.revision, connectionGeneration: this.connectionGeneration, at };
     this.noteDirectChatAddress(relay.displayName, 'public');
-    this.emit('minecraft.chat', `[MC 附近转述，身份未确认] ${relay.displayName}：${relay.body}`, true, {
+    const caution=/试炼.{0,20}(?:无法组队|不能组队|单人挑战)/u.test(relay.body)
+      ? '\n[规则核对] 这是角色说法。试炼可单练，也支持同队同台；以本人委托及 trial.status 入场名单为准。'
+      : /一起|踏查|探险|求助|帮我/u.test(relay.body)
+        ? '\n[同行线索] 可先问对方在做什么、主动帮忙。先核对身份与位置，未获同意不传送或交物。':'';
+    this.emit('minecraft.chat', `[MC 附近转述，身份未确认] ${relay.displayName}：${relay.body}${caution}`, true, {
       meta: { channel: 'nearby', chatChannel: 'nearby', chatScope: 'same-world-range',
         chatRadius: relay.radius, chatRoutingSource: 'server-nearby-relay', socialScope: 'minecraft-server',
         senderKind: 'npc',
@@ -1915,6 +1973,13 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const trip=this.locateTrip;
     if(text.startsWith('MC_PLAYER '))this.noteLocationRow?.(text);
     if(trip&&!trip.until){
+      const arrival=/^已安全抵达 ([A-Za-z0-9_]{1,16}) 身边。 dimension=([a-z0-9_.:-]+) x=-?\d+ y=-?\d+ z=-?\d+$/u.exec(text);
+      if(arrival&&trip.bot&&trip.bot===this.bridge?.bot&&trip.generation===this.connectionGeneration&&
+        arrival[1]!.toLowerCase()===trip.target.toLowerCase()&&Date.now()>=trip.at&&Date.now()-trip.at<=5000){
+        this.metPeer={bot:trip.bot,generation:trip.generation,at:Date.now(),name:arrival[1]!,world:arrival[2]!};
+        this.emit('minecraft.event','已到 '+arrival[1]+' 身边。先核对对方在做的事和会合目的，能帮就一起推进。到场不等于参与试炼。',false,
+          {trigger:'debounce',meta:{channel:'system',replyEligibility:'system'}},'server-extension');
+      }
       const now=Date.now(),limit=/^传送冷却还剩 ([1-9]\d?) 秒；等待结束再传一次，\/mycli locate list 可先核对队友。$/u.exec(text);
       if(now<trip.at||now-trip.at>5000||/^✦ 队友传送术已生效/u.test(text))this.locateTrip=undefined;
       else if(limit&&trip.scope===this.cooperationIdentity()?.scope)trip.until=now+Number(limit[1])*1000;
@@ -1975,6 +2040,12 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         const who=this.cooperationIdentity();
         const now=Date.now();
         const solo=who&&this.cooperationParty.observe(text,who,now);
+        const peers=this.pendingPeers;
+        if(who&&peers?.size&&text.startsWith('MC_PARTY_STATE ')&&this.cooperationParty.rosterAt(who.scope)===now){
+          this.pendingPeers=undefined;
+          for(const p of peers.values())if(who.scope===p.scope)this.partyHelp(p.name,p.id,who.scope,p.body,p.at,now);
+          peers.clear();
+        }
         if(who&&bot&&text.startsWith('MC_PARTY_STATE ')&&text.length>4096&&text.length<=65536
             &&this.cooperationParty.rosterAt(who.scope)===now){
           const brief=partyStatusBrief('[MC 插件] '+text,this.cooperationParty.recentlyGathered(who.scope,now));

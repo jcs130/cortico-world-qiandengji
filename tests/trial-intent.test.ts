@@ -2,6 +2,7 @@ import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,describe,expect,it,vi} from 'vitest';
+import {executionFeedbackContext} from 'agent-mc-world/context';
 import {GuildContracts} from '../integrations/qiandengji/engine/guild-contracts.ts';
 import {Cooperation} from '../integrations/qiandengji/engine/cooperation.ts';
 import {attemptScope,RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
@@ -36,6 +37,72 @@ function rig(scope='old',owner='host-A:'+uuid){
     members:[uuid,...others].map(uuid=>({uuid,canEnterOnConfirmation:true}))}));
   return {check,bot,w,goals,receive,roster,platform};
 }
+const offerStatus={type:'MC_MARKET_STATUS',schemaVersion:1,task:'tm_companion_trial',phase:'perform_action',
+  progress:0,target:1,remaining:1,command:'/mycli arena status',nextCommand:'/mycli arena status',
+  nextAction:'至少两名队友共同通关试炼场第 2 层；一般也可一个人单独练习。'};
+function server(w:any,line:string,source?:string){
+  w.emit('minecraft.chat',line,false,{meta:{executionFeedback:executionFeedbackContext(line)}},source);
+}
+it('uses the authenticated personal market status, never a copied notice, to require two eligible entrants',()=>{
+  vi.useFakeTimers();
+  const {w,check,roster,platform,receive}=rig();
+  const line='[MC 插件] '+JSON.stringify(offerStatus);
+  server(w,line,'Guest');
+  server(w,'[MC 插件] '+JSON.stringify({...offerStatus,progress:1}),'server-extension');
+  expect(check()).toBeNull();
+  server(w,line,'server-extension');
+  expect(check()).toContain('未开场');
+  roster();platform([]);expect(check(confirm)).toContain('未开场');
+  platform([peer]);expect(check(confirm)).toBeNull();
+  receive('已放弃公会委托：结伴向前。');
+  expect(check()).toBeNull();
+});
+it('checks stale party speakers against a fresh named roster before suggesting help, and drops late or mismatched lines',()=>{
+  vi.useFakeTimers();
+  const {w,receive}=rig();
+  const help=w.notePeerPlan=vi.fn(()=>true);
+  const line='[MC 系统] 千灯纪 » [Party] ★ Guest: 我在找山地，装备也缺几件，先缓缓。';
+  const roster=(name:string)=>receive('MC_PARTY_STATE '+JSON.stringify({schemaVersion:1,selfUuid:uuid,action:'status',success:true,
+    inParty:true,roster:[{uuid,online:true,name:'Tester'},{uuid:peer,online:true,name}]}));
+  server(w,line,'Guest');expect(w.readPartyOnce).not.toHaveBeenCalled();
+  server(w,line);expect(help).not.toHaveBeenCalled();
+  expect(w.readPartyOnce).toHaveBeenCalledOnce();
+  roster('Other');expect(help).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(61_000);
+  server(w,line);vi.advanceTimersByTime(31_000);roster('Guest');
+  expect(help).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(61_000);
+  server(w,line);vi.advanceTimersByTime(350);roster('Guest');
+  expect(help).toHaveBeenCalledWith('Guest','party','我在找山地，装备也缺几件，先缓缓。',Date.now()-350);
+  server(w,line);expect(help).toHaveBeenCalledTimes(2);
+});
+it('keeps two concurrent party proposals separate while waiting for membership',()=>{
+  vi.useFakeTimers();
+  const {w,bot,receive}=rig();
+  const id2=uuid.replace(/1$/u,'3');
+  Object.assign(bot.players,{Scout:{uuid:id2}});
+  const help=w.notePeerPlan=vi.fn((_account:string)=>true);
+  server(w,'[MC 系统] 千灯纪 » [Party] Guest: 我还缺头盔。');
+  server(w,'[MC 系统] 千灯纪 » [Party] Scout: 我想找一片森林。');
+  receive('MC_PARTY_STATE '+JSON.stringify({schemaVersion:1,selfUuid:uuid,action:'status',success:true,
+    inParty:true,roster:[{uuid,online:true,name:'Tester'},{uuid:peer,online:true,name:'Guest'},{uuid:id2,online:true,name:'Scout'}]}));
+  expect(help.mock.calls.map(c=>c[0])).toEqual(['Guest','Scout']);
+});
+it('checks a rendezvous before bouncing back to the trial while leaving emergency exits available',()=>{
+  vi.useFakeTimers();
+  const {w,bot,receive,check}=rig();
+  Object.assign(bot,{health:20,entity:{}});
+  server(w,'[MC 插件] '+JSON.stringify(offerStatus),'server-extension');
+  w.extensionCommandSubmitted('/mycli locate tp Guest');
+  receive('已安全抵达 Guest 身边。 dimension=minecraft:overworld x=7 y=65 z=15');
+  expect(check('/mycli goto arena')).toContain('刚到 Guest');
+  expect(check('/mycli goto guild')).toBeNull();
+  Object.assign(bot,{health:7});
+  expect(check('/mycli goto arena')).toBeNull();
+  Object.assign(bot,{health:20});
+  vi.advanceTimersByTime(12_000);
+  expect(check('/mycli goto arena')).toBeNull();
+});
 it('never describes a one-person party as an accepted invitation in chat or voice',async()=>{
   vi.useFakeTimers();
   const {w,receive,roster}=rig(),send=vi.fn(async()=>({text:'sent'}));

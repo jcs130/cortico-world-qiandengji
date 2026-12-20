@@ -114,6 +114,22 @@ export class TrialIntent {
     this.state.observed=needed?at:undefined;
     this.save();
   }
+  // Dedicated, self-scoped server plugin frame. Not from player chat, a
+  // market listing, a goal title or an NPC's prose. Tighten, never grant, entry.
+  market(text:string,now:number):boolean{
+    if(text.length>8192||!text.startsWith('{"type":"MC_MARKET_STATUS"'))return false;
+    let v:Row;
+    try{v=JSON.parse(text);}catch{return false;}
+    if(v.schemaVersion!==1||v.type!=='MC_MARKET_STATUS'||v.task!=='tm_companion_trial'||
+       v.phase!=='perform_action'||v.progress!==0||v.target!==1||v.remaining!==1||
+       v.command!=='/mycli arena status'||v.nextCommand!==v.command||
+       typeof v.nextAction!=='string'||!/^至少两名队友共同通关试炼场第\s*2\s*层/u.test(v.nextAction))return false;
+    this.contract(true,now,false,true);
+    // A current structured journal can establish a distinct companion route.
+    // A generic status page must never silently create one.
+    if(!this.freshRule(now))this.rule={id:'tm_companion_trial',at:now,until:now+120_000,floor:2,route:'teammate'};
+    return true;
+  }
   notice(text:string,now:number){
     if(/^已接公会委托：[^。；\n]+[。；]/u.test(text))this.contract(playerRule(text),now,true,fromFirst(text));
     else if(guildContractReleased(text)||text.startsWith('委托交付成功！'))this.contract(false,now);

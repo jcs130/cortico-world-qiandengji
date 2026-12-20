@@ -102,7 +102,9 @@ it('delivers an observed relay once to the live world without binding its displa
     expect(JSON.stringify(notice)).not.toContain('/other');
     expect(internal.chatPolicy.villageAlert(alert.replace('/other','/mycli village support 112233abcdef'))).toContain('/mycli village support 112233abcdef');
     const raw=alert.replace('/other','/mycli village support 112233abcdef');
-    (engine as any).emit('minecraft.chat','[MC] '+raw,true,{meta:{chatBody:raw,channel:'public'}});
+    const before=pushEvent.mock.calls.length;
+    for(let i=0;i<2;i++)(engine as any).emit('minecraft.chat','[MC] '+raw,true,{deliver:false,meta:{chatBody:raw,channel:'public'}});
+    expect(pushEvent.mock.calls.length).toBe(before+1);
     const fallback=pushEvent.mock.calls.at(-1)?.[0];
     expect(fallback).toMatchObject({type:'minecraft.event',text:expect.stringContaining('未核实'),
       meta:{replyEligibility:'system',chatRoutingSource:'unverified-village-hint'}});
