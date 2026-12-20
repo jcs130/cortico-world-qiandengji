@@ -742,7 +742,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     if(/\s(?:recycle|stash|储物)\s/iu.test(command))this.trialEquipment?.submitted(command,this.housingViewer());
     if (isShopOrder(command)) this.pendingPurchases?.submitted(command,this.housingViewer());
-    this.contractRelease?.submitted(command);
+    this.contractRelease?.submitted(command, this.housingViewer());
     this.villageOrders?.submitted(command,this.housingViewer());
     if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|verify|cancel|submit)\b/iu.test(command))this.housing?.engineering?.invalidate();
     const invited=invitationTarget(command);
@@ -2060,7 +2060,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     if (/^(?:已接公会委托|已放弃|公会委托已|委托交付成功|阶段已交付|当前没有在办|MC_MARKET_(?:VERIFY|STATUS|CHECK) )/u.test(text))this.housing?.engineering?.invalidate();
     if(text.startsWith('MC_VILLAGE_GUILD '))this.villageOrders?.observe(text,this.housingViewer());
-    this.contractRelease?.notice(text,text.startsWith('已有在途委托「')?this.housingViewer():undefined);
+    this.contractRelease?.notice(text,/^(?:已有在途委托「|MC_GUILD_EXAM )/u.test(text)?this.housingViewer():undefined);
     this.combatSpells.noteTargetFeedback(text);
     const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
     const player=this.bridge?.bot,now=Date.now();
@@ -2224,7 +2224,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const history=rosterHistoryHint(facts.parts?.find(p=>p.key==='goals')?.text??'');
     const activePlans=rpg?this.goalTable().list:[];
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[history,this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
+      parts=[{key:'rpgProgress',text:[history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},

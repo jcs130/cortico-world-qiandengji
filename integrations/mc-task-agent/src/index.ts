@@ -399,6 +399,7 @@ const definition = (hostBody?: HostBody) => ({
       // owns progress comparison across wake windows and harmless reads.
       const continuity = idleWake as IdleReadinessWakePolicy & {
         followThrough?(facts: unknown, now:number): {slot:number;revision:number;observations:number;note:string}|undefined;
+        preparationOpportunity?(facts: unknown, now:number): string | undefined;
         clearFollowThrough?():void;
       };
       let rechecked = false;
@@ -873,7 +874,13 @@ const definition = (hostBody?: HostBody) => ({
         const advanced = !!activeStep && priorStep !== undefined && activeStep.completed > priorStep
           && activeStep.completed < activeStep.total;
         const recheck = rechecked ? late || advanced : !!(alternative?.due || help || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
-        const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck });
+        // Share the SDK's bounded wake budget. A concrete prerequisite can change
+        // an idle decision even if the board has not advanced. Never wake a held body.
+        const preparation = !hostBody && !boat && !cursor && !busy && !meal && !help
+          && !advanced && !late && !alternative?.due && !decision && work
+          ? continuity.preparationOpportunity?.(status.facts, now) : undefined;
+        const sample = { nowMs: native.observedAt, ready: true, busy, recheck, preparation: !!preparation };
+        const cue = idleWake.sample(sample);
         if (cue) {
           if (cue === 'recheck') {
             if(activeStep)checkedSteps.set(activeStep.slot, Math.max(priorStep ?? 0,activeStep.completed));
@@ -883,10 +890,11 @@ const definition = (hostBody?: HostBody) => ({
           const idleSeconds = Math.max(0, Math.floor((native.observedAt - (idleSinceMs ?? native.observedAt)) / 1000));
           const duration = idleSeconds < 60 ? `${idleSeconds} 秒` : `${Math.floor(idleSeconds / 60)} 分钟`;
           armScene(scope.world, ts);
-          const contextLines = alternative && cue !== 'initial' ? [] : describeIdleWork(work);
+          const contextLines = preparation ? [preparation]
+            : alternative && cue !== 'initial' ? [] : describeIdleWork(work);
           const follow = !hostBody && !cursor && !boat && !meal && !busy && work
             ? continuity.followThrough?.(status.facts,now) : undefined;
-          if (follow) contextLines.unshift(follow.note);
+          if (follow && !preparation) contextLines.unshift(follow.note);
           if (help) contextLines.unshift(help);
           if (!busy && refusedAt && now >= refusedAt && now - refusedAt < 90_000) {
             contextLines.push('上一条主动消息未发出，别反复喊话。若需要同伴，按正式名单和实际位置判断下一步；暂时无法会合就保留约定，先做一件可独立推进的事。');
@@ -916,13 +924,14 @@ const definition = (hostBody?: HostBody) => ({
           else if (decision) contextLines.push('原动作已经结束，无需再等它的回执。遵守停手、休息、等人和审批约定。'
             + '若安全且已获授权，按新证据行动，条件未变就换入口或前置步骤，缺关键事实才查一次。'
             + (late ? '按实际位置和物资变化验收。若在脱困，只满足水平距离还要核对高度和出口。' : ''));
-          else if (!hostBody && !meal && !block && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
+          else if (!preparation && !hostBody && !meal && !block && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
           void worldHost.pushEvent({
             type: OBSERVATION, ts, source: context.id, origin: 'external',
             senderKey: context.id,
             text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
               ...contextLines].join('\n'),
             meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds,
+              ...(preparation ? { inventoryPreparation: true } : {}),
               ...(follow ? { progressRecheck:{slot:follow.slot,revision:follow.revision,observations:follow.observations} } : {}),
               ...(alternative && cue !== 'initial' ? { independentChoice: true } : {}), serverPack, bodyRun: body.journal.run },
           }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));

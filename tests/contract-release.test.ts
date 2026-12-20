@@ -87,3 +87,24 @@ it('a sent or refused operation never clears a verified active contract',()=>{
   expect(g.actionGates(viewer,4000)).toEqual([]);
   expect(g.admission(next,viewer,4000)).toBeNull();
 });
+
+it('stops replaying a refused exam only with a correlated personal busy reply, not on speculation',()=>{
+  const g=new ContractRelease(), exam='/mycli guild exam start basic';
+  const denied='MC_GUILD_EXAM {"type":"error","ok":false,"reason":"task_slot_busy"}';
+  g.journal(page,1000,viewer);
+  g.notice(denied,viewer,1100);
+  expect(g.admission(exam,viewer,1150)).toBeNull();
+  g.submitted(exam,viewer,1200);
+  g.notice(denied,{...viewer,revision:2},1250);
+  expect(g.admission(exam,viewer,1300)).toBeNull();
+  g.notice(denied,viewer,1400);
+  expect(g.admission(exam,viewer,2000)).toContain('task_slot_busy');
+  expect(g.admission(exam,{...viewer,connection:2},2000)).toBeNull();
+  expect(g.admission('/mycli guild exam status',viewer,2000)).toBeNull();
+  expect(g.admission(exam+'_other',viewer,2000)).toBeNull();
+  expect(g.admission(exam,viewer,125000)).toBeNull();
+  g.journal(page,126000,viewer);
+  expect(g.admission(exam,viewer,127000)).toContain('task_slot_busy');
+  g.journal({filter:'mine',items:[]},128000,viewer);
+  expect(g.admission(exam,viewer,129000)).toBeNull();
+});

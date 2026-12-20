@@ -1638,3 +1638,34 @@ test(`independent choice on a ${board} board (previous block=${pastBlock}) respe
     assert.equal(cues().length,expected.length);
   } finally {await world.stop()}
 });
+
+test('a material-backed idle opportunity can interrupt a stale plan once, without inventing progress', async t=>{
+  if (!('preparationOpportunity' in IdleReadinessWakePolicy.prototype)) return t.skip('older public SDK');
+  t.mock.timers.enable({apis:['setInterval','Date'], now:4_000_000});
+  const {world,host}=fixture(t,false);
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>{
+    const at=Date.now();
+    return {connection:{ready:true},facts:{
+      world:{key:'minecraft:overworld',source:'vanilla-login',dimensionType:'minecraft:overworld'},
+      readiness:{at},liveQueue:{observedAt:at,running:null,hold:null,waiting:[]},
+      performanceActivity:{mode:'idle',observedAt:at,activityId:'act:idle',scopeId:'native-scope'},
+      idleWork:{sampledAtMs:at,goal:{slot:1,revision:4,text:'备战',next:'再查旧条件',completed:0,total:2},
+        preparation:{kind:'craft',free:4,iron:64,cost:19,note:'空护甲槽，随身铁锭 64，需 19。',
+          steps:[{skill:'craft',item:'iron_chestplate'},{skill:'equip',item:'iron_chestplate'}]}},
+    }};
+  });
+  const push=t.mock.method(host,'pushEvent');
+  const prep=()=>push.mock.calls.map(c=>c.arguments[0]).filter(e=>e.meta?.inventoryPreparation);
+  await world.start(host);
+  try{
+    // MockTimers.tick reports the end of each tick to interval callbacks.
+    for(let n=0;n<14;n++) t.mock.timers.tick(5_000);
+    assert.equal(prep().length,0);
+    for(let n=0;n<120;n++) t.mock.timers.tick(5_000);
+    assert.equal(prep().length,1);
+    assert.match(prep()[0].text,/随身铁锭 64.*iron_chestplate/);
+    assert.doesNotMatch(prep()[0].text,/再查旧条件/);
+  }finally{ await world.stop(); }
+});
