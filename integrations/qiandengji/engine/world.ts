@@ -474,25 +474,44 @@ protected readonly trialSearch = new TrialSearchState();
     return this.rpgProgress.routeReference(this.goalTable().list,view.ownerUuid,view.worldKey);
   }
   private surveyRead?:ReturnType<typeof setTimeout>;
-  private lastSurveyRead?:{key:string;time:number};
+  private readonly surveyReads=new Map<string,{time:number;pending?:Promise<ToolOutcome>}>();
+  // Share entry, observed-page, active-goal and long-walk reads. A failed or
+  // unanswered read consumes the same budget; it never arms a retry timer.
+  private async readSurvey(v:{connection:number;ownerUuid:string;worldKey:string},query:'journal'|'guild.status'){
+    const now=Date.now(),key=JSON.stringify([v.connection,v.ownerUuid,v.worldKey,query]);
+    for(const [k,read] of this.surveyReads)
+      if(!read.pending&&now-read.time>=90_000)this.surveyReads.delete(k);
+    const previous=this.surveyReads.get(key);
+    if(previous)return previous.pending;
+    const read:{time:number;pending?:Promise<ToolOutcome>}={time:now};
+    this.surveyReads.set(key,read);
+    try{
+      read.pending=this.queryServer({query,arguments:query==='journal'?['mine']:[]});
+      return await read.pending;
+    }finally{read.pending=undefined;}
+  }
+  private surveyCandidate(v:{ownerUuid:string;worldKey:string}){
+    const goals=this.goalTable().list,now=Date.now();
+    const active=this.rpgProgress.activeContractGoal(goals,v.ownerUuid,v.worldKey,now,true);
+    if(active)return this.extensionRouteReference()?undefined:active;
+    const blocked=this.rpgProgress.blockedSurveyGoal(goals,v.ownerUuid,v.worldKey,now);
+    if(blocked&&!blocked.at)return blocked;
+  }
   // The server sends the title before the typed status, so the query can
   // resolve early. Only sender-checked feedback may bind a destination.
   private refreshSurveyOnJournal(){
     const bot=this.bridge?.bot, start=this.housingViewer();
     if(!bot||!start||!this.canReadAtSpawn('mycli guild status')||this.surveyRead)return;
-    const match=this.rpgProgress.activeContractGoal(this.goalTable().list,start.ownerUuid,start.worldKey,Date.now(),true);
-    if(!match||this.extensionRouteReference())return;
-    const key=JSON.stringify([start.connection,start.ownerUuid,start.worldKey,match.scope]);
-    if(this.lastSurveyRead?.key===key&&Date.now()-this.lastSurveyRead.time<90_000)return;
+    const match=this.surveyCandidate(start);
+    if(!match)return;
     this.surveyRead=setTimeout(()=>{
       this.surveyRead=undefined;
       const v=this.housingViewer();
       if(!v||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||
          v.connection!==start.connection||v.ownerUuid!==start.ownerUuid||v.worldKey!==start.worldKey||
-         v.revision!==start.revision||!this.canReadAtSpawn('mycli guild status')||this.extensionRouteReference()||
-         this.rpgProgress.activeContractGoal(this.goalTable().list,v.ownerUuid,v.worldKey,Date.now(),true)?.scope!==match.scope)return;
-      this.lastSurveyRead={key,time:Date.now()};
-      void this.queryServer({query:'guild.status',arguments:[]}).catch(()=>this.diag.write({
+         v.revision!==start.revision||!this.canReadAtSpawn('mycli guild status')||
+         JSON.stringify(this.surveyCandidate(v))!==JSON.stringify(match))return;
+      void this.readSurvey(v,'guild.status').catch(()=>this.diag.write({
         lane:'link',event:'survey-read-failed',msg:'委托阶段读数未取得，未推定目标位置。'}));
     },1500);
     this.surveyRead.unref();
@@ -511,31 +530,33 @@ protected readonly trialSearch = new TrialSearchState();
          start.connection!==here.connection||start.revision!==here.revision||start.worldKey!==here.worldKey||
          start.ownerUuid!==here.ownerUuid||next?.scope!==ref.scope||!this.canReadAtSpawn('mycli guild status')||
          Math.hypot(here.at[0]-x,here.at[2]-z)<48)return;
-      void this.queryServer({query:'guild.status',arguments:[]}).catch(()=>this.diag.write({
+      void this.readSurvey(here,'guild.status').catch(()=>this.diag.write({
         lane:'link',event:'survey-checkpoint-failed',msg:'远行后进度未核实，不据路程结算。'}));
     },95_000);
     this.surveyCheckpoint.unref();
   }
   private refreshJournalOnEntry(destination?:string){
-    if(this.surveyRead||!this.canReadAtSpawn('mycli journal mine --json'))return;
+    if(this.surveyRead||!this.canReadAtSpawn('mycli journal mine --json')&&!this.canReadAtSpawn('mycli guild status'))return;
     const original=this.bridge?.bot,generation=this.connectionGeneration;
     // A respawn can precede the first column. Wait only for the local ready
     // signal. No network request is sent until the new view is authenticated.
     const check=(attempt:number)=>{
       this.surveyRead=undefined;
       const bot=this.bridge?.bot;
-      if(this.shuttingDown||generation!==this.connectionGeneration||
-         (original&&bot&&original!==bot)||!this.canReadAtSpawn('mycli journal mine --json'))return;
+      if(this.shuttingDown||generation!==this.connectionGeneration||original&&bot&&original!==bot)return;
       const v=this.housingViewer();
       if(!v||!bot||bot._client?.state!=='play'){
         if(attempt<4)this.surveyRead=setTimeout(()=>check(attempt+1),1500).unref();
         return;
       }
       if(destination&&v.worldKey!==destination)return;
-      const active=this.goalTable().list.filter(g=>(!g.status||g.status==='active'||checkPortalBlock(g))&&!('recheckHold' in g&&g.recheckHold)&&g.evidenceScope?.startsWith('contract:'));
-      if(!active.length)return;
-      if(this.rpgProgress.activeContractGoal(active,v.ownerUuid,v.worldKey,Date.now(),true))return this.refreshSurveyOnJournal();
-      void this.queryServer({query:'journal',arguments:['mine']}).catch(()=>this.diag.write({
+      const goals=this.goalTable().list,now=Date.now();
+      if(this.rpgProgress.activeContractGoal(goals,v.ownerUuid,v.worldKey,now,true)||
+         this.rpgProgress.blockedSurveyGoal(goals,v.ownerUuid,v.worldKey,now))return this.refreshSurveyOnJournal();
+      const active=goals.some(g=>(!g.status||g.status==='active'||checkPortalBlock(g))&&!('recheckHold' in g&&g.recheckHold)&&g.evidenceScope?.startsWith('contract:'));
+      if(!this.canReadAtSpawn('mycli journal mine --json')||
+         !active&&!this.rpgProgress.blockedEntryRead(goals,v.ownerUuid,v.worldKey,now))return;
+      void this.readSurvey(v,'journal').catch(()=>this.diag.write({
         lane:'link',event:'survey-journal-failed',msg:'换界后的在办委托未核实。'}));
     };
     this.surveyRead=setTimeout(()=>check(0),3000).unref();
@@ -612,7 +633,7 @@ protected readonly trialSearch = new TrialSearchState();
       const current=this.goalTable().list.find(g=>g.slot===slot);
       if(!current||current.at!==at||(current.revision??1)!==revision||
          this.rpgProgress.contractRefreshKey(current,view.ownerUuid,view.worldKey,Date.now())!==key)return;
-      return this.queryServer({query:'journal',arguments:['mine']});
+      return this.readSurvey(view,'journal');
     }};
   }
   protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[]){
@@ -2334,7 +2355,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const activePlans=rpg?this.goalTable().list:[];
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
       parts=[{key:'rpgProgress',text:[history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
-        rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
+        rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
@@ -2569,7 +2590,6 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionRespawn(refresh=true) {
     clearTimeout(this.surveyRead);
     clearTimeout(this.surveyCheckpoint);
-    this.lastSurveyRead=undefined;
     this.surveyRead=undefined;
     if(refresh)this.refreshJournalOnEntry();
     this.peerPoses?.reset();

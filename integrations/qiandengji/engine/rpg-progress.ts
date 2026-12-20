@@ -9,6 +9,9 @@ type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:
 type Goal={kind?:string|null;text:string;target?:string|null;at?:number;restartAttempt?:boolean;
   evidenceScope?:string;plan?:{steps:readonly TrialChecklistStep[]}};
 type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null;evidenceScope?:string})[]};
+type ContractSlot=ContractGoal & {slot:number;revision?:number;status?:string;blockerReason?:string|null;recheckHold?:boolean};
+const blockedSlot=(g:ContractSlot)=>g.status==='blocked'&&!g.recheckHold&&!g.restartAttempt&&!checkPortalBlock(g)&&
+  /^contract:[a-f0-9]{64}$/u.test(g.evidenceScope??'')&&guildContractGoal(g);
 export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
@@ -268,6 +271,29 @@ export class RpgProgress {
       (!g.status||g.status==='active'||(readPortalBlock&&checkPortalBlock(g))));
     if(matching.length===1)return {scope,slot:matching[0]!.slot};
   }
+  // A blocked slot can justify a read at entry, never periodic refresh, routing or admission.
+  blockedEntryRead(goals:readonly ContractSlot[],owner:string,world:string,now=Date.now()){
+    if(!owner||!world||this.subject&&this.subject!==owner||this.world&&this.world!==world)return false;
+    const page=this.journalPage;
+    if(this.contracts.current(now)||page?.mineAll&&now<=page.at+120_000)return false;
+    return goals.some(blockedSlot);
+  }
+  blockedSurveyGoal(goals:readonly ContractSlot[],owner:string,world:string,now=Date.now()){
+    const live=this.contracts.current(now),page=this.journalPage;
+    if(!owner||owner!==this.subject||!world||world!==this.world||!live||live.noRefresh||live.run===live.local||
+       !page?.mineAll||page.at>live.seen||now<page.at||now>page.at+120_000)return;
+    const row=page.rows.get('contract:'+live.id);
+    if(!row||row.observedAt!==page.at||row.runId!==live.run||row.blockedBy||row.verified||row.canSubmit||
+       inactive.has(row.phase)||row.next!=='/mycli guild status')return;
+    const scope=attemptScope(world,'contract',live.id,live.run);
+    const matches=goals.filter(g=>g.evidenceScope===scope),slot=matches[0];
+    const target='contract:'+live.id;
+    if(matches.length!==1||!slot||!blockedSlot(slot)||
+       slot.target&&slot.target!==target&&slot.target!==target+':'+live.run)return;
+    const s=this.survey;
+    const at=s?.scope===scope&&now>=s.seen&&now-s.seen<=120_000?s.at:undefined;
+    return {scope,slot:slot.slot,revision:slot.revision??1,created:slot.at,at};
+  }
   routeReference(goals:Parameters<RpgProgress['activeContractGoal']>[0],owner:string,world:string,now=Date.now()){
     const survey=this.survey;
     if(!survey||now<survey.seen||now-survey.seen>120_000)return;
@@ -288,7 +314,7 @@ export class RpgProgress {
   }
   // v1 has no shared snapshot revision. A page is a view, never a replacement
   // for the domain ledger and never a fragment to append to an earlier page.
-  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string;offers?:string[]};
+  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string;offers?:string[];mineAll:boolean};
   /** A journal summary can prompt a read, never stand in for a status receipt. */
   journalShelter(now=Date.now()){
     const page=this.journalPage;
@@ -480,7 +506,8 @@ export class RpgProgress {
       const offers=(v.items as Row[]).flatMap(r=>r.sourceSystem==='offer'&&r.group==='guild'&&
         r.journalState==='available'&&r.phase==='available'&&id(r.sourceId)&&
         (r.worldKey===undefined||r.worldKey===this.world)?[String(r.sourceId)]:[]);
-      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun,offers:newer?undefined:offers};
+      const mineAll=!newer&&(v.filter==='mine'||v.filter==='all');
+      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun,offers:newer?undefined:offers,mineAll};
       if(!newer)return {journal:v,at};
     }
   }
@@ -542,6 +569,9 @@ export class RpgProgress {
     if(!slot)return '本人在办 '+target+'，本世界目标板缺这项。用 mc_goal add 保留 target 和待办，可暂放，不重复接单。';
     if(slot.evidenceScope&&this.belongs(row,slot.evidenceScope)){
       const survey=this.survey;
+      const blocked=this.blockedSurveyGoal(goals,this.subject??'',this.world,now);
+      if(blocked?.at)return '目标 #'+blocked.slot+' 委托参考点 '+this.world+' ['+blocked.at.join(',')+
+        ']（只读，入口和安全路线未验）。仍有阻碍，先核实挡路或补给问题已解除再续原槽，当前目标不变。';
       if(survey?.portal&&survey.scope===slot.evidenceScope&&now>=survey.seen&&now-survey.seen<=120_000&&
           this.activeContractGoal(goals,this.subject??'',this.world,now,true)?.slot===slot.slot){
         const lead=portalLookup?.();
@@ -653,7 +683,7 @@ export class RpgProgress {
     const page=this.journalPage;
     return page?.counts&&page.at<=now+5000&&now<page.validUntil?{...page.counts}:undefined;
   }
-  brief(rows:Progress[],now=Date.now(),focus?:GoalFocus){
+  brief(rows:Progress[],now=Date.now(),focus?:GoalFocus,goals:readonly ContractSlot[]=focus?.goals??[]){
     const c=this.taskCounts(now);
     const offers=this.journalPage?.offers?.filter(id=>id!==this.contracts.current(now)?.id);
     const totals=c?'[本人任务] '+(c.sourcesPending?'暂见':'')+'已接 '+c.accepted+'（进行中 '+c.in_progress+
@@ -669,6 +699,9 @@ export class RpgProgress {
       r.kind==='contract'&&(r.verified||this.contracts.current(now)?.id===r.id)?0:r.kind==='main'?1:2;
     const nextStep=(r:Progress)=>{
       const s=this.survey;
+      const contractScope=r.kind==='contract'&&r.runId&&attemptScope(this.world,'contract',r.id,r.runId);
+      if(contractScope&&goals.some(g=>blockedSlot(g)&&g.evidenceScope===contractScope))
+        return ' 原槽受阻，参考点不能证明已能通行';
       if(s&&r.kind==='contract'&&r.runId&&s.scope===attemptScope(this.world,'contract',r.id,r.runId)&&
          this.contracts.current(now)?.run===r.runId&&!r.blockedBy&&!r.verified&&!r.canSubmit&&
          !inactive.has(r.phase)&&r.next==='/mycli guild status'&&now>=s.seen&&now-s.seen<=120_000)

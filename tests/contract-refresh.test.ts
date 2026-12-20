@@ -176,6 +176,103 @@ it('distinguishes a portal from a map pin and never copies a route to the other 
   expect(r.routeReference([next],me,'minecraft:the_nether',seen+15)?.at).toEqual([-140,430]);
 });
 
+function blockedFixture(){
+  const f=fixture(),{goal,engine}=f;
+  const blocked={...goal,target:item.itemId+':'+item.runId,status:'blocked',slot:4,blockerReason:'还需补给，前方墙面挡路'};
+  const other={slot:3,text:'整理背包',status:'active'};
+  const list=[other,blocked];
+  engine.goalTable=()=>({list});
+  engine.cfg.serverSafety.commands.allow.push('mycli guild status');
+  return {...f,blocked,list};
+}
+it('rechecks a blocked commission once on entry without taking over the current slot or giving a route',async()=>{
+  vi.useFakeTimers();
+  try{
+    vi.setSystemTime(seen);
+    const {engine,r,blocked,list}=blockedFixture(),original=structuredClone(list);
+    engine.refreshJournalOnEntry(world);
+    await vi.advanceTimersByTimeAsync(4600);
+    expect(engine.queryServer.mock.calls).toEqual([[{query:'guild.status',arguments:[]}]]);
+    r.observe(survey(),'fixture',me,Date.now());
+    const note=r.contractReminder(list,Date.now());
+    expect(note).toContain('目标 #4 委托参考点 minecraft:overworld [-140,430]');
+    expect(note).toContain('只读');
+    expect(note).toContain('仍有阻碍');
+    expect(note).not.toContain('resume');
+    expect(engine.extensionRouteReference()).toBeUndefined();
+    expect(engine.extensionGoalRefresh(blocked,now)).toBeUndefined();
+    expect(r.activeContractGoal(list,me,world,Date.now(),true)).toBeUndefined();
+    expect(list).toEqual(original);
+    engine.markSurveyCheckpoint();
+    await vi.advanceTimersByTimeAsync(180000);
+    expect(engine.queryServer).toHaveBeenCalledTimes(1);
+    expect(r.contractReminder(list,Date.now())).toBeUndefined();
+  }finally{vi.useRealTimers();}
+});
+it('reads mine once on stale entry and only a fresh scoped journal row can trigger the follow-up',async()=>{
+  vi.useFakeTimers();
+  try{
+    vi.setSystemTime(now);
+    const {engine,r}=blockedFixture();
+    engine.refreshJournalOnEntry();
+    await vi.advanceTimersByTimeAsync(3100);
+    engine.refreshJournalOnEntry();
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(engine.queryServer.mock.calls).toEqual([[{query:'journal',arguments:['mine']}]]);
+    r.observe(page({runId:'another-run'}),'fixture',me,Date.now());
+    engine.refreshSurveyOnJournal();
+    engine.refreshJournalOnEntry();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(engine.queryServer).toHaveBeenCalledTimes(1);
+    r.observe(page().replace('"mine"','"all"'),'fixture',me,Date.now());
+    engine.refreshSurveyOnJournal();
+    await vi.advanceTimersByTimeAsync(1600);
+    engine.refreshSurveyOnJournal();
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(engine.queryServer.mock.calls.slice(1)).toEqual([[{query:'guild.status',arguments:[]}]]);
+  }finally{vi.useRealTimers();}
+});
+it('revalidates an independent blocked read immediately before issuing status',async()=>{
+  vi.useFakeTimers();
+  try{
+    for(const change of [
+      ({blocked})=>blocked.revision++,({blocked})=>Object.assign(blocked,{recheckHold:true}),
+      ({blocked})=>blocked.target=item.itemId+':other-run',({blocked})=>blocked.evidenceScope='contract:wrong',
+      ({blocked})=>blocked.status='active',({blocked})=>blocked.status='paused',
+      ({view})=>view.connection++,({view})=>view.ownerUuid='other',({view})=>view.worldKey='minecraft:the_nether',
+      ({engine})=>engine.cfg.serverSafety.commands.allow=[],
+      ({r})=>r.observe(page({runId:'other'}),'fixture',me,seen+1),
+      ({r})=>r.observe(page().replace('"mine"','"guild"'),'fixture',me,seen+1),
+      ({r})=>r.observe('当前没有在办的委托。','fixture',me,seen+1),
+    ] satisfies Array<(f:ReturnType<typeof blockedFixture>)=>unknown>){
+      vi.setSystemTime(seen);
+      const f=blockedFixture();
+      f.engine.refreshSurveyOnJournal();
+      change(f);
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(f.engine.queryServer,change.toString()).not.toHaveBeenCalled();
+    }
+  }finally{vi.useRealTimers();}
+});
+it('shares an in-flight journal across entry and a regular active refresh even past the throttle window',async()=>{
+  vi.useFakeTimers();
+  try{
+    vi.setSystemTime(now);
+    const {engine,goal}=fixture();
+    let finish!:()=>void;
+    engine.queryServer.mockImplementation(()=>new Promise<void>(resolve=>{finish=resolve;}));
+    const read=engine.extensionGoalRefresh(goal,now).read();
+    engine.refreshJournalOnEntry();
+    await vi.advanceTimersByTimeAsync(91_000);
+    engine.refreshJournalOnEntry();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(engine.queryServer).toHaveBeenCalledTimes(1);
+    finish();
+    await read;
+    await vi.advanceTimersByTimeAsync(240_000);
+    expect(engine.queryServer).toHaveBeenCalledTimes(1);
+  }finally{vi.useRealTimers();}
+});
 it('reads the current contract after travel when a historical slot is still on the board',async()=>{
   vi.useFakeTimers();
   try {
