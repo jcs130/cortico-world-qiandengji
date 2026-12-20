@@ -413,6 +413,23 @@ const active={phase:'moving',active:true,participant:true,run:'one',participantR
 const ended={phase:'ended',active:false,participant:false,outcomeKnown:true,endedAt:1800,endReason:'completed',
  lastOutcome:{id:'cave',active:false,lifecycle:'ended',run:'one',endedAt:1800,reason:'completed',rewardStatus:'ready',
   requiredRooms:3,clearedRooms:3,attendance:3,missingRooms:[],unverifiedRooms:[],nextCommands:['/mycli dungeon claim cave']}};
+it('keeps a dungeon run bound when the goal explicitly excludes the tower',()=>{
+ const r=create();
+ r.observe(site(active),'me',uuid,1200);
+ const dungeon={kind:'explore',target:'dungeon:cave',text:'通关副本 cave'};
+ const scope=r.scope(dungeon,none,1300);
+ expect(scope).toMatch(/^dungeon:/);
+ r.observe(site(ended),'me',uuid,1990);
+ for(const exclude of ['非试炼塔','不含试炼塔','不是试炼塔','排除 trial_tower']){
+  const goal={...dungeon,text:'通过副本探险（'+exclude+'）获取经验'};
+  expect(r.scope(goal,none,2000)).toBe(scope);
+  expect(r.rejection(goal,'done',none,undefined,scope,2000)).toBeNull();
+  expect(r.rejection(goal,'done',none,undefined,'dungeon:other-run',2000)).toBeTruthy();
+ }
+ for(const text of ['未通关试炼塔','通关试炼塔（非普通副本）','普通副本（非试炼塔），随后通关试炼塔']){
+  expect(r.rejection({...dungeon,text},'done',none,undefined,undefined,2000)).toContain('试炼目标仍指向普通副本');
+ }
+});
 it('requires participant-bound dungeon evidence before accepting the same completed run; ready is not claimed',()=>{
  const r=create(),goal={text:'通关副本 cave'};
  const observe=(v:Record<string,unknown>,ts=1200)=>r.observe(site(v),'me',uuid,ts);
