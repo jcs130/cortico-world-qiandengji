@@ -63,6 +63,13 @@ export class TravelLandings {
   mismatch(step: { command: string; at: readonly (string | number)[]; within: number; dimension?: string },
            current: string, now = Date.now()): {block: boolean; hint: string} | null {
     const cmd = step.command.trim();
+    // A relative zero origin in the same realm trivially satisfies the arrival
+    // predicate. Keep absolute, offset and cross-world arrival checks intact.
+    if (/^\/(?:home|(?:warp|mycli\s+(?:travel|cast))\s+home)$/iu.test(cmd)
+        && (!step.dimension || step.dimension.replace(/^minecraft:/, '') === current.replace(/^minecraft:/, ''))
+        && step.at.length === 3 && step.at.every(v => typeof v === 'string' && /^~(?:[+-]?0+)?$/u.test(v))) {
+      return {block:true, hint:'server_travel.at 填的是脚下，无法验证归乡。未发送命令，未确认回家。千灯纪可用 mc_cast {"spell":"home"} 尝试归乡，核对服务端回执、世界和位置；冷却时不要重发。'};
+    }
     const id = cmd === '/mycli guild hall' ? 'guild' : /^\/mycli goto ([^\s=]{1,80})$/u.exec(cmd)?.[1];
     if (!id || step.at.length !== 3 || !step.at.every(Number.isFinite)) return null;
     const dimension = (step.dimension || current).replace(/^minecraft:/, '');

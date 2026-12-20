@@ -93,6 +93,20 @@ describe('千灯纪服务端快捷抵达', () => {
 describe('传送验收与终点分离', () => {
   const current = 'minecraft:overworld';
   const wrong = { command: '/mycli goto arena', at: [-590, 91, -322], within: 5 };
+  it('归乡不能用原地相对坐标冒充已抵达，保留真实落点及跨世界核验', () => {
+    const book = new TravelLandings();
+    const here = { command:'/mycli travel home', at:['~','~','~'], within:3 };
+    for (const command of [here.command, '/warp home', '/HOME', '/mycli cast home']) {
+      expect(book.mismatch({...here,command}, 'minecraft:the_nether')).toMatchObject({
+        block:true, hint:expect.stringContaining('mc_cast {"spell":"home"}'),
+      });
+    }
+    expect(book.mismatch({...here,dimension:'overworld',at:['~0','~-0','~']},current)?.block).toBe(true);
+    expect(book.mismatch({...here,dimension:'world_new'},current)).toBeNull();
+    expect(book.mismatch({...here,at:[0,64,0]},current)).toBeNull();
+    expect(book.mismatch({...here,at:['~','~','~10']},current)).toBeNull();
+    expect(book.mismatch({...here,command:'/warp home2'},current)).toBeNull();
+  });
   it('到达校验不拿远处的步行目的地验收，不替调用方改终点', () => {
     const book = new TravelLandings();
     expect(book.mismatch(wrong, current)?.hint).toContain('[-590,91,-314]');
