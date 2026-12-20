@@ -17,6 +17,34 @@ const packet=(patch:object={})=>({channel:'mcagent:voice',data:Buffer.concat([Bu
 const route={replyToMessageId:msg.messageId,reply:true,text:'好呀'};
 
 describe('recipient-only companion routing',()=>{
+  it('recovers the original UUID-only v1 from the unique live player, replying once and only privately',()=>{
+    const legacy={speakerName:undefined,speakerKind:undefined,speakerAccount:undefined,recipientAccount:undefined};
+    const book=new NumenPrivateReplies();
+    for(const bad of [{speakerName:'PeerTest'},{speakerAccount:'PeerTest'},{recipientAccount:self.account},
+      {speakerKind:'numen'},{speakerKind:'villager'},{recipientUuid:peer},{sentAt:now-31000},{speakerUuid:uuid}])
+      expect(book.receive(packet({...legacy,...bad}),self,now)).toBeUndefined();
+    const invalidRosters:Record<string,{uuid:string}>[]=[{}, {PeerTest:{uuid:id}}, {...self.players,Other:{uuid:peer}}, {...self.players,peertest:{uuid:peer}}];
+    for(const players of invalidRosters)
+      expect(book.receive(packet(legacy),{...self,players},now)).toBeUndefined();
+    expect(book.receive(packet(legacy),self,now)).toMatchObject({account:'PeerTest',display:'PeerTest',uuid:peer,legacy:true});
+    expect(book.receive(packet(),self,now+1)).toBeUndefined();
+    expect(book.reply(route,self,now+2)?.args).toEqual({text:'好呀',to:'PeerTest'});
+    expect(book.reply(route,{...self,players:{PeerTest:{uuid:id}}},now+2)?.error).toBeTruthy();
+  });
+  it('routes a legacy packet into private assistance once even if a caption also arrives',()=>{
+    const engine=Object.create(QiandengjiEngine.prototype);
+    const bot={username:self.account,player:{uuid},players:self.players,_client:{state:'play'}};
+    Object.assign(engine,{bridge:{bot,connected:true,connectionState:{ready:true}},numenPrivate:new NumenPrivateReplies(),
+      noteDirectChatAddress:vi.fn(),notePeerPlan:vi.fn(),emit:vi.fn()});
+    const wire=packet({speakerName:undefined,speakerKind:undefined,speakerAccount:undefined,recipientAccount:undefined,sentAt:Date.now()});
+    expect(engine.extensionServerRelayedChat('[私聊] 标签',msg.messageId)).toBe(true);
+    expect(engine.observePrivate(wire,bot)).toBe(true);
+    expect(engine.observePrivate(wire,bot)).toBe(false);
+    expect(engine.notePeerPlan).toHaveBeenCalledWith('PeerTest','private',msg.text,expect.any(Number));
+    expect(engine.notePeerPlan).toHaveBeenCalledTimes(1);
+    expect(engine.emit).toHaveBeenCalledTimes(1);
+    expect(engine.emit.mock.calls[0][3].meta).toMatchObject({channel:'private',chatScope:'recipient-only',privateIdentitySource:'online-uuid'});
+  });
   it('does not trust the caption, wrong listener, wrong channel, names or reused accounts',()=>{
     const b=new NumenPrivateReplies();
     expect(isPrivateCaption(msg.messageId)).toBe(true);
