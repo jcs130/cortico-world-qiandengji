@@ -769,6 +769,33 @@ test('idle readiness resets on accepted physical work and verified terminal effe
   }
 });
 
+test('idle recheck follows the same verified goal revision once after a proof gap', async t => {
+  const now = 3_000_000;
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now });
+  const { world, host } = fixture(t, false);
+  t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({
+    connection: { ready: true },
+    facts: {
+      world: { key: 'minecraft:overworld', source: 'vanilla-login', dimensionType: 'minecraft:overworld' },
+      performanceActivity: { mode: 'idle', observedAt: Date.now(), activityId: 'act:idle', scopeId: 'native-scope' },
+      idleWork: { sampledAtMs: Date.now(), ...(Date.now() >= now + 43_000 && Date.now() < now + 65_000
+        ? { admissionReview: [{ slot: 3, revision: 3 }, { slot: 4, revision: 2 }] }
+        : { goal: { slot: 4, revision: 2, text: '远行', next: '前往目的地', completed: 0, total: 3 } }) },
+    },
+  }));
+  const push = t.mock.method(host, 'pushEvent');
+  await world.start(host);
+  try {
+    for (let n = 0; n < 40; n++) t.mock.timers.tick(5_000);
+    const cues = push.mock.calls.map(call => call.arguments[0]).filter(row => row.meta?.idleReadinessCue);
+    assert.deepEqual(cues.map(row => row.meta?.idleReadinessCue), ['initial', 'retry', 'recheck', 'recheck']);
+    assert.deepEqual(cues[2].meta?.admissionReview, [{ slot: 3, revision: 3 }, { slot: 4, revision: 2 }]);
+    assert.equal(cues[3].meta?.admissionRestored, true);
+  } finally { await world.stop(); }
+});
+
 test('retains idle continuation after a read-only response, caps follow-up, and respects an operator stop', async t => {
   const now = 3_000_000;
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now });

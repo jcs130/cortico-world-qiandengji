@@ -406,6 +406,7 @@ const definition = (hostBody?: HostBody) => ({
       // Only a newly completed step on the same board can make a recheck
       // useful again. Reads, text edits and switching slots are not progress.
       const checkedSteps = new Map<number,number>();
+      let pendingReview: readonly {slot:number;revision:number}[] | undefined;
       // The pinned baseline predates the bounded refusal recheck. Do not
       // invent a second timer or disturb its movement and human-input resets.
       const refusalPolicy: { noteRefusal?(at:number):void; clearRefusals?():void } =
@@ -417,6 +418,7 @@ const definition = (hostBody?: HostBody) => ({
       const resetIdleClock = () => {
         idleWake.reset();
         checkedSteps.clear();
+        pendingReview = undefined;
         rechecked = false;
         refusedAt = 0;
         idleSinceMs = null;
@@ -870,10 +872,18 @@ const definition = (hostBody?: HostBody) => ({
           ? status.facts?.parts?.find(p=>p.key==='commitments')?.text.match(/【互助】[^。\n]*(?:。(?!\s*有效约定：)[^。\n]*){0,4}。?/u)?.[0]
           : undefined;
         const activeStep = !hostBody && !busy && !meal && !boat && !cursor && !block ? work?.goal : undefined;
+        // A bound goal may disappear from the actionable view while its
+        // proof expires. Never convert that into a pause or permission to act.
+        const review = !hostBody && !busy && !meal && !boat && !cursor && work &&
+          'admissionReview' in work ? work.admissionReview as readonly {slot:number;revision:number}[]|undefined : undefined;
+        if (review) pendingReview = review;
+        const verified = !!activeStep && pendingReview?.some(row => activeStep.slot === row.slot &&
+          activeStep.revision === row.revision) === true;
+        if (busy || (activeStep && !verified)) pendingReview = undefined;
         const priorStep = activeStep && checkedSteps.get(activeStep.slot);
         const advanced = !!activeStep && priorStep !== undefined && activeStep.completed > priorStep
           && activeStep.completed < activeStep.total;
-        const recheck = rechecked ? late || advanced : !!(alternative?.due || help || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
+        const recheck = rechecked ? late || advanced || verified : !!(review || alternative?.due || help || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
         // Share the SDK's bounded wake budget. A concrete prerequisite can change
         // an idle decision even if the board has not advanced. Never wake a held body.
         const preparation = !hostBody && !boat && !cursor && !busy && !meal && !help
@@ -882,6 +892,7 @@ const definition = (hostBody?: HostBody) => ({
         const sample = { nowMs: native.observedAt, ready: true, busy, recheck, preparation: !!preparation };
         const cue = idleWake.sample(sample);
         if (cue) {
+          if (verified) pendingReview = undefined;
           if (cue === 'recheck') {
             if(activeStep)checkedSteps.set(activeStep.slot, Math.max(priorStep ?? 0,activeStep.completed));
             if (late && block) block.lateCues++;
@@ -892,6 +903,7 @@ const definition = (hostBody?: HostBody) => ({
           armScene(scope.world, ts);
           const contextLines = preparation ? [preparation]
             : alternative && cue !== 'initial' ? [] : describeIdleWork(work);
+          if (verified && !preparation) contextLines.unshift('原目标已重新出现在当前可推进列表。按新回执续下一步，到点或转头不代表已完成目标。');
           const follow = !hostBody && !cursor && !boat && !meal && !busy && work
             ? continuity.followThrough?.(status.facts,now) : undefined;
           if (follow && !preparation) contextLines.unshift(follow.note);
@@ -931,6 +943,7 @@ const definition = (hostBody?: HostBody) => ({
             text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
               ...contextLines].join('\n'),
             meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds,
+              ...(review ? {admissionReview:review} : verified ? {admissionRestored:true} : {}),
               ...(preparation ? { inventoryPreparation: true } : {}),
               ...(follow ? { progressRecheck:{slot:follow.slot,revision:follow.revision,observations:follow.observations} } : {}),
               ...(alternative && cue !== 'initial' ? { independentChoice: true } : {}), serverPack, bodyRun: body.journal.run },
@@ -1303,10 +1316,12 @@ const definition = (hostBody?: HostBody) => ({
                 || (boundary && boundary !== bodyDeliveryKey(body.status()))) {
               return connectionRefusal('unconfirmed');
             }
-            if (acceptedIdleWork(call.name, call.args, reply)) {
+            // Server-pack aliases are for transport only. The idle policy and
+            // human stop boundary both consume the public tool contract.
+            if (acceptedIdleWork(tool.name, args, reply)) {
               instance.noteBodyActivity?.(undefined, reply.execution?.id);
             }
-            if (!reply.failed && (call.name === 'mc_stop' || (call.name === 'mc_body' && args.op === 'stop'))
+            if (!reply.failed && (tool.name === 'mc_stop' || (tool.name === 'mc_body' && args.op === 'stop'))
                 && (ctx.role === 'user' || ctx.role === 'operator')) {
               instance.holdIdleWake?.();
             }

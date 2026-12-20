@@ -518,6 +518,15 @@ export class RpgProgress {
     if(this.contracts.delivery(goal,now))return '同名委托已有交付回执。仅核对已绑定原槽，草稿不能结案。';
     return null;
   }
+  /** A stale binding is a reason to ask the server, never a substitute for its reply. */
+  contractRefreshKey(goal:ContractGoal & {status?:string;recheckHold?:boolean},ownerUuid:string,world:string,now:number){
+    if(!ownerUuid||ownerUuid!==this.subject||!world||world!==this.world||
+       !guildContractGoal(goal)||goal.restartAttempt||goal.recheckHold||
+       goal.status!==undefined&&goal.status!=='active'||!goal.evidenceScope?.startsWith('contract:'))return;
+    const row=this.contracts.expiredWitness(this.boundContractGoal(goal,goal.evidenceScope),now);
+    if(!row||goal.evidenceScope!==attemptScope(world,'contract',row.id,row.run)||!this.contractAdmission(goal,now))return;
+    return 'journal:'+row.seen+':'+createHash('sha256').update(JSON.stringify([ownerUuid,goal.evidenceScope])).digest('hex');
+  }
   contractAdmission(goal:ContractGoal,now=Date.now()){
     if(!guildContractGoal(goal))return this.contractDraftNote(goal,now);
     if(goal.restartAttempt){

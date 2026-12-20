@@ -516,6 +516,27 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalIdentity(goal:ContractGoal){
     return guildContractGoal(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
   }
+  protected extensionGoalRefresh(goal:ContractGoal & {slot:number;revision?:number;status?:string;recheckHold?:boolean},now:number):
+      {key:string;read:()=>Promise<unknown>}|undefined{
+    const start=this.housingViewer(),bot=this.bridge?.bot;
+    if(!start||!bot||bot._client?.state!=='play'||this.shuttingDown||!this.canReadAtSpawn('mycli journal mine --json'))return;
+    const key=this.rpgProgress?.contractRefreshKey(goal,start.ownerUuid,start.worldKey,now);
+    if(!key)return;
+    const {slot,at,revision=1}=goal;
+    let used=false;
+    return {key,read:async()=>{
+      if(used)return;
+      used=true;
+      const view=this.housingViewer();
+      if(!view||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||
+         view.connection!==start.connection||view.ownerUuid!==start.ownerUuid||view.worldKey!==start.worldKey||
+         view.revision!==start.revision||!this.canReadAtSpawn('mycli journal mine --json'))return;
+      const current=this.goalTable().list.find(g=>g.slot===slot);
+      if(!current||current.at!==at||(current.revision??1)!==revision||
+         this.rpgProgress.contractRefreshKey(current,view.ownerUuid,view.worldKey,Date.now())!==key)return;
+      return this.queryServer({query:'journal',arguments:['mine']});
+    }};
+  }
   protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[]){
     const owner=matchingContractSlot(goal,others);
     if(owner)return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+'，请核对后 revise，勿重复 add。';

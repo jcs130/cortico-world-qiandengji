@@ -6,6 +6,8 @@ export type ContractGoal = {kind?:string|null;text:string;target?:string|null;at
 type Contract = {
   id:string; run:string; seen:number; started?:number; deadline?:number;
   names:string[]; local?:string; session?:string;
+  /** A newer negative or terminal signal can suppress a probe without granting settlement. */
+  noRefresh?:boolean;
   /** For planning only. Never grants entry, building rights or completion. */
   partyObserved?:number;
 };
@@ -122,6 +124,14 @@ export class GuildContracts {
     const row=this.current(now);
     if(row&&matches(goal,row))return row;
   }
+  /** An expired observation can justify one read, never admission or credit. */
+  expiredWitness(goal:ContractGoal,now:number){
+    const row=this.active;
+    if(!row||row.noRefresh||!Number.isSafeInteger(now)||!Number.isSafeInteger(row.seen)
+        ||now-row.seen<=120_000||now-row.seen>=30*60_000||row.seen!==this.latest
+        ||row.deadline!==undefined&&now>=row.deadline||!matches(goal,row))return;
+    return {id:row.id,run:row.run,seen:row.seen};
+  }
   delivery(goal:ContractGoal,now:number){
     if(this.settled&&recent(this.settled.seen,now)&&matches(goal,this.settled))return this.settled;
   }
@@ -159,6 +169,9 @@ export class GuildContracts {
   }
   private start(item:Wire,at:number,mine=false){
     if(!validKey(item.sourceId)||!validKey(item.runId)||at<this.latest)return;
+    // If this newer row cannot itself bind (e.g. deadline already passed),
+    // do not keep polling on the strength of the former observation.
+    if(this.active)this.active.noRefresh=true;
     const deadline=item.expiresAt??item.deadlineAt;
     if(deadline!==undefined&&deadline!==null&&(!Number.isSafeInteger(deadline)||Number(deadline)<=at))return;
     if(item.acceptedAt!==undefined&&(!Number.isSafeInteger(item.acceptedAt)||Number(item.acceptedAt)>at+5000))return;
@@ -169,6 +182,8 @@ export class GuildContracts {
     if(!same)this.clearActive();
     this.latest=at;
     this.active={id:item.sourceId,run:item.runId,seen:at,
+      noRefresh:!!item.blockedBy||[item.state,item.sourceState,item.phase,item.journalState]
+        .some(state=>state!=null&&!['active','in_progress','accepted'].includes(String(state))),
       ...(mine&&this.legacyParty(item)?{partyObserved:at}:{}),
       started:Number(item.acceptedAt)||(same?prev.started:undefined),
       deadline:Number(deadline)||(same?prev.deadline:undefined),
@@ -230,7 +245,12 @@ export class GuildContracts {
     }
     const row=this.current(now);
     if(at>=this.latest&&this.active&&v.sourceId===this.active.id&&
-        (v.runId===undefined||this.active.run===v.runId))delete this.active.partyObserved;
+        (v.runId===undefined||this.active.run===v.runId)){
+      delete this.active.partyObserved;
+      // A late terminal may arrive after the admission TTL and so cannot
+      // settle this slot. It must still cancel any deferred refresh.
+      this.active.noRefresh=true;
+    }
     if(!row||row.id!==v.sourceId||at<row.seen||v.runId!==undefined&&row.run!==v.runId)return;
     if(v.state==='complete'&&!v.runId&&row.run!==row.local&&recent(this.life,now,3000)&&
       Math.abs(at-now)<=5000&&(!row.session||v.sessionId===row.session)&&v.readOnly===false&&
