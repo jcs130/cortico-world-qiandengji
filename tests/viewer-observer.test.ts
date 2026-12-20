@@ -24,7 +24,7 @@ describe('packaged OBS subject integration', () => {
     // The updated core declares the installed RPG decoder; the observer also
     // declares its separate camera-attested subject channel. Neither is an action.
     expect(register).toHaveBeenCalledTimes(3);
-    expect(register.mock.calls.flatMap(([,packet])=>packet.data.toString().split('\0')).sort()).toEqual(['mcagent:appearance','mcagent:state','mcagent:ysm_asset','mcviewer:state']);
+    expect(register.mock.calls.flatMap(([,packet])=>packet.data.toString().split('\0')).sort()).toEqual(['mcagent:appearance','mcagent:event','mcagent:state','mcagent:ysm_asset','mcviewer:state']);
     const events: Array<{ name: string; value: any }> = [];
     const socket = io(viewer.url, { query: { overlay: '1' }, autoConnect: false, reconnection: false, transports: ['websocket'] });
     socket.onAny((name, value) => events.push({ name, value }));
