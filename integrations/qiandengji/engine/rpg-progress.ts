@@ -126,7 +126,10 @@ function goalKind(goal:Goal):Kind|undefined{
   // A trial can be a condition of a contract. A floor receipt is never
   // evidence that the contract was accepted, delivered or rewarded.
   if(guildContractGoal(goal))return 'contract';
-  if(/trial_tower|试炼塔/.test(value))return 'trial';
+  // "副本探险（非试炼塔）" excludes the tower. Only remove explicit
+  // exclusions in prose, never a typed target or a failed tower objective.
+  const included=goal.text.replace(/(?:非|不(?:是|含|包括|包含)|排除)\s*(?:试炼塔|trial_tower\b)/gu,'');
+  if(/trial_tower|试炼塔/.test([goal.kind,goal.target,included].join(' ')))return 'trial';
   // A hyphenated design key is not an assessment. A postmortem without an
   // acceptance claim has its own local completion criteria.
   if(guildExamTarget(goal)||/公会(?:晋升|晋级)?(?:实操)?考试|公会实操|晋级考|(?<![\w.-])(?:exam|assessment)(?![\w.-])/iu.test(value)){
