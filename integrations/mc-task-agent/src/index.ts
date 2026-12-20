@@ -861,7 +861,10 @@ const definition = (hostBody?: HostBody) => ({
         // for context but don't spend this board's one later cue prematurely.
         const alternative = !rechecked && !hostBody && work && !boat && !cursor && !busy
           ? policy.parkedOpportunity?.(status.facts, now, !!decisions) : undefined;
-        const recheck = rechecked ? late : !!(alternative?.due || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
+        const help = !busy && !hostBody && !cursor && !meal && !boat
+          ? status.facts?.parts?.find(p=>p.key==='commitments')?.text.match(/【互助】[^。\n]*(?:。(?!\s*有效约定：)[^。\n]*){0,4}。?/u)?.[0]
+          : undefined;
+        const recheck = rechecked ? late : !!(alternative?.due || help || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
         const cue = idleWake.sample({ nowMs: native.observedAt, ready: true, busy, recheck });
         if (cue) {
           if (cue === 'recheck') {
@@ -875,6 +878,7 @@ const definition = (hostBody?: HostBody) => ({
           const follow = !hostBody && !cursor && !boat && !meal && !busy && work
             ? continuity.followThrough?.(status.facts,now) : undefined;
           if (follow) contextLines.unshift(follow.note);
+          if (help) contextLines.unshift(help);
           if (!busy && refusedAt && now >= refusedAt && now - refusedAt < 90_000) {
             contextLines.push('上一条主动消息未发出，别反复喊话。若需要同伴，按正式名单和实际位置判断下一步；暂时无法会合就保留约定，先做一件可独立推进的事。');
             refusedAt = 0;
@@ -897,7 +901,7 @@ const definition = (hostBody?: HostBody) => ({
           const parked = !hostBody && !meal && work && 'parked' in work && work.parked;
           if (alternative && cue !== 'initial') {
             contextLines.push('仅当真人刚刚明确要求原地停手、休息或原地死等人不动，或只有已结束的单次委托时，才按约定 end_turn；'
-              + '若只是某个组队委托暂缺搭档到场且你有持续自主游玩权限，不要原地空转等待，立即离开集合点用 mc_do 做一件单人能验收的事（观察和记笔记不算推进身体）。'
+              + '若只是组队委托暂缺搭档且你有持续自主游玩权限，先看队友是否有需要帮忙的目标，可主动探路、备料或核对地点。不要原地等或反复催，没约好就用 mc_do 做一件单人能验收的事（观察和记笔记不算推进身体）。'
               + alternative.advice + '也可按现场另选单人事项，信息足够就直接行动。');
           } else if (parked) contextLines.push('若受命停手、约好等人或仅有单次委托已收尾，就 end_turn。其余情况已有足够信息时直接行动，不重查。');
           else if (decision) contextLines.push('原动作已经结束，无需再等它的回执。遵守停手、休息、等人和审批约定。'
