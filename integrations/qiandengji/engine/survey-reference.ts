@@ -2,6 +2,15 @@
  * discovered blocks, successful routing, progress, or an executable command. */
 const worlds = new Map([['主世界','minecraft:overworld'],['下界','minecraft:the_nether'],['末地','minecraft:the_end']]);
 const fields = new Set(['type','schemaVersion','phase','summary','nextAction','command','nextCommand','task','progress','target','remaining']);
+export function checkPortalBlock(g:{status?:string;blockerReason?:string|null;recheckHold?:boolean}) {
+  return g.status==='blocked'&&!g.recheckHold&&/下界门|传送门|下界入口|nether_portal/iu.test(g.blockerReason??'');
+}
+/** A remembered crossing is evidence to look again, not a named warp. */
+export function approachPortal(at:readonly number[],slot:number,blocked:boolean) {
+  const point='['+at.join(',')+']';
+  return '目标 #'+slot+' 此前穿门时换界的位置线索 '+point+'（主世界，现状待验）。离门远先用 /mycli waypoint list 核对邻近本人地点，/mycli goto personal:路标名 中转，或步行至附近。家中看不见不能判定门消失。'+
+    (blocked?'在现场确认门存在可 mc_goal {"resume":'+slot+'} 续原槽。':'');
+}
 export function returnPortal(row:Record<string,unknown>) {
   if(row.phase!=='return_to_required_dimension'||row.nextAction!=='先经已知门户或本人地点回下界；中转坐标不是探索目标。'||
      !valid(row))return;

@@ -18,6 +18,7 @@ import { ContractRelease } from './contract-release.ts';
 import { VillageCommissions } from './village-commissions.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
+import { checkPortalBlock } from './survey-reference.ts';
 import { TravelLandings } from './travel-points.ts';
 import { TrialSearchState } from './trial-search.ts';
 import { AdventureGatherings } from './adventure-gatherings.ts';
@@ -105,6 +106,7 @@ const fittings={
 const fixtureName={bed:'完整床',door:'双格门',window:'外窗玻璃'};
 // The published minimum peer predates goal adjustment. Older SDKs stay passive.
 type GoalPort={
+  portalLead?(to:string):{at:readonly number[]}|undefined;
   noteDirectedPeerPlan?:(speakerUuid:string,text:string,at:number)=>boolean;
   notePeerPlan?:(account:string,channel:'party'|'private',text:string,at:number)=>boolean;
   goalAdjustment?:(now:number)=>{phase:string;cue:string;partner?:string;shortfalls?:number}|undefined;
@@ -478,7 +480,7 @@ protected readonly trialSearch = new TrialSearchState();
   private refreshSurveyOnJournal(){
     const bot=this.bridge?.bot, start=this.housingViewer();
     if(!bot||!start||!this.canReadAtSpawn('mycli guild status')||this.surveyRead)return;
-    const match=this.rpgProgress.activeContractGoal(this.goalTable().list,start.ownerUuid,start.worldKey);
+    const match=this.rpgProgress.activeContractGoal(this.goalTable().list,start.ownerUuid,start.worldKey,Date.now(),true);
     if(!match||this.extensionRouteReference())return;
     const key=JSON.stringify([start.connection,start.ownerUuid,start.worldKey,match.scope]);
     if(this.lastSurveyRead?.key===key&&Date.now()-this.lastSurveyRead.time<90_000)return;
@@ -488,7 +490,7 @@ protected readonly trialSearch = new TrialSearchState();
       if(!v||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||
          v.connection!==start.connection||v.ownerUuid!==start.ownerUuid||v.worldKey!==start.worldKey||
          v.revision!==start.revision||!this.canReadAtSpawn('mycli guild status')||this.extensionRouteReference()||
-         this.rpgProgress.activeContractGoal(this.goalTable().list,v.ownerUuid,v.worldKey)?.scope!==match.scope)return;
+         this.rpgProgress.activeContractGoal(this.goalTable().list,v.ownerUuid,v.worldKey,Date.now(),true)?.scope!==match.scope)return;
       this.lastSurveyRead={key,time:Date.now()};
       void this.queryServer({query:'guild.status',arguments:[]}).catch(()=>this.diag.write({
         lane:'link',event:'survey-read-failed',msg:'委托阶段读数未取得，未推定目标位置。'}));
@@ -522,9 +524,9 @@ protected readonly trialSearch = new TrialSearchState();
       const v=this.housingViewer();
       if(!v||this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration||
           bot._client?.state!=='play'||!this.canReadAtSpawn('mycli journal mine --json'))return;
-      const active=this.goalTable().list.filter(g=>(!g.status||g.status==='active')&&!('recheckHold' in g&&g.recheckHold)&&g.evidenceScope?.startsWith('contract:'));
+      const active=this.goalTable().list.filter(g=>(!g.status||g.status==='active'||checkPortalBlock(g))&&!('recheckHold' in g&&g.recheckHold)&&g.evidenceScope?.startsWith('contract:'));
       if(!active.length)return;
-      if(this.rpgProgress.activeContractGoal(active,v.ownerUuid,v.worldKey))return this.refreshSurveyOnJournal();
+      if(this.rpgProgress.activeContractGoal(active,v.ownerUuid,v.worldKey,Date.now(),true))return this.refreshSurveyOnJournal();
       void this.queryServer({query:'journal',arguments:['mine']}).catch(()=>this.diag.write({
         lane:'link',event:'survey-journal-failed',msg:'换界后的在办委托未核实。'}));
     },3000);
@@ -2315,7 +2317,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const history=rosterHistoryHint(facts.parts?.find(p=>p.key==='goals')?.text??'');
     const activePlans=rpg?this.goalTable().list:[];
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
+      parts=[{key:'rpgProgress',text:[history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},

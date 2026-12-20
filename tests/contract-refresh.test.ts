@@ -155,6 +155,17 @@ it('distinguishes a portal from a map pin and never copies a route to the other 
   r.observe(survey({phase:'return_to_required_dimension',nextAction:'先经已知门户或本人地点回下界；中转坐标不是探索目标。'}),'fixture',me,seen+5);
   expect(hint()).toContain('nether_portal');
   expect(hint()).toContain('transit.at');
+  const blocked={...goal,status:'blocked',blockerReason:'找不到下界入口'};
+  const lead=vi.fn(()=>({at:[-17,72,305]}));
+  expect(r.contractReminder([blocked],seen+30,lead)).toContain('[-17,72,305]');
+  expect(r.contractReminder([blocked],seen+30,lead)).toContain('{"resume":3}');
+  expect(r.activeContractGoal([blocked],me,world,seen+30)).toBeUndefined();
+  expect(r.activeContractGoal([blocked],me,world,seen+30,true)?.slot).toBe(3);
+  expect(r.activeContractGoal([blocked],'another',world,seen+30,true)).toBeUndefined();
+  expect(r.contractReminder([{...blocked,recheckHold:true}],seen+30,lead)).toBeUndefined();
+  expect(r.contractReminder([{...blocked,blockerReason:'需要补给'}],seen+30,lead)).toBeUndefined();
+  expect(r.contractReminder([{...blocked,status:'paused'}],seen+30,lead)).toBeUndefined();
+  expect(lead).toHaveBeenCalledTimes(2);
   expect(r.routeReference([goal],me,world,seen+10)).toBeUndefined();
   r.bind('minecraft:the_nether');
   expect(hint()).toBeUndefined();

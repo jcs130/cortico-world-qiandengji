@@ -1,4 +1,4 @@
-import {returnPortal,surveyReference} from './survey-reference.ts';
+import {approachPortal,checkPortalBlock,returnPortal,surveyReference} from './survey-reference.ts';
 import {createHash} from 'node:crypto';
 import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedShelterStatus } from './server-query.ts';
 import { landAccessStatus } from './agentfriend-protection.ts';
@@ -259,12 +259,13 @@ export class RpgProgress {
   private survey?:{scope:string;seen:number;at?:readonly [number,number];portal?:string};
   // Match the actual account, world and server run, never a possibly stale
   // title, ID in prose, or coordinates mentioned in a handoff.
-  activeContractGoal(goals:readonly {slot:number;status?:string;evidenceScope?:string;recheckHold?:boolean}[],
-      owner:string,world:string,now=Date.now()){
+  activeContractGoal(goals:readonly {slot:number;status?:string;evidenceScope?:string;recheckHold?:boolean;blockerReason?:string|null}[],
+      owner:string,world:string,now=Date.now(),readPortalBlock=false){
     const live=this.contracts.current(now);
     if(!owner||owner!==this.subject||!world||this.world!==world||!live||live.noRefresh||live.run===live.local)return;
     const scope=attemptScope(world,'contract',live.id,live.run);
-    const matching=goals.filter(g=>g.evidenceScope===scope&&(!g.status||g.status==='active')&&!g.recheckHold);
+    const matching=goals.filter(g=>g.evidenceScope===scope&&!g.recheckHold&&
+      (!g.status||g.status==='active'||(readPortalBlock&&checkPortalBlock(g))));
     if(matching.length===1)return {scope,slot:matching[0]!.slot};
   }
   routeReference(goals:Parameters<RpgProgress['activeContractGoal']>[0],owner:string,world:string,now=Date.now()){
@@ -531,7 +532,8 @@ export class RpgProgress {
     return {attempt:proof,since:row.seen,expiresAt:row.expiresAt,slots:[bound[0].slot],
       label:'结伴委托上次要求两位队员',recheckOnly:row.recheckOnly};
   }
-  contractReminder(goals:readonly (ContractGoal&{slot:number;revision?:number})[],now=Date.now()){
+  contractReminder(goals:readonly (ContractGoal&{slot:number;revision?:number;status?:string;blockerReason?:string|null;recheckHold?:boolean})[],now=Date.now(),
+      portalLookup?:()=>{at:readonly number[]}|undefined){
     const row=this.contracts.current(now);
     if(!row)return;
     const slot=goals.find(g=>g.evidenceScope&&this.belongs(row,g.evidenceScope))
@@ -541,7 +543,10 @@ export class RpgProgress {
     if(slot.evidenceScope&&this.belongs(row,slot.evidenceScope)){
       const survey=this.survey;
       if(survey?.portal&&survey.scope===slot.evidenceScope&&now>=survey.seen&&now-survey.seen<=120_000&&
-          this.activeContractGoal(goals,this.subject??'',this.world,now))return survey.portal;
+          this.activeContractGoal(goals,this.subject??'',this.world,now,true)?.slot===slot.slot){
+        const lead=portalLookup?.();
+        return (lead?approachPortal(lead.at,slot.slot,checkPortalBlock(slot)):'')+survey.portal;
+      }
       return;
     }
     return '本人在办 '+target+'，原槽 #'+slot.slot+' v'+(slot.revision??1)+' 绑定待核。核实后用 revise 保留原槽，target:"'+target+'"、restartAttempt:true；不继承旧成绩。';
