@@ -1237,6 +1237,35 @@ test('a missing engine heartbeat must not diagnose an authentication failure or 
     assert.equal(call.mock.callCount(),0);
   }finally{await world.stop();}
 });
+test('waits on the original action and yields a delivered combat scan without suppressing new observations',async t=>{
+  const {world,host}=fixture(t,false,{},'qiandengji');
+  t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>({connection:{ready:true,phase:'online'}}));
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async(name:string,args:Record<string,unknown>)=>{
+    if(name==='mymc_goal')return {text:'waiting',failed:true,
+      data:{status:'waiting_for_task',waitingTaskId:13,executed:false,changed:false},
+      feedback:{outcomeKind:'fail_precondition',code:'goal.milestone',terminalNoRetry:true}};
+    if(name==='mymc_observe' && args.detail!=='full')return {text:'observed',
+      feedback:{outcomeKind:'ok',code:'combat_scan_delivered',terminalNoRetry:true}};
+    return {text:'fresh'};
+  });
+  await world.start(host);
+  try {
+    const invoke=async (name:string,args:Record<string,unknown>)=>await world.tools().find(x=>x.name===name)!.handler(args,
+      {role:'main',log:host.log}) as {failed?:boolean;terminalNoRetry?:boolean};
+    const pending=await invoke('mc_goal',{milestone:{slot:1,step:1,judgment:'seen'}});
+    assert.equal(pending.failed,true);
+    assert.equal(pending.terminalNoRetry,true);
+    const scan=await invoke('mc_observe',{});
+    assert.ok(!scan.failed);
+    assert.equal(scan.terminalNoRetry,true);
+    const fresh=await invoke('mc_observe',{detail:'full'});
+    assert.ok(!fresh.failed && !fresh.terminalNoRetry);
+    assert.equal(call.mock.callCount(),3);
+  } finally {await world.stop();}
+});
+
 test('retrying uses one pending read key without claiming writes, then clears on ready', async t => {
   const {world,host}=fixture(t,false,{},'qiandengji');
   let ready=false;
