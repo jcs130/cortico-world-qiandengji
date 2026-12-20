@@ -192,6 +192,28 @@ it('reads the current contract after travel when a historical slot is still on t
     expect(engine.queryServer.mock.calls.at(-1)).toEqual([{query:'journal',arguments:['mine']}]);
   }finally{vi.useRealTimers();}
 });
+it('waits for the authenticated destination when the bridge hides its bot during a crossing',async()=>{
+  vi.useFakeTimers();
+  try{
+    vi.setSystemTime(seen);
+    const {engine,view}=fixture(),bot=engine.bridge.bot;
+    engine.rpgProgress.reset();
+    engine.bridge.bot=null;
+    engine.refreshJournalOnEntry(view.worldKey);
+    engine.refreshJournalOnEntry(view.worldKey);
+    await vi.advanceTimersByTimeAsync(3200);
+    expect(engine.queryServer).not.toHaveBeenCalled();
+    engine.bridge.bot=bot;
+    await vi.advanceTimersByTimeAsync(7500);
+    expect(engine.queryServer.mock.calls).toEqual([[{query:'journal',arguments:['mine']}]]);
+    engine.refreshJournalOnEntry('minecraft:elsewhere');
+    await vi.advanceTimersByTimeAsync(3200);
+    engine.refreshJournalOnEntry(view.worldKey);
+    engine.connectionGeneration++;
+    await vi.advanceTimersByTimeAsync(3200);
+    expect(engine.queryServer).toHaveBeenCalledTimes(1);
+  }finally{vi.useRealTimers();}
+});
 it('requires actual displacement for the long-leg check and accepts no progress by distance',async()=>{
   vi.useFakeTimers();
   try {

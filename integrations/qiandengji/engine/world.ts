@@ -516,21 +516,29 @@ protected readonly trialSearch = new TrialSearchState();
     },95_000);
     this.surveyCheckpoint.unref();
   }
-  private refreshJournalOnEntry(){
-    const bot=this.bridge?.bot,generation=this.connectionGeneration;
-    if(!bot||!this.canReadAtSpawn('mycli journal mine --json'))return;
-    this.surveyRead=setTimeout(()=>{
+  private refreshJournalOnEntry(destination?:string){
+    if(this.surveyRead||!this.canReadAtSpawn('mycli journal mine --json'))return;
+    const original=this.bridge?.bot,generation=this.connectionGeneration;
+    // A respawn can precede the first column. Wait only for the local ready
+    // signal. No network request is sent until the new view is authenticated.
+    const check=(attempt:number)=>{
       this.surveyRead=undefined;
+      const bot=this.bridge?.bot;
+      if(this.shuttingDown||generation!==this.connectionGeneration||
+         (original&&bot&&original!==bot)||!this.canReadAtSpawn('mycli journal mine --json'))return;
       const v=this.housingViewer();
-      if(!v||this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration||
-          bot._client?.state!=='play'||!this.canReadAtSpawn('mycli journal mine --json'))return;
+      if(!v||!bot||bot._client?.state!=='play'){
+        if(attempt<4)this.surveyRead=setTimeout(()=>check(attempt+1),1500).unref();
+        return;
+      }
+      if(destination&&v.worldKey!==destination)return;
       const active=this.goalTable().list.filter(g=>(!g.status||g.status==='active'||checkPortalBlock(g))&&!('recheckHold' in g&&g.recheckHold)&&g.evidenceScope?.startsWith('contract:'));
       if(!active.length)return;
       if(this.rpgProgress.activeContractGoal(active,v.ownerUuid,v.worldKey,Date.now(),true))return this.refreshSurveyOnJournal();
       void this.queryServer({query:'journal',arguments:['mine']}).catch(()=>this.diag.write({
         lane:'link',event:'survey-journal-failed',msg:'换界后的在办委托未核实。'}));
-    },3000);
-    this.surveyRead.unref();
+    };
+    this.surveyRead=setTimeout(()=>check(0),3000).unref();
   }
   private progressHere(){
     const bot=this.bridge?.bot;
@@ -1048,6 +1056,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const bot = this.bridge?.bot;
     if (bot && type==='minecraft.event' && options?.meta?.worldTransition)
       this.closeDepartedDialogues(bot,options.meta.worldTransition);
+    if(type==='minecraft.event'&&record(options?.meta?.worldTransition)){
+      const transition=options.meta.worldTransition;
+      if(typeof transition.to==='string'&&transition.to&&transition.from!==transition.to){
+        clearTimeout(this.surveyRead);
+        this.surveyRead=undefined;
+        this.refreshJournalOnEntry(transition.to);
+      }
+    }
     if (type === 'minecraft.event' && options?.meta?.serverQuery) {
       const receipt = options.meta.serverQuery;
       const view = this.housingViewer();
