@@ -5,7 +5,7 @@ const uuid = (s: unknown) => typeof s === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const playerName = (s: unknown) => typeof s === 'string' && /^[a-z0-9_]{1,16}$/i.test(s) ? s : undefined;
 type Observer = { self: string; username: string; world: string;
-  entities?: Record<number, { uuid?: string }>;
+  entities?: Record<number, { uuid?: string; id?: number; isValid?: boolean }>;
   players?: Record<string, { uuid?: string; username?: string; entity?: { uuid?: string } | null }> };
 type Room = { run: string; floor: number; cleared: boolean };
 
@@ -21,24 +21,29 @@ function boundAccount(observer: Observer, id: string) {
 
 // The defeat bit is party-wide. Only a server row binds an individual body.
 // Projection IDs are transient and must never substitute for a UUID.
-function companionBodies(rows: unknown, observer: Observer, self: string): Set<string> | undefined {
+type CompanionBindings = Map<string, number | undefined>;
+function companionBodies(rows: unknown, observer: Observer, self: string): CompanionBindings | undefined {
   if (!Array.isArray(rows) || rows.length > 64) return;
-  const ids = new Set<string>();
+  const ids: CompanionBindings = new Map();
   for (const row of rows) {
     if (!object(row)) return;
     const body = uuid(row.uuid);
     if (!body || body === self || ids.has(body)) return;
-    ids.add(body);
-    if (row.projectedEntityUuid === undefined) continue;
     const projection = uuid(row.projectedEntityUuid);
-    if (!projection || projection === self) continue;
+    // If the visible projection IS the real body, its numeric binding must
+    // still match. Never add the same UUID again as an unbound fallback.
+    if (projection !== body) ids.set(body, undefined);
+    if (!projection || projection === self || ids.has(projection)) continue;
     const entityId = row.projectedEntityId;
-    if (entityId !== undefined) {
-      if (typeof entityId !== 'number' || !Number.isSafeInteger(entityId) || entityId < 0) continue;
-      const seen = observer.entities?.[entityId];
-      if (seen && uuid(seen.uuid) !== projection) continue;
+    if (entityId === undefined) {
+      ids.set(projection, undefined);
+      continue;
     }
-    ids.add(projection);
+    if (typeof entityId !== 'number' || !Number.isSafeInteger(entityId) || entityId <= 0) continue;
+    const seen = observer.entities?.[entityId];
+    if (!seen || seen.isValid === false || uuid(seen.uuid) !== projection
+      || seen.id !== undefined && seen.id !== entityId) continue;
+    ids.set(projection, entityId);
   }
   return ids;
 }
@@ -47,19 +52,28 @@ function companionBodies(rows: unknown, observer: Observer, self: string): Set<s
  * No time-based resurrection, HP inference, or companion/owner substitution. */
 export class TrialPeerPoses {
   private peers = new Map<string, string | undefined>();
-  private companions = new Set<string>();
+  private companions: CompanionBindings = new Map();
   private team?: string;
   private floor?: number;
   private readonly retired = new Set<string>();
 
-  constructor(private readonly publish: (downed: readonly string[]) => void) {}
+  constructor(private readonly publish: (downed: readonly string[], entityIds?: ReadonlyMap<string, number>) => void) {}
 
-  private replace(next: Map<string, string | undefined>, companions = new Set<string>()) {
+  private publishCurrent() {
+    const ids = [...this.peers.keys(), ...this.companions.keys()];
+    const bindings = new Map<string, number>();
+    for (const [id, entityId] of this.companions) if (entityId !== undefined) bindings.set(id, entityId);
+    if (bindings.size) this.publish(ids, bindings);
+    else this.publish(ids);
+  }
+
+  private replace(next: Map<string, string | undefined>, companions: CompanionBindings = new Map()) {
     const changed = this.peers.size !== next.size || [...next.keys()].some(id => !this.peers.has(id))
-      || this.companions.size !== companions.size || [...companions].some(id => !this.companions.has(id));
+      || this.companions.size !== companions.size
+      || [...companions].some(([id, entityId]) => !this.companions.has(id) || this.companions.get(id) !== entityId);
     this.peers = next;
     this.companions = companions;
-    if (changed) this.publish([...next.keys(), ...companions]);
+    if (changed) this.publishCurrent();
   }
 
   reset() {
@@ -173,6 +187,6 @@ export class TrialPeerPoses {
   }
 
   private revive(id: string) {
-    if (this.peers.delete(id)) this.publish([...this.peers.keys(), ...this.companions]);
+    if (this.peers.delete(id)) this.publishCurrent();
   }
 }

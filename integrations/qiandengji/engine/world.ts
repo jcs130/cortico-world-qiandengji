@@ -145,10 +145,12 @@ protected selfHealAvailable = false;
   }
 protected readonly combatSpells: CombatSpells;
 protected readonly trialSearch = new TrialSearchState();
-  private readonly peerPoses = new TrialPeerPoses(ids => {
+  private readonly peerPoses = new TrialPeerPoses((ids, entityIds) => {
     // Older SDKs can still play. Never fall back to inhibiting the observer.
-    if ('setViewerPeersDowned' in this && typeof this.setViewerPeersDowned === 'function')
-      this.setViewerPeersDowned(ids);
+    if ('setViewerPeersDowned' in this && typeof this.setViewerPeersDowned === 'function') {
+      if (entityIds) this.setViewerPeersDowned(ids, entityIds);
+      else this.setViewerPeersDowned(ids);
+    }
   });
   private rescueObserver() {
     const bot = this.bridge?.bot, self = bot?.player?.uuid ?? bot?._client?.uuid;

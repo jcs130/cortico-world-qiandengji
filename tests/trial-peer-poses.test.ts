@@ -153,13 +153,56 @@ it('projects a confirmed companion defeat independently of its owner and the res
   engine.bridge.bot.entities = { 71: { uuid: projection } };
   const defeat = { uuid: other, projectedEntityUuid: projection, projectedEntityId: 71 };
   send(snapshot([row], { downedCompanions: [defeat] }));
-  expect(poses).toHaveBeenLastCalledWith([peer, other, projection]);
+  expect(poses).toHaveBeenLastCalledWith([peer, other, projection], new Map([[projection, 71]]));
   send(snapshot([row]));
   notice('Ally 已复活（清场复活），可继续并肩战斗。');
-  expect(poses).toHaveBeenLastCalledWith([other, projection]);
+  expect(poses).toHaveBeenLastCalledWith([other, projection], new Map([[projection, 71]]));
   send(snapshot([], { downedCompanions: [] }));
   expect(poses).toHaveBeenLastCalledWith([]);
   expect(inhibit).not.toHaveBeenCalled();
+});
+
+it('requires the supplied numeric binding even if the visible body and projection have the same UUID', () => {
+  const { engine, poses, send } = fixture();
+  const bot = engine.bridge.bot;
+  const issue = (projectedEntityId: number) => send(snapshot([], {
+    downedCompanions: [{ uuid: other, projectedEntityUuid: other, projectedEntityId }],
+  }));
+  issue(51);
+  bot.entities = { 51: { id: 51, uuid: peer } };
+  issue(51);
+  bot.entities[51] = { id: 52, uuid: other };
+  issue(51);
+  bot.entities[51] = { id: 51, uuid: other, isValid: false };
+  issue(51);
+  expect(poses).not.toHaveBeenCalled();
+  bot.entities[51] = { id: 51, uuid: other };
+  issue(51);
+  expect(poses).toHaveBeenLastCalledWith([other], new Map([[other, 51]]));
+  bot.entities = { 52: { id: 52, uuid: other } };
+  issue(52);
+  issue(52);
+  expect(poses).toHaveBeenCalledTimes(2);
+  expect(poses).toHaveBeenLastCalledWith([other], new Map([[other, 52]]));
+  bot.entities[52] = { id: 52, uuid: self };
+  issue(52);
+  expect(poses).toHaveBeenLastCalledWith([]);
+});
+
+it('never carries an old projection or ID across an absent entity, explicit body-only fallback or checkpoint', () => {
+  const { engine, poses, send } = fixture();
+  const bot = engine.bridge.bot;
+  const down = snapshot([], { downedCompanions: [{ uuid: other, projectedEntityUuid: peer, projectedEntityId: 61 }] });
+  send(down);
+  expect(poses).toHaveBeenLastCalledWith([other]);
+  bot.entities = { 61: { id: 61, uuid: peer } };
+  send(down);
+  expect(poses).toHaveBeenLastCalledWith([other, peer], new Map([[peer, 61]]));
+  send(snapshot([], { downedCompanions: [{ uuid: other }] }));
+  expect(poses).toHaveBeenLastCalledWith([other]);
+  send(down);
+  send(snapshot([], { downedCompanions: [] }));
+  expect(poses).toHaveBeenLastCalledWith([]);
 });
 
 it('does not infer a companion from an aggregate, reused ID, rescuer or observer', () => {
