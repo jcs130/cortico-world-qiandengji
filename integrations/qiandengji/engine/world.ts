@@ -495,7 +495,7 @@ protected readonly trialSearch = new TrialSearchState();
     const active=this.rpgProgress.activeContractGoal(goals,v.ownerUuid,v.worldKey,now,true);
     if(active)return this.extensionRouteReference()?undefined:active;
     const blocked=this.rpgProgress.blockedSurveyGoal(goals,v.ownerUuid,v.worldKey,now);
-    if(blocked&&!blocked.at)return blocked;
+    if(blocked&&!blocked.at&&!blocked.portal)return blocked;
   }
   // The server sends the title before the typed status, so the query can
   // resolve early. Only sender-checked feedback may bind a destination.
@@ -1034,8 +1034,16 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const why=contract.companionWitness===false?'伙伴仅跟随不算协作，需有同场参战及清场凭证。':'伙伴不占参赛玩家名额。';
     return '未开场。'+why+decision.cue+' 队友到场后查 /mycli social party status --json；独立练习须另列明确的单人试炼目标。';
   }
+  private travelCycleIssue(command:string) {
+    if(!/^\/mycli\s+goto\s/iu.test(command.trim()))return null;
+    const bot=this.bridge?.bot;
+    const entity=bot?.entity as (Bot['entity'] & {isInWater?:boolean;isInLava?:boolean})|undefined;
+    if (!bot || !entity || entity.isInWater || entity.isInLava || !Number.isFinite(bot.health) ||
+        bot.health<=Math.max(8,extensionApi.botMaxHealth(bot)*0.3)) return null;
+    return this.landings?.cycleIssue?.(command,this.housingViewer?.()) ?? null;
+  }
   protected extensionCommandAdmission(command: string) {
-    const gate=this.villageOrders?.admission(command,this.housingViewer())
+    const gate=this.travelCycleIssue?.(command)??this.villageOrders?.admission(command,this.housingViewer())
       ??this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
@@ -2177,7 +2185,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if(text.startsWith('MC_PROTECTION '))this.publicStructureDenial(text);
     if(/^(?:chest 槽|【回收|MC_(?:TRIAL_|DUNGEON_START |STASH_|INVENTORY_))/u.test(text))
       this.trialEquipment?.feedback(text,this.housingViewer(),this.bridge?.bot?.username);
-    if (text.startsWith('MC_TRAVEL ')) this.landings?.observe(text);
+    if (text.startsWith('MC_TRAVEL ')) this.landings?.observe(text,Date.now(),this.housingViewer?.());
     if (shopRejection(text) || text.startsWith('MC_STASH_TAKE ') || text.startsWith('【购买成功】') || text.includes('；购买 /mycli trade shop buy '))
       this.pendingPurchases?.feedback(text,this.housingViewer());
     if (text.startsWith('MC_')) this.stashMaterials?.feedback(text, this.housingViewer());
@@ -2727,7 +2735,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         if(this.isCompanionTarget?.(step.name)) return companionMovementHint(index,step.skill);
       }
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
-      const denied = command && (this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
+      const denied = command && ((index===0?this.travelCycleIssue?.(command):null)??this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
         ??this.villageOrders?.admission(command,this.housingViewer())
         ??this.contractRelease?.admission(command,this.housingViewer())
         ??(index===0&&isShopOrder(command)?this.pendingPurchases?.refusal(command,this.housingViewer())?.text:null)

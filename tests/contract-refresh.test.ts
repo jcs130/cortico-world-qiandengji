@@ -331,3 +331,42 @@ it('requires actual displacement for the long-leg check and accepts no progress 
     expect(engine.queryServer.mock.calls).toEqual([[{query:'guild.status',arguments:[]}]]);
   }finally{vi.useRealTimers();}
 });
+
+it('recovers read-only return hints after respawn for the unique revised attempt, even on a full blocked board',async()=>{
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(seen+10);
+    const {r,goal,engine}=fixture();
+    const held={...goal,slot:4,target:item.itemId+'@'+item.runId,status:'blocked',recheckHold:true,
+      blockerReason:'需核实真实下界入口和食物'};
+    const other={slot:1,status:'blocked',text:'待核实旧施工材料'};
+    const list=[held,other];
+    const original=structuredClone(list);
+    engine.goalTable=()=>({list});
+    engine.cfg.serverSafety.commands.allow.push('mycli guild status');
+    engine.refreshSurveyOnJournal();
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(engine.queryServer.mock.calls).toEqual([[{query:'guild.status',arguments:[]}]]);
+    const lead=vi.fn(()=>({at:[-26,70,401]}));
+    expect(r.contractReminder(list,Date.now(),lead)).toBeUndefined();
+    r.observe(survey({phase:'return_to_required_dimension',nextAction:'先经已知门户或本人地点回下界；中转坐标不是探索目标。'}),'fixture',me,Date.now());
+    const hint=r.contractReminder(list,Date.now(),lead);
+    expect(hint).toContain('[-26,70,401]');
+    expect(hint).toContain('先补给');
+    expect(hint).not.toMatch(/resume|goto|transit|已解除/);
+    expect(r.activeContractGoal(list,me,world,Date.now(),true)).toBeUndefined();
+    expect(r.routeReference(list,me,world,Date.now())).toBeUndefined();
+    expect(r.blockedSurveyGoal(list,'other',world,Date.now())).toBeUndefined();
+    expect(r.blockedSurveyGoal(list,me,'minecraft:the_nether',Date.now())).toBeUndefined();
+    for(const bad of [[{...held,target:item.itemId+'@another'},other],
+      [held,{...other,status:'active'}],[held,{...other,recheckHold:true}],[{...held,status:'paused'},other]])
+      expect(r.contractReminder(bad,Date.now(),lead)).toBeUndefined();
+    expect(lead).toHaveBeenCalledTimes(1);
+    expect(list).toEqual(original);
+    engine.refreshSurveyOnJournal();
+    await vi.advanceTimersByTimeAsync(121000);
+    expect(engine.queryServer).toHaveBeenCalledTimes(1);
+    expect(r.contractReminder(list,Date.now(),lead)).toBeUndefined();
+    expect(r.blockedEntryRead(list,me,world,Date.now())).toBe(true);
+  }finally{vi.useRealTimers();}
+});

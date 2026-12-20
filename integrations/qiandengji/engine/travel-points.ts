@@ -1,3 +1,16 @@
+import * as extension from 'agent-mc-world/extension';
+
+// The published compatibility SDK predates this optional capability. Do not
+// implement a second copy of its policy for hosts on the old SDK.
+interface Cycle {
+  arrived(scope:string,key:string,now:number):void;
+  retryAfterMs(scope:string,key:string,now:number):number;
+  clear():void;
+}
+const Cycle = (extension as unknown as {ConfirmedTravelCycle?:new()=>Cycle}).ConfirmedTravelCycle;
+type View = {ownerUuid:string;worldKey:string;connection:number;revision:number;at?:readonly number[]};
+const scope=(v:View)=>JSON.stringify([v.ownerUuid,v.worldKey,v.connection,v.revision]);
+
 /** Verified arrival and nearby route landmarks for the optional server profile. */
 export const TRIAL_ARENA_TRAVEL = {
   name: '试炼场入口', target: { x: -594, y: 91, z: -313 }, radius: 4,
@@ -20,12 +33,28 @@ const verified = new Map<string, Point>([
  * Personal waypoints can move; never store them across connections or treat them as static. */
 export class TravelLandings {
   private readonly recent = new Map<string, { dimension: string; point: Point; time: number }>();
-  reset() { this.recent.clear(); }
+  private readonly cycle = Cycle ? new Cycle() : undefined;
+  private last?:Point;
+  reset() { this.recent.clear(); this.cycle?.clear(); this.last=undefined; }
 
-  observe(text: string, now = Date.now()) {
+  cycleIssue(command:string,view:View|undefined,now=Date.now()) {
+    const id=/^\/mycli\s+goto\s+([a-z][a-z0-9_-]{0,47})$/iu.exec(command.trim())?.[1].toLowerCase();
+    if(!id||!view?.at||!this.last||view.at.length!==3||!view.at.every(Number.isFinite)||
+        Math.hypot(...this.last.map((v,i)=>v-view.at![i]))>14)return null;
+    const wait=this.cycle?.retryAfterMs(scope(view),id,now);
+    return wait?'刚在两个传送点反复往返，未再次传送或扣魔力。先核实本地补给和委托所需入口，换有效路线。该方向还需 '+Math.ceil(wait/1000)+' 秒。':null;
+  }
+
+  observe(text: string, now = Date.now(), view?:View) {
     const m = /^MC_TRAVEL id=([^\s=]{1,80}) mana=\d+ dimension=([a-z0-9_.:/-]+) x=(-?\d{1,8}) y=(-?\d{1,5}) z=(-?\d{1,8})$/u.exec(text);
     if (!m) return;
     const [, id, dimension, x, y, z] = m;
+    // Only authenticated, completed arrivals count. Pending, failed,
+    // ordinary chat, and admission calls never arm or extend the limit.
+    if(view?.ownerUuid && dimension===view.worldKey && /^[a-z][a-z0-9_-]{0,47}$/iu.test(id)){
+      this.last=[+x,+y,+z];
+      this.cycle?.arrived(scope(view),id.toLowerCase(),now);
+    } else {this.last=undefined;this.cycle?.clear();}
     this.recent.delete(id);
     if (this.recent.size >= 32) this.recent.delete(this.recent.keys().next().value!);
     this.recent.set(id, { dimension: dimension.replace(/^minecraft:/, ''), point: [+x, +y, +z], time: now });

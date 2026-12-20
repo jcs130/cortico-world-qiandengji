@@ -12,6 +12,18 @@ type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:numb
 type ContractSlot=ContractGoal & {slot:number;revision?:number;status?:string;blockerReason?:string|null;recheckHold?:boolean};
 const blockedSlot=(g:ContractSlot)=>g.status==='blocked'&&!g.recheckHold&&!g.restartAttempt&&!checkPortalBlock(g)&&
   /^contract:[a-f0-9]{64}$/u.test(g.evidenceScope??'')&&guildContractGoal(g);
+// After a cross-world death the sole revised slot may coexist with other
+// blocked work. A current self journal is required even for a read-only hint.
+function portalReview(goals:readonly ContractSlot[]){
+  if (!goals.every(g=>g.status==='blocked')) return;
+  const revised=goals.filter(g=>g.recheckHold);
+  const g=revised[0];
+  if (revised.length!==1 || !g || g.recheckHold!==true || g.restartAttempt ||
+      !/^contract:[a-f0-9]{64}$/u.test(g.evidenceScope??'') ||
+      !/^contract:[a-z0-9_]+[@:][\w.-]+$/u.test(g.target??'') ||
+      !checkPortalBlock({...g,recheckHold:false})) return;
+  return g;
+}
 export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
@@ -276,7 +288,7 @@ export class RpgProgress {
     if(!owner||!world||this.subject&&this.subject!==owner||this.world&&this.world!==world)return false;
     const page=this.journalPage;
     if(this.contracts.current(now)||page?.mineAll&&now<=page.at+120_000)return false;
-    return goals.some(blockedSlot);
+    return goals.some(blockedSlot) || world==='minecraft:overworld' && !!portalReview(goals);
   }
   blockedSurveyGoal(goals:readonly ContractSlot[],owner:string,world:string,now=Date.now()){
     const live=this.contracts.current(now),page=this.journalPage;
@@ -288,10 +300,14 @@ export class RpgProgress {
     const scope=attemptScope(world,'contract',live.id,live.run);
     const matches=goals.filter(g=>g.evidenceScope===scope),slot=matches[0];
     const target='contract:'+live.id;
-    if(matches.length!==1||!slot||!blockedSlot(slot)||
-       slot.target&&slot.target!==target&&slot.target!==target+':'+live.run)return;
+    const held=world==='minecraft:overworld' && slot && slot===portalReview(goals) &&
+      (slot.target===target+'@'+live.run || slot.target===target+':'+live.run);
+    if(matches.length!==1||!slot||(!held&&!blockedSlot(slot))||
+       slot.target&&slot.target!==target&&slot.target!==target+':'+live.run&&slot.target!==target+'@'+live.run)return;
     const s=this.survey;
     const at=s?.scope===scope&&now>=s.seen&&now-s.seen<=120_000?s.at:undefined;
+    if (held) return {scope,slot:slot.slot,revision:slot.revision??1,created:slot.at,at:undefined,
+      inspection:true,portal:s?.scope===scope&&now>=s.seen&&now-s.seen<=120_000?s.portal:undefined};
     return {scope,slot:slot.slot,revision:slot.revision??1,created:slot.at,at};
   }
   routeReference(goals:Parameters<RpgProgress['activeContractGoal']>[0],owner:string,world:string,now=Date.now()){
@@ -570,6 +586,12 @@ export class RpgProgress {
     if(slot.evidenceScope&&this.belongs(row,slot.evidenceScope)){
       const survey=this.survey;
       const blocked=this.blockedSurveyGoal(goals,this.subject??'',this.world,now);
+      if(blocked?.inspection && blocked.portal){
+        const lead=portalLookup?.();
+        return '原委托 #'+blocked.slot+' v'+blocked.revision+' 仍在办，改过的计划仍待核实。先核对生命、可安全食用的口粮和入口，缺口粮先补给。'+
+          (lead?'主世界曾成功穿门的位置线索 ['+lead.at.join(',')+']，现状待验。':'')+
+          '核实前不恢复、不新建同单。主世界中转不算委托进度。';
+      }
       if(blocked?.at)return '目标 #'+blocked.slot+' 委托参考点 '+this.world+' ['+blocked.at.join(',')+
         ']（只读，入口和安全路线未验）。仍有阻碍，先核实挡路或补给问题已解除再续原槽，当前目标不变。';
       if(survey?.portal&&survey.scope===slot.evidenceScope&&now>=survey.seen&&now-survey.seen<=120_000&&
