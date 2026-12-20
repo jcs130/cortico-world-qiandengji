@@ -146,3 +146,32 @@ it('drops visuals on world change, disconnect and old connection generation', ()
   send(snapshot([row]));
   expect(poses.mock.calls).toEqual([[[peer]], [[]], [[other]], [[]]]);
 });
+
+it('projects a confirmed companion defeat independently of its owner and the rescuing player', () => {
+  const { engine, poses, inhibit, send, notice } = fixture();
+  const projection = '44444444-0000-4444-8888-444444444444';
+  engine.bridge.bot.entities = { 71: { uuid: projection } };
+  const defeat = { uuid: other, projectedEntityUuid: projection, projectedEntityId: 71 };
+  send(snapshot([row], { downedCompanions: [defeat] }));
+  expect(poses).toHaveBeenLastCalledWith([peer, other, projection]);
+  send(snapshot([row]));
+  notice('Ally 已复活（清场复活），可继续并肩战斗。');
+  expect(poses).toHaveBeenLastCalledWith([other, projection]);
+  send(snapshot([], { downedCompanions: [] }));
+  expect(poses).toHaveBeenLastCalledWith([]);
+  expect(inhibit).not.toHaveBeenCalled();
+});
+
+it('does not infer a companion from an aggregate, reused ID, rescuer or observer', () => {
+  const { engine, poses, send, client } = fixture();
+  engine.bridge.bot.entities = { 71: { uuid: self } };
+  send(snapshot([], { companionDefeated: true }));
+  send(snapshot([], { downedCompanions: [{ uuid: self }] }));
+  expect(poses).not.toHaveBeenCalled();
+  send(snapshot([], { downedCompanions: [{ uuid: other, projectedEntityUuid: peer, projectedEntityId: 71 }] }));
+  expect(poses).toHaveBeenLastCalledWith([other]);
+  send(snapshot([], { downedCompanions: [{ projectedEntityId: 71 }] }));
+  expect(poses).toHaveBeenCalledTimes(1);
+  client.emit('respawn',{worldState:{name:'trial:other'}});
+  expect(poses).toHaveBeenLastCalledWith([]);
+});

@@ -155,7 +155,7 @@ protected readonly trialSearch = new TrialSearchState();
     if (!bot || !self || this.shuttingDown || !this.bridge?.connected || !this.bridge.connectionState?.ready
       || bot._client?.state !== 'play') return;
     const world = readWorldIdentity(bot).key;
-    return world && world !== '*' ? { self, username: bot.username, players: bot.players, world } : undefined;
+    return world && world !== '*' ? { self, username: bot.username, players: bot.players, entities: bot.entities, world } : undefined;
   }
   private readonly landings = new TravelLandings();
   private coBuild?:CoBuild;

@@ -827,6 +827,9 @@ test('projects an ordinary active rescue reading only, preserving the human inst
   const out=render([e(1),e(2,{rescueNeeded:true}),e(3,{companionVulnerable:true}),e(4,{downedTeammates:['test']}),e(5,{newField:'opaque'}),e(6,{companionHealth:0})]);
   assert.match(out.get(1)!,/trial:example.*参战2人.*生命25.*复起余1次.*25秒.*可见且在范围内/u);
   for(let i=2;i<=6;i++)assert.match(out.get(i)!,/MC_TRIAL_RESCUE_STATE/u);
+  const companions=render([e(7,{downedCompanions:[]}),e(8,{downedCompanions:[{uuid:'opaque'}]})]);
+  assert.match(companions.get(7)!,/无人倒地/u);
+  assert.match(companions.get(8)!,/MC_TRIAL_RESCUE_STATE/u);
 });
 test('a repeated market instruction requires an exact delivered copy in the same world and expires from the original',()=>{
   const h=new DisplayedScene(), advice='先在原地核对同行人再前往目标。'.repeat(6);

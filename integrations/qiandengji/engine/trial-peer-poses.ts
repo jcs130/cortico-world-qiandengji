@@ -5,6 +5,7 @@ const uuid = (s: unknown) => typeof s === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const playerName = (s: unknown) => typeof s === 'string' && /^[a-z0-9_]{1,16}$/i.test(s) ? s : undefined;
 type Observer = { self: string; username: string; world: string;
+  entities?: Record<number, { uuid?: string }>;
   players?: Record<string, { uuid?: string; username?: string; entity?: { uuid?: string } | null }> };
 type Room = { run: string; floor: number; cleared: boolean };
 
@@ -18,20 +19,47 @@ function boundAccount(observer: Observer, id: string) {
   return playerName(name);
 }
 
+// The defeat bit is party-wide. Only a server row binds an individual body.
+// Projection IDs are transient and must never substitute for a UUID.
+function companionBodies(rows: unknown, observer: Observer, self: string): Set<string> | undefined {
+  if (!Array.isArray(rows) || rows.length > 64) return;
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (!object(row)) return;
+    const body = uuid(row.uuid);
+    if (!body || body === self || ids.has(body)) return;
+    ids.add(body);
+    if (row.projectedEntityUuid === undefined) continue;
+    const projection = uuid(row.projectedEntityUuid);
+    if (!projection || projection === self) continue;
+    const entityId = row.projectedEntityId;
+    if (entityId !== undefined) {
+      if (typeof entityId !== 'number' || !Number.isSafeInteger(entityId) || entityId < 0) continue;
+      const seen = observer.entities?.[entityId];
+      if (seen && uuid(seen.uuid) !== projection) continue;
+    }
+    ids.add(projection);
+  }
+  return ids;
+}
+
 /** Presentation only. A teammate's rescue state never inhibits the local body.
  * No time-based resurrection, HP inference, or companion/owner substitution. */
 export class TrialPeerPoses {
   private peers = new Map<string, string | undefined>();
+  private companions = new Set<string>();
   private team?: string;
   private floor?: number;
   private readonly retired = new Set<string>();
 
   constructor(private readonly publish: (downed: readonly string[]) => void) {}
 
-  private replace(next: Map<string, string | undefined>) {
-    const changed = this.peers.size !== next.size || [...next.keys()].some(id => !this.peers.has(id));
+  private replace(next: Map<string, string | undefined>, companions = new Set<string>()) {
+    const changed = this.peers.size !== next.size || [...next.keys()].some(id => !this.peers.has(id))
+      || this.companions.size !== companions.size || [...companions].some(id => !this.companions.has(id));
     this.peers = next;
-    if (changed) this.publish([...next.keys()]);
+    this.companions = companions;
+    if (changed) this.publish([...next.keys(), ...companions]);
   }
 
   reset() {
@@ -91,7 +119,9 @@ export class TrialPeerPoses {
       next.set(id, playerName(row.name) ?? this.peers.get(id) ?? boundAccount(observer, id));
     }
     this.team = team;
-    this.replace(next);
+    // Older receipts can omit the optional field. Only explicit empty lists
+    // or the room boundary clear a known companion defeat.
+    this.replace(next, companionBodies(value.downedCompanions, observer, self) ?? this.companions);
   }
 
   /** Only called after server provenance and player-quote checks. */
@@ -126,7 +156,7 @@ export class TrialPeerPoses {
       if (!id || id === self || fields.dimension && fields.dimension !== observer.world
         || fields.team && fields.team !== this.team || fields.run && 'tower:' + fields.run !== this.team) return;
       if (fields.status === 'downed' && fields.dimension === observer.world && !this.peers.has(id) && this.peers.size < 64)
-        this.replace(new Map(this.peers).set(id, boundAccount(observer, id)));
+        this.replace(new Map(this.peers).set(id, boundAccount(observer, id)), this.companions);
       if (fields.status === 'revived' || fields.status === 'recovered') this.revive(id);
       return;
     }
@@ -143,6 +173,6 @@ export class TrialPeerPoses {
   }
 
   private revive(id: string) {
-    if (this.peers.delete(id)) this.publish([...this.peers.keys()]);
+    if (this.peers.delete(id)) this.publish([...this.peers.keys(), ...this.companions]);
   }
 }

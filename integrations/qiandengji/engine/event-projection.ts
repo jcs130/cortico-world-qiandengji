@@ -129,8 +129,9 @@ function dungeonStatus(text:string) {
 
 function rescueStatus(text:string){
   const r=JSON.parse(text.slice('[MC 系统] MC_TRIAL_RESCUE_STATE '.length));
-  const base='schema downed radius seconds instruction active team rescueActive participants rescueEnabled lifeState keepInventory downedTeammates rescueNeeded';
+  const base='schema downed radius seconds instruction active team rescueActive participants rescueEnabled lifeState keepInventory downedTeammates downedCompanions rescueNeeded';
   if (!r||r.schema!==1 || r.downed!==false || r.rescueNeeded!==false || !Array.isArray(r.downedTeammates)
+    || ('downedCompanions' in r && (!Array.isArray(r.downedCompanions) || r.downedCompanions.length > 0))
     || r.downedTeammates.length || r.keepInventory!==true || r.lifeState!=='alive' || !countValue(r.participants)
     || r.radius!==4 || r.seconds!==10 || typeof r.instruction!=='string' || !r.instruction || r.instruction.length>320 ||
     /[\p{Cc}\p{Cf}]/u.test(r.instruction))return null;
