@@ -645,6 +645,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const confirmed=this.cooperationParty.players(who.scope,now,online);
     // An online roster does not attest the same player's presence on the
     // platform. Keep the real head count, while deferring the entry step.
+    // An absent or expired roster is not evidence that we need a new partner.
+    const at=this.cooperationParty.rosterAt(who.scope);
+    const verifyRoster=!!(team||plan)&&(at==null||now<at||now-at>60_000);
     const check=confirmed>=2&&!busy;
     const since=plan?.since??team?.since??0;
     const participationReady=busy?undefined:check&&this.cooperationParty.assembled(who.scope,now,online,since);
@@ -652,10 +655,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       ??'先核实 trial.status 与正式队伍名单，集结通知和准备标记都不算到场。':undefined;
     return {attempt:contract.attempt,expiresAt:contract.expiresAt,required:2,confirmed,slots,busy,participationReady,
       waitingUntil:this.cooperationParty.waitingUntil(who.scope,now),
-      ...(plan?.recheckOnly?{recheckOnly:true as const}:{}),
+      ...(plan?.recheckOnly||verifyRoster?{recheckOnly:true as const}:{}),
       label:plan?.label??team?.label??(retry?'单人试炼第'+retry.floor+'层战败，'+(retry.count>=2?'同难度已败 '+retry.count+' 场，先换难度、补齐缺装或组队':'换策略试试组队（非考证）'):exam?.companionWitness===false?'守约协作·玩家路线（伙伴另核参战）':'守约协作·已核在线队员（含自己）'),
-      invite:'用 mc_chat proactive:true 主动私聊问是否同去试炼，愿意再 /mycli social party invite {account}，查 mc_query party.status',
-      verify:plan?.recheckOnly?'修订委托或开场前查 mc_query journal ["mine"] 复核本人场次，保留约定。':meeting?meeting:team||plan?'查 trial.status 核对同一名队友可入场，伙伴同行不算玩家。清层后查 journal mine 核实委托进度。':
+      invite:'如未约过，先用 mc_chat {"to":"{account}","proactive":true,"text":"要一起试炼吗？"} 私聊一次，别在附近喊。愿意再 /mycli social party invite {account}，查 mc_query party.status',
+      verify:plan?.recheckOnly?'修订委托或开场前查 mc_query journal ["mine"] 复核本人场次，保留约定。':
+        verifyRoster?'队伍名单待核，先查 mc_query {"query":"party.status"}，未核前不另邀人。':
+        meeting?meeting+' 若队友忙，先看能否帮对方推进目标，不催约。':team||plan?'查 trial.status 核对同一名队友可入场，伙伴同行不算玩家。清层后查 journal mine 核实委托进度。':
         retry?'核对集合平台名单再挑战。改目标不会取消已发的邀请。':'约好同到集合平台，开场前查 trial.status 核对入场名单，须同层存活。结算查 guild.exam.status，组队不等于拿证。'};
   }
   private readPartyOnce(){
@@ -997,8 +1002,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
        typeof body!=='string'&&!options?.meta?.senderUuid&&!options?.meta?.uname&&
        (options?.meta?.channel===undefined||options.meta.channel==='system')&&hasExecutionFeedbackContext(text,feedback)){
       if(args[4]==='server-extension' && text.startsWith('[MC 插件] {"type":"MC_MARKET_STATUS"')
-        &&this.cooperationParty&&this.cooperationIdentity()){
-        this.cooperationParty.intent.market(text.slice('[MC 插件] '.length),Date.now());
+        &&this.cooperationParty){
+        const who=this.cooperationIdentity(),now=Date.now();
+        if(who&&this.cooperationParty.intent.market(text.slice('[MC 插件] '.length),now)){
+          const at=this.cooperationParty.rosterAt(who.scope);
+          if(at==null||now<at||now-at>60_000)this.readPartyOnce();
+        }
       }
       // Party chat is context, not consent or execution feedback. An unbound
       // display name must never acquire private player history or a task.

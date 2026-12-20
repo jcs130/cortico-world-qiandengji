@@ -43,6 +43,30 @@ const offerStatus={type:'MC_MARKET_STATUS',schemaVersion:1,task:'tm_companion_tr
 function server(w:any,line:string,source?:string){
   w.emit('minecraft.chat',line,false,{meta:{executionFeedback:executionFeedbackContext(line)}},source);
 }
+it('does not suggest a stranger while the current party is unknown, including after roster expiry',()=>{
+  vi.useFakeTimers();
+  const {w,receive}=rig();
+  const line='[MC 插件] '+JSON.stringify(offerStatus);
+  const need=()=>w.extensionGoalRequirement(Date.now());
+  server(w,line,'Guest');
+  expect(w.readPartyOnce).not.toHaveBeenCalled();
+  server(w,line,'server-extension');
+  expect(w.readPartyOnce).toHaveBeenCalledTimes(1);
+  expect(need()).toMatchObject({recheckOnly:true,verify:expect.stringContaining('party.status')});
+  receive('MC_PARTY_STATE '+JSON.stringify({schemaVersion:1,selfUuid:uuid,action:'status',success:true,
+    inParty:true,roster:[{uuid,online:true},{name:'Guest',uuid:peer,online:true}]}));
+  server(w,line,'server-extension');
+  expect(w.readPartyOnce).toHaveBeenCalledTimes(1);
+  expect(need()).toMatchObject({confirmed:2,participationReady:false,verify:expect.stringContaining('帮对方')});
+  vi.advanceTimersByTime(60_001);
+  expect(need().recheckOnly).toBe(true);
+  server(w,line,'server-extension');
+  expect(w.readPartyOnce).toHaveBeenCalledTimes(2);
+  receive('MC_PARTY_STATE '+JSON.stringify({schemaVersion:1,selfUuid:uuid,action:'status',success:true,
+    inParty:false,roster:[]}));
+  expect(need().recheckOnly).toBeUndefined();
+  expect(need().invite).toContain('"to":"{account}"');
+});
 it('uses the authenticated personal market status, never a copied notice, to require two eligible entrants',()=>{
   vi.useFakeTimers();
   const {w,check,roster,platform,receive}=rig();
