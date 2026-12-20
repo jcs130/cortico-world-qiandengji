@@ -36,6 +36,8 @@ it.skipIf(!('ConfirmedTravelCycle' in sdk))('checks both action entry and final 
       expect(w.travelCycleIssue(cmd)).toBeNull();
     }
     w.bridge.bot.entity={};
+    Object.assign(w.bridge.bot,{health:25,maxHealth:100});
+    expect(w.travelCycleIssue(cmd)).toBeNull();
     w.bridge.bot.health=5;
     expect(w.travelCycleIssue(cmd)).toBeNull();
     expect(s.cycleIssue(cmd,view,Date.now()+45000)).toBeNull();

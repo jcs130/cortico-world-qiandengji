@@ -477,12 +477,16 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly surveyReads=new Map<string,{time:number;pending?:Promise<ToolOutcome>}>();
   // Share entry, observed-page, active-goal and long-walk reads. A failed or
   // unanswered read consumes the same budget; it never arms a retry timer.
-  private async readSurvey(v:{connection:number;ownerUuid:string;worldKey:string},query:'journal'|'guild.status'){
+  private async readSurvey(v:{connection:number;ownerUuid:string;worldKey:string},query:'journal'|'guild.status',arrival=false){
     const now=Date.now(),key=JSON.stringify([v.connection,v.ownerUuid,v.worldKey,query]);
+    const arrivalKey=key+':arrival';
     for(const [k,read] of this.surveyReads)
       if(!read.pending&&now-read.time>=90_000)this.surveyReads.delete(k);
     const previous=this.surveyReads.get(key);
-    if(previous)return previous.pending;
+    // The approach can be shorter than the normal status cooldown. Share any
+    // in-flight query, but permit one post-arrival read per cooldown window.
+    if(previous && (!arrival||previous.pending||this.surveyReads.has(arrivalKey)))return previous.pending;
+    if(arrival)this.surveyReads.set(arrivalKey,{time:now});
     const read:{time:number;pending?:Promise<ToolOutcome>}={time:now};
     this.surveyReads.set(key,read);
     try{
@@ -519,11 +523,32 @@ protected readonly trialSearch = new TrialSearchState();
   // A long single walk can outlast the two-minute evidence lease. One
   // follow-up is earned by substantial displacement, never by polling facts.
   private surveyCheckpoint?:ReturnType<typeof setTimeout>;
+  private surveyApproach?:string;
+  private surveyArrivalKey(view:{connection:number;revision:number;ownerUuid:string;worldKey:string},
+      ref:{scope:string;slot:number;at:readonly number[]}){
+    return JSON.stringify([view.connection,view.revision,view.ownerUuid,view.worldKey,ref.scope,ref.slot,ref.at]);
+  }
+  private checkSurveyArrival(){
+    if(!this.surveyApproach)return;
+    const here=this.housingViewer(),ref=this.extensionRouteReference();
+    if(!here?.at||!ref||this.shuttingDown||this.bridge?.bot?._client?.state!=='play'||
+        !this.canReadAtSpawn('mycli guild status')||this.surveyArrivalKey(here,ref)!==this.surveyApproach){
+      this.surveyApproach=undefined;
+      return;
+    }
+    if(!(Math.hypot(here.at[0]-ref.at[0],here.at[2]-ref.at[1])<=4))return;
+    this.surveyApproach=undefined;
+    clearTimeout(this.surveyCheckpoint);
+    void this.readSurvey(here,'guild.status',true).catch(()=>this.diag.write({
+      lane:'link',event:'survey-arrival-read-failed',msg:'已到参考点附近，未核实是否进入委托结构。'}));
+  }
   private markSurveyCheckpoint(){
+    this.surveyApproach=undefined;
     clearTimeout(this.surveyCheckpoint);
     const start=this.housingViewer(),ref=this.extensionRouteReference(),bot=this.bridge?.bot;
     if(!start?.at||!ref||!bot||!this.canReadAtSpawn('mycli guild status'))return;
     const [x,,z]=start.at;
+    if(Math.hypot(x-ref.at[0],z-ref.at[1])>8)this.surveyApproach=this.surveyArrivalKey(start,ref);
     this.surveyCheckpoint=setTimeout(()=>{
       const here=this.housingViewer(),next=this.extensionRouteReference();
       if(!here?.at||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||
@@ -1039,7 +1064,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const bot=this.bridge?.bot;
     const entity=bot?.entity as (Bot['entity'] & {isInWater?:boolean;isInLava?:boolean})|undefined;
     if (!bot || !entity || entity.isInWater || entity.isInLava || !Number.isFinite(bot.health) ||
-        bot.health<=Math.max(8,extensionApi.botMaxHealth(bot)*0.3)) return null;
+        bot.health<=Math.max(8,combatHealthCap(bot)*0.3)) return null;
     return this.landings?.cycleIssue?.(command,this.housingViewer?.()) ?? null;
   }
   protected extensionCommandAdmission(command: string) {
@@ -2598,6 +2623,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionRespawn(refresh=true) {
     clearTimeout(this.surveyRead);
     clearTimeout(this.surveyCheckpoint);
+    this.surveyApproach=undefined;
     this.surveyRead=undefined;
     if(refresh)this.refreshJournalOnEntry();
     this.peerPoses?.reset();
@@ -2714,6 +2740,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override onTaskReport(report:Parameters<TacticalMinecraftWorld['onTaskReport']>[0]):void {
     const denied=deniedStation(report);
     super.onTaskReport(denied?{...report,text:stationAdvice+'\n'+report.text}:report);
+    if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
+      && report.kind==='done' && report.steps?.some(s=>s.skill==='goto'))this.checkSurveyArrival();
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
       && report.steps?.some(s=>s.skill==='craft')){
       this.stations?.observe(report,this.housingViewer(),this.bridge?.bot??undefined,Date.now());

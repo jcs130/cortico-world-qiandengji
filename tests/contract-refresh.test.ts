@@ -311,6 +311,61 @@ it('waits for the authenticated destination when the bridge hides its bot during
     expect(engine.queryServer).toHaveBeenCalledTimes(1);
   }finally{vi.useRealTimers();}
 });
+
+it('checks a short final approach once from the actual feet, without granting survey progress',async()=>{
+  vi.useFakeTimers();
+  try{
+    vi.setSystemTime(seen);
+    const {engine,r,view,goal}=fixture(),before=structuredClone(goal);
+    engine.cfg.serverSafety.commands.allow.push('mycli guild status');
+    const at=[-122,106,430];
+    Object.assign(view,{at});
+    await engine.readSurvey(view,'guild.status');
+    r.observe(survey(),'fixture',me,Date.now());
+    engine.markSurveyCheckpoint();
+    vi.spyOn(Object.getPrototypeOf(QiandengjiEngine.prototype),'onTaskReport').mockImplementation((report:any)=>{
+      engine.lastFinishedTask=report;
+    });
+    const ended=(kind:string,skill='goto')=>engine.onTaskReport({taskId:7,kind,text:'',steps:[{skill}]});
+    ended('done');
+    at[0]=-140;
+    ended('cancelled');ended('done','observe');
+    expect(engine.queryServer).toHaveBeenCalledTimes(1);
+    ended('done'); ended('done');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(engine.queryServer.mock.calls).toEqual(Array(2).fill([{query:'guild.status',arguments:[]}]));
+    at[0]=-123;
+    r.observe(survey(),'fixture',me,Date.now());engine.markSurveyCheckpoint();
+    at[0]=-140;ended('done');
+    await vi.advanceTimersByTimeAsync(96_000);
+    expect(engine.queryServer).toHaveBeenCalledTimes(2);
+    expect(goal).toEqual(before);
+  }finally{vi.useRealTimers();}
+});
+
+it('does not arm from the reference itself, a stale attempt, a different view or a held goal',()=>{
+  vi.useFakeTimers();
+  try{
+    vi.setSystemTime(seen);
+    for(const change of ['near','connection','dimension','hold','expired','same-command-in-flight']){
+      const {engine,r,view,goal}=fixture();
+      engine.cfg.serverSafety.commands.allow.push('mycli guild status');
+      const at=[change==='near'?-140:-122,70,430];
+      Object.assign(view,{at});
+      vi.setSystemTime(seen);
+      r.observe(survey(),'fixture',me,seen);
+      engine.markSurveyCheckpoint();
+      if(change==='connection')view.connection++;
+      if(change==='dimension')view.worldKey='minecraft:other';
+      if(change==='hold')Object.assign(goal,{recheckHold:true});
+      if(change==='expired')vi.setSystemTime(seen+120_001);
+      if(change==='same-command-in-flight')void engine.readSurvey(view,'guild.status');
+      at[0]=-140; engine.checkSurveyArrival();
+      expect(engine.queryServer,change).toHaveBeenCalledTimes(change==='same-command-in-flight'?1:0);
+    }
+  }finally{vi.useRealTimers();}
+});
+
 it('requires actual displacement for the long-leg check and accepts no progress by distance',async()=>{
   vi.useFakeTimers();
   try {
