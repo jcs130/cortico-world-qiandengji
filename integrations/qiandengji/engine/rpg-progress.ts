@@ -1,3 +1,4 @@
+import {returnPortal,surveyReference} from './survey-reference.ts';
 import {createHash} from 'node:crypto';
 import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedShelterStatus } from './server-query.ts';
 import { landAccessStatus } from './agentfriend-protection.ts';
@@ -255,6 +256,35 @@ export class RpgProgress {
     }
   }
   private subject?:string;
+  private survey?:{scope:string;seen:number;at?:readonly [number,number];portal?:string};
+  // Match the actual account, world and server run, never a possibly stale
+  // title, ID in prose, or coordinates mentioned in a handoff.
+  activeContractGoal(goals:readonly {slot:number;status?:string;evidenceScope?:string;recheckHold?:boolean}[],
+      owner:string,world:string,now=Date.now()){
+    const live=this.contracts.current(now);
+    if(!owner||owner!==this.subject||!world||this.world!==world||!live||live.noRefresh||live.run===live.local)return;
+    const scope=attemptScope(world,'contract',live.id,live.run);
+    const matching=goals.filter(g=>g.evidenceScope===scope&&(!g.status||g.status==='active')&&!g.recheckHold);
+    if(matching.length===1)return {scope,slot:matching[0]!.slot};
+  }
+  routeReference(goals:Parameters<RpgProgress['activeContractGoal']>[0],owner:string,world:string,now=Date.now()){
+    const survey=this.survey;
+    if(!survey||now<survey.seen||now-survey.seen>120_000)return;
+    const goal=this.activeContractGoal(goals,owner,world,now);
+    if(survey.at&&goal?.scope===survey.scope)return {...goal,world,at:survey.at};
+  }
+  private noteSurvey(text:string,now:number){
+    const live=this.contracts.current(now);
+    if(!live||live.noRefresh||live.run===live.local||text.startsWith('阶段已交付')){this.survey=undefined;return;}
+    if(!text.startsWith('{"type":"MC_MARKET_STATUS"')||text.length>8192)return;
+    let row:Row;
+    try { row=JSON.parse(text); } catch { return; }
+    if(row.task!==live.id||row.schemaVersion!==1||row.command!=='/mycli guild status')return;
+    const ref=surveyReference(row);
+    const scope=attemptScope(this.world,'contract',live.id,live.run);
+    const portal=this.world==='minecraft:overworld'&&returnPortal(row);
+    this.survey=ref?.world===this.world?{scope,at:ref.at,seen:now}:portal?{scope,portal,seen:now}:undefined;
+  }
   // v1 has no shared snapshot revision. A page is a view, never a replacement
   // for the domain ledger and never a fragment to append to an earlier page.
   private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string;offers?:string[]};
@@ -282,7 +312,7 @@ export class RpgProgress {
   private world='';
   private site?:{checkedAt:number;at:number[];allowed:boolean;reason:string|null};
   private supply?:{at:number;category:string;materials:string[]};
-  reset(){this.trialProof=undefined;this.contracts=new GuildContracts();this.subject=undefined;this.records.clear();this.journalPage=undefined;this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
+  reset(){this.survey=undefined;this.trialProof=undefined;this.contracts=new GuildContracts();this.subject=undefined;this.records.clear();this.journalPage=undefined;this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
   bind(world:string){
     if(world!==this.world){this.reset();this.world=world;}
   }
@@ -313,6 +343,7 @@ export class RpgProgress {
     if(text.startsWith('MC_DUNGEON_START ')&&text.split(/\s+/u).includes('recipient='+username))this.trialProof=undefined;
     if(!text.startsWith('MC_')||text.startsWith('MC_GUILD_DELIVERY ')){
       const delivered=this.contracts.notice(text,now,uuid,this.world);
+      this.noteSurvey(text,now);
       if(delivered)this.recordDelivery(delivered,now);
       return;
     }
@@ -507,7 +538,12 @@ export class RpgProgress {
       ??goals.find(g=>guildContractGoal(g)&&this.contracts.match({...g,at:undefined},now));
     const target='contract:'+row.id;
     if(!slot)return '本人在办 '+target+'，本世界目标板缺这项。用 mc_goal add 保留 target 和待办，可暂放，不重复接单。';
-    if(slot.evidenceScope&&this.belongs(row,slot.evidenceScope))return;
+    if(slot.evidenceScope&&this.belongs(row,slot.evidenceScope)){
+      const survey=this.survey;
+      if(survey?.portal&&survey.scope===slot.evidenceScope&&now>=survey.seen&&now-survey.seen<=120_000&&
+          this.activeContractGoal(goals,this.subject??'',this.world,now))return survey.portal;
+      return;
+    }
     return '本人在办 '+target+'，原槽 #'+slot.slot+' v'+(slot.revision??1)+' 绑定待核。核实后用 revise 保留原槽，target:"'+target+'"、restartAttempt:true；不继承旧成绩。';
   }
   contractDraftNote(goal:ContractGoal,now=Date.now()){
@@ -626,6 +662,14 @@ export class RpgProgress {
     if(!rows.length)return summary;
     const priority=(r:Progress)=>r.issuer||inactive.has(r.phase)?3:r.canSubmit||r.journalState==='ready_to_claim'||r.journalState==='ready_to_turn_in'||
       r.kind==='contract'&&(r.verified||this.contracts.current(now)?.id===r.id)?0:r.kind==='main'?1:2;
+    const nextStep=(r:Progress)=>{
+      const s=this.survey;
+      if(s&&r.kind==='contract'&&r.runId&&s.scope===attemptScope(this.world,'contract',r.id,r.runId)&&
+         this.contracts.current(now)?.run===r.runId&&!r.blockedBy&&!r.verified&&!r.canSubmit&&
+         !inactive.has(r.phase)&&r.next==='/mycli guild status'&&now>=s.seen&&now-s.seen<=120_000)
+        return s.at?' 参考点 ['+s.at.join(',')+']；先辨入口，进入新区段后再核计数':' 先找到实门并换界，再复核';
+      return nextCue(r,rows,focus);
+    };
     const details=[...rows].sort((a,b)=>priority(a)-priority(b)).slice(0,4).map(r=>r.kind+':'+r.id+'@'+(r.runId??'场次待查')+
       (r.floor?' 第'+r.floor+'层':'')+' '+r.phase+(r.verified?' 已验':'')+
       (r.issuer?' 本人发布，等接单者交付':'')+(r.progress===undefined?'':' 进度'+r.progress+'/'+(r.target??'?'))+
@@ -633,7 +677,7 @@ export class RpgProgress {
       (r.remainingMobs===undefined?'':' 余怪'+r.remainingMobs)+(r.verified?'':r.canSubmit===false?' 不可提交':r.canSubmit?' 可提交':'')+
       (r.blockedBy?' 阻碍 '+r.blockedBy:'')+
       (r.kind==='exam'&&inactive.has(r.phase)?' 原考试已失效，撤下旧场次续建计划；先查 guild.exam.status，蓝图名不能当考题 ID。':'')+
-      (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+nextCue(r,rows,focus)).join('\n');
+      (r.expiresAt?' 截止 '+new Date(r.expiresAt).toISOString():'')+' 奖励 '+r.reward+nextStep(r)).join('\n');
     return (summary?summary+'\n':'')+'[本服当前实证，未验不算完成] '+details;
   }
   coBuild(building:boolean,now=Date.now()){

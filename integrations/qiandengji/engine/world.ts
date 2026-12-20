@@ -313,6 +313,10 @@ protected readonly trialSearch = new TrialSearchState();
       const cue=this.trialGearCue?.();
       if(cue)return {...result,text:cue+'\n'+result.text};
     }
+    if(!result.failed&&result.data?.phase==='replied'&&args.query==='guild.status'){
+      const ref=this.extensionRouteReference?.();
+      if(ref)return {...result,text:'最近同场参考点 '+ref.world+' ['+ref.at.join(',')+']，入口和进度另核。\n'+result.text};
+    }
     if(!result.failed&&result.data?.phase==='replied'&&args.query==='housing.status'){
       const home=this.housing.brief(this.housingViewer());
       if(home)return {...result,text:home+'\n'+result.text};
@@ -462,6 +466,70 @@ protected readonly trialSearch = new TrialSearchState();
     });
   }
   private readonly rpgProgress = new RpgProgress();
+  protected extensionRouteReference(){
+    const view=this.housingViewer();
+    if(!view||!this.rpgProgress?.routeReference)return;
+    return this.rpgProgress.routeReference(this.goalTable().list,view.ownerUuid,view.worldKey);
+  }
+  private surveyRead?:ReturnType<typeof setTimeout>;
+  private lastSurveyRead?:{key:string;time:number};
+  // The server sends the title before the typed status, so the query can
+  // resolve early. Only sender-checked feedback may bind a destination.
+  private refreshSurveyOnJournal(){
+    const bot=this.bridge?.bot, start=this.housingViewer();
+    if(!bot||!start||!this.canReadAtSpawn('mycli guild status')||this.surveyRead)return;
+    const match=this.rpgProgress.activeContractGoal(this.goalTable().list,start.ownerUuid,start.worldKey);
+    if(!match||this.extensionRouteReference())return;
+    const key=JSON.stringify([start.connection,start.ownerUuid,start.worldKey,match.scope]);
+    if(this.lastSurveyRead?.key===key&&Date.now()-this.lastSurveyRead.time<90_000)return;
+    this.surveyRead=setTimeout(()=>{
+      this.surveyRead=undefined;
+      const v=this.housingViewer();
+      if(!v||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||
+         v.connection!==start.connection||v.ownerUuid!==start.ownerUuid||v.worldKey!==start.worldKey||
+         v.revision!==start.revision||!this.canReadAtSpawn('mycli guild status')||this.extensionRouteReference()||
+         this.rpgProgress.activeContractGoal(this.goalTable().list,v.ownerUuid,v.worldKey)?.scope!==match.scope)return;
+      this.lastSurveyRead={key,time:Date.now()};
+      void this.queryServer({query:'guild.status',arguments:[]}).catch(()=>this.diag.write({
+        lane:'link',event:'survey-read-failed',msg:'委托阶段读数未取得，未推定目标位置。'}));
+    },1500);
+    this.surveyRead.unref();
+  }
+  // A long single walk can outlast the two-minute evidence lease. One
+  // follow-up is earned by substantial displacement, never by polling facts.
+  private surveyCheckpoint?:ReturnType<typeof setTimeout>;
+  private markSurveyCheckpoint(){
+    clearTimeout(this.surveyCheckpoint);
+    const start=this.housingViewer(),ref=this.extensionRouteReference(),bot=this.bridge?.bot;
+    if(!start?.at||!ref||!bot||!this.canReadAtSpawn('mycli guild status'))return;
+    const [x,,z]=start.at;
+    this.surveyCheckpoint=setTimeout(()=>{
+      const here=this.housingViewer(),next=this.extensionRouteReference();
+      if(!here?.at||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||
+         start.connection!==here.connection||start.revision!==here.revision||start.worldKey!==here.worldKey||
+         start.ownerUuid!==here.ownerUuid||next?.scope!==ref.scope||!this.canReadAtSpawn('mycli guild status')||
+         Math.hypot(here.at[0]-x,here.at[2]-z)<48)return;
+      void this.queryServer({query:'guild.status',arguments:[]}).catch(()=>this.diag.write({
+        lane:'link',event:'survey-checkpoint-failed',msg:'远行后进度未核实，不据路程结算。'}));
+    },95_000);
+    this.surveyCheckpoint.unref();
+  }
+  private refreshJournalOnEntry(){
+    const bot=this.bridge?.bot,generation=this.connectionGeneration;
+    if(!bot||!this.canReadAtSpawn('mycli journal mine --json'))return;
+    this.surveyRead=setTimeout(()=>{
+      this.surveyRead=undefined;
+      const v=this.housingViewer();
+      if(!v||this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration||
+          bot._client?.state!=='play'||!this.canReadAtSpawn('mycli journal mine --json'))return;
+      const active=this.goalTable().list.filter(g=>(!g.status||g.status==='active')&&!('recheckHold' in g&&g.recheckHold)&&g.evidenceScope?.startsWith('contract:'));
+      if(!active.length)return;
+      if(this.rpgProgress.activeContractGoal(active,v.ownerUuid,v.worldKey))return this.refreshSurveyOnJournal();
+      void this.queryServer({query:'journal',arguments:['mine']}).catch(()=>this.diag.write({
+        lane:'link',event:'survey-journal-failed',msg:'换界后的在办委托未核实。'}));
+    },3000);
+    this.surveyRead.unref();
+  }
   private progressHere(){
     const bot=this.bridge?.bot;
     if(!bot||!this.rpgProgress||!this.bridge?.connected)return;
@@ -2104,6 +2172,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if(!text.startsWith('MC_')&&/^(?:\{|已接公会委托|已放弃|当前没有在办|正在进行：|阶段已交付|公会生活委托|委托交付成功|\[委托\])/u.test(text)){
       const bot=this.bridge?.bot;
       this.progressHere()?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+      if(text.startsWith('{"type":"MC_MARKET_STATUS"'))this.markSurveyCheckpoint();
       if(this.cooperationParty&&!text.startsWith('{')&&this.cooperationIdentity())this.cooperationParty.intent.notice(text,Date.now());
     }
     if (/^MC_(PROTECT(?:ION)?|LAND_ACCESS|GUILD_CHEST_EVENT) /.test(text))this.coBuildHere()?.observe(text);
@@ -2116,6 +2185,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const progress=this.progressHere();
       const page=progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
       if(page)this.contractRelease?.journal(page.journal,page.at,this.housingViewer());
+      if(page && (page.journal.filter==='mine'||page.journal.filter==='all'))this.refreshSurveyOnJournal();
       if(page&&this.cooperationParty){
         const who=this.cooperationIdentity();
         if(who)this.cooperationParty.intent.journal(page.journal,page.at,who.world,who.uuid);
@@ -2291,6 +2361,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if(!start||!view||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'
       ||start.connection!==view.connection||start.worldKey!==view.worldKey||start.revision!==view.revision
       ||start.ownerUuid!==view.ownerUuid)return;
+    // A first page of 'all' can omit the live commission; use at most one
+    // scoped 'mine' read in this case. A saved goal is never proof of a run.
+    if(!this.surveyRead&&this.rpgProgress&&this.canReadAtSpawn('mycli guild status'))
+      this.refreshJournalOnEntry();
     // Only the once-per-connection journal can initiate this read. A live
     // status (including a late reply) owns its own scoped first-page check.
     if(!this.shelterExam.current(view)?.run&&(this.progressHere()?.journalShelter()||this.progressHere()?.journalCooperation?.())
@@ -2475,6 +2549,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     },1500).unref();
   }
   protected override extensionRespawn(refresh=true) {
+    clearTimeout(this.surveyRead);
+    clearTimeout(this.surveyCheckpoint);
+    this.lastSurveyRead=undefined;
+    this.surveyRead=undefined;
+    if(refresh)this.refreshJournalOnEntry();
     this.peerPoses?.reset();
     clearTimeout(this.cooperationRecheck);
     this.cooperationRecheck=undefined;
@@ -2664,7 +2743,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const dist = Math.hypot(x - pos.x, z - pos.z);
       if (dist > maxDist) maxDist = dist;
     }
-    if (maxDist < 500) return null;
+    if (maxDist < 500 || this.extensionRouteReference?.()) return null;
     return `[千灯纪长途提示] 这一单包含直线约 ${Math.round(maxDist)} 格的长途步行；本服支持公共传送点与远征传送，出发前可先用 mc_command {"action":"run","command":"/mycli waypoint"} 核对就近传送点，或按委托提示使用 /mycli guild travel <ID> 直达。`;
   }
   protected override createBridge(options: ConstructorParameters<typeof QiandengjiBridge>[0]) { return new QiandengjiBridge(options); }

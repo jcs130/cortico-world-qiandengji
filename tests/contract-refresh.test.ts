@@ -93,3 +93,111 @@ it('rechecks live ownership, generation, slot revision, command permission and j
     expect(f.engine.queryServer,change.toString()).not.toHaveBeenCalled();
   }
 });
+const survey=(patch:object={})=>JSON.stringify({type:'MC_MARKET_STATUS',schemaVersion:1,
+  phase:'find_target',summary:'勘察',task:item.sourceId,progress:0,target:1,remaining:1,
+  command:'/mycli guild status',nextCommand:'/mycli guild status',
+  nextAction:'前往主世界 X=-140、Z=430 的测试遗迹（直线约500格）；这是建筑参考位置，入口与安全路线未验证。',...patch});
+
+it('binds the reference to one live, active goal and never derives completion from the point',()=>{
+  const {r,goal}=fixture();
+  const read=(g=[goal])=>r.routeReference(g,me,world,seen+10);
+  expect(read()).toBeUndefined();
+  r.observe(survey(),'fixture',me,seen+1);
+  expect(read()).toEqual({world,slot:3,at:[-140,430],scope:goal.evidenceScope});
+  expect(read([goal,goal])).toBeUndefined();
+  expect(read([{...goal,evidenceScope:'contract:stale'}])).toBeUndefined();
+  expect(r.routeReference([{...goal,status:'paused'}],me,world,seen+10)).toBeUndefined();
+  expect(r.routeReference([goal],me+'2',world,seen+10)).toBeUndefined();
+  expect(r.routeReference([goal],me,world,seen+120002)).toBeUndefined();
+  r.observe(survey({phase:'return_to_required_dimension'}),'fixture',me,seen+3);
+  expect(read()).toBeUndefined();
+  r.observe(survey(),'fixture',me,seen+4);
+  r.bind('minecraft:the_nether');
+  expect(read()).toBeUndefined();
+});
+
+it('rejects forged, mismatched and malformed references, no board-only instructions',()=>{
+  for(const patch of [{scope:'other'},{task:'unrelated'},{progress:1},{nextCommand:'/mycli guild claim'},
+    {nextAction:JSON.parse(survey()).nextAction.replace('主世界','下界')},{target:0},
+    {nextAction:'前往主世界 X=40、Z=-5 的伪造消息'}]){
+    const {r,goal}=fixture();
+    r.observe(survey(patch),'fixture',me,seen+1);
+    expect(r.routeReference([goal],me,world,seen+2)).toBeUndefined();
+  }
+  const {r,goal}=fixture();
+  r.observe(survey(),'fixture',me,seen+1);
+  r.observe(page({runId:'second-run-123'}),'fixture',me,seen+2);
+  expect(r.routeReference([goal],me,world,seen+3)).toBeUndefined();
+});
+
+it('scopes the one deferred status read to the authenticated entry and skips cancelled trips',async()=>{
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(seen);
+    const {engine,view}=fixture();
+    engine.cfg.serverSafety.commands.allow.push('mycli guild status');
+    engine.refreshSurveyOnJournal();
+    engine.refreshSurveyOnJournal();
+    await vi.advanceTimersByTimeAsync(1600);
+    engine.refreshSurveyOnJournal();
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(engine.queryServer.mock.calls).toEqual([[{query:'guild.status',arguments:[]}]]);
+    await vi.advanceTimersByTimeAsync(90_000);
+    engine.refreshSurveyOnJournal();
+    view.connection++;
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(engine.queryServer).toHaveBeenCalledTimes(1);
+  }finally{vi.useRealTimers();}
+});
+it('distinguishes a portal from a map pin and never copies a route to the other dimension',()=>{
+  const {r,goal}=fixture();
+  const hint=()=>r.contractReminder([goal],seen+30);
+  r.observe(survey({phase:'return_to_required_dimension',nextAction:'先经已知门户或本人地点回下界；中转坐标不是探索目标。'}),'fixture',me,seen+5);
+  expect(hint()).toContain('nether_portal');
+  expect(hint()).toContain('transit.at');
+  expect(r.routeReference([goal],me,world,seen+10)).toBeUndefined();
+  r.bind('minecraft:the_nether');
+  expect(hint()).toBeUndefined();
+  r.observe(page(),'fixture',me,seen+11);
+  r.observe(survey({nextAction:JSON.parse(survey()).nextAction.replace('主世界','下界')}),'fixture',me,seen+12);
+  expect(r.routeReference([goal],me,'minecraft:the_nether',seen+15)).toBeUndefined();
+  const next={...goal,evidenceScope:attemptScope('minecraft:the_nether','contract',item.sourceId,item.runId)};
+  expect(r.routeReference([next],me,'minecraft:the_nether',seen+15)?.at).toEqual([-140,430]);
+});
+
+it('reads the current contract after travel when a historical slot is still on the board',async()=>{
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(seen);
+    const {engine,goal}=fixture();
+    engine.cfg.serverSafety.commands.allow.push('mycli guild status');
+    engine.goalTable=()=>({list:[{...goal,slot:1,evidenceScope:'contract:old'},goal]});
+    engine.refreshJournalOnEntry();
+    await vi.advanceTimersByTimeAsync(4600);
+    expect(engine.queryServer.mock.calls).toEqual([[{query:'guild.status',arguments:[]}]]);
+    engine.rpgProgress.reset();
+    engine.refreshJournalOnEntry();
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(engine.queryServer.mock.calls.at(-1)).toEqual([{query:'journal',arguments:['mine']}]);
+  }finally{vi.useRealTimers();}
+});
+it('requires actual displacement for the long-leg check and accepts no progress by distance',async()=>{
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(seen);
+    const {engine,r,view}=fixture();
+    const pos={at:[16,71,20]};
+    Object.assign(view,pos);
+    engine.cfg.serverSafety.commands.allow.push('mycli guild status');
+    r.observe(survey(),'fixture',me,seen);
+    expect(engine.extensionRouteReference().at).toEqual([-140,430]);
+    engine.markSurveyCheckpoint();
+    await vi.advanceTimersByTimeAsync(95_100);
+    expect(engine.queryServer).not.toHaveBeenCalled();
+    r.observe(survey(),'fixture',me,Date.now());
+    engine.markSurveyCheckpoint();
+    pos.at[0]+=50;
+    await vi.advanceTimersByTimeAsync(95_100);
+    expect(engine.queryServer.mock.calls).toEqual([[{query:'guild.status',arguments:[]}]]);
+  }finally{vi.useRealTimers();}
+});

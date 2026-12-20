@@ -1,4 +1,5 @@
 import type { ServerQueryDefinition } from 'agent-mc-world/extension';
+import { surveyReference } from './survey-reference.ts';
 import { censusReplyView } from './companion-view.ts';
 import { cleanPartyLine,partyStatusBrief } from './party-status.ts';
 import { housingReply } from './housing.ts';
@@ -299,7 +300,8 @@ function guildRead(kind:'status'|'board'):ServerQueryDefinition {
         ![row.target,row.progress,row.remaining].every(v=>Number.isSafeInteger(v)&&Number(v)>=0)||
         !row.target||Number(row.target)!==Number(row.progress)+Number(row.remaining))return null;
       const {type,phase,task,progress,target,remaining}=row;
-      return {ok:true,data:{type,phase,task,progress,target,remaining}};
+      const reference=surveyReference(row);
+      return {ok:true,data:{type,phase,task,progress,target,remaining,...(reference?{reference}: {})}};
     }
   };
 }
