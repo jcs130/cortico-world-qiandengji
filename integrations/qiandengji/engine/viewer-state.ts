@@ -33,7 +33,8 @@ export function spellCatalogueFromText(text: unknown): ViewerSkills['abilities']
   }
   return abilities.length ? abilities : null;
 }
-export function parseSkillsPayload(channel: unknown, data: unknown): ViewerSkills | null {
+export function parseSkillsPayload(channel: unknown, data: unknown,
+  onAgentRescue?: (rescue: unknown) => void): ViewerSkills | null {
   if ((channel !== VIEWER_STATE_CHANNEL && channel !== 'mcviewer:state' && channel !== 'corti:viewer_state') ||
       !Buffer.isBuffer(data) || data.length > 65_536) return null;
   let raw: unknown;
@@ -41,6 +42,9 @@ export function parseSkillsPayload(channel: unknown, data: unknown): ViewerSkill
   if (!raw || typeof raw !== 'object') return null;
   const input = raw as Record<string, unknown>;
   if (channel === VIEWER_STATE_CHANNEL) {
+    // Only the current character's private stream. An observer may be watching
+    // another party. Never copy rescue rosters/positions into viewer skill data.
+    if (input.schemaVersion === 1 && Object.hasOwn(input, 'trialRescue')) onAgentRescue?.(input.trialRescue);
     if (input.schemaVersion !== 1 || !Object.hasOwn(input, 'mana')) return null;
     if (input.mana !== null) {
       if (!input.mana || typeof input.mana !== 'object' || Array.isArray(input.mana)) return null;

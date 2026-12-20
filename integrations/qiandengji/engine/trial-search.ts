@@ -50,6 +50,10 @@ export class TrialSearchState {
   // Keep room policy separate from historical clear evidence. A forced
   // return can leave the player alive in the same world, even without a result.
   private room?:{user:string;world?:string;run:string;revision:number;floor:number;at:number;moved?:number;cleared?:boolean};
+  viewerRoom() {
+    const r = this.room;
+    return r && { run: r.run, floor: r.floor, cleared: r.cleared === true };
+  }
   inRoom(now=Date.now()){
     const r=this.room;
     return !!r&&r.moved===undefined&&!r.cleared&&now>=r.at&&now-r.at<180000;

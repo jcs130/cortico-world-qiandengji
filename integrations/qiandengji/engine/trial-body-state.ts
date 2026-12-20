@@ -1,5 +1,4 @@
-/** The caller accepts only server messages. Player chat must never change body ownership. */
-export function trialBodyState(text: string, selfUuid: string | undefined, currentlyDowned: boolean): 'downed' | 'revived' | null {
+export function trialRescueFields(text: string): Record<string, string> | null {
   if (text.length > 1024 || !/^MC_TRIAL_RESCUE(?: [a-zA-Z]+=[^\s]+)+$/.test(text)) return null;
   const fields: Record<string, string> = {};
   for (const field of text.split(' ').slice(1)) {
@@ -7,6 +6,13 @@ export function trialBodyState(text: string, selfUuid: string | undefined, curre
     if (Object.hasOwn(fields, key)) return null;
     fields[key] = field.slice(at + 1);
   }
+  return fields;
+}
+
+/** The caller accepts only server messages. Player chat must never change body ownership. */
+export function trialBodyState(text: string, selfUuid: string | undefined, currentlyDowned: boolean): 'downed' | 'revived' | null {
+  const fields = trialRescueFields(text);
+  if (!fields) return null;
   const player = fields.player?.toLowerCase(), self = selfUuid?.toLowerCase();
   if (player && (!self || player !== self)) return null;
   if (fields.status === 'downed' && player && self) return 'downed';

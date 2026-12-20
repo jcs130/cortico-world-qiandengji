@@ -57,6 +57,7 @@ import { CombatTacticBook } from './combat-tactics.ts';
 import { publishViewerCastCommand } from './viewer-cast.ts';
 import { watchAgentFriendFlight } from './agentfriend-flight.ts';
 import { trialBodyState, TRIAL_DOWNED_REASON } from './trial-body-state.ts';
+import { TrialPeerPoses } from './trial-peer-poses.ts';
 import { TacticalMinecraftWorld, COMBAT_TACTIC_TOOL, BATTLEFIELD_CHANNEL } from 'agent-mc-world/tactics';
 export const SERVER_QUERY_DECLARATION = serverQueryTool(QIANDENGJI_SERVER_QUERIES);
 const isAmbientMaidCaption = (body: unknown) => typeof body === 'string'
@@ -144,6 +145,18 @@ protected selfHealAvailable = false;
   }
 protected readonly combatSpells: CombatSpells;
 protected readonly trialSearch = new TrialSearchState();
+  private readonly peerPoses = new TrialPeerPoses(ids => {
+    // Older SDKs can still play. Never fall back to inhibiting the observer.
+    if ('setViewerPeersDowned' in this && typeof this.setViewerPeersDowned === 'function')
+      this.setViewerPeersDowned(ids);
+  });
+  private rescueObserver() {
+    const bot = this.bridge?.bot, self = bot?.player?.uuid ?? bot?._client?.uuid;
+    if (!bot || !self || this.shuttingDown || !this.bridge?.connected || !this.bridge.connectionState?.ready
+      || bot._client?.state !== 'play') return;
+    const world = readWorldIdentity(bot).key;
+    return world && world !== '*' ? { self, username: bot.username, players: bot.players, world } : undefined;
+  }
   private readonly landings = new TravelLandings();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
@@ -2051,8 +2064,16 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const player=this.bridge?.bot,now=Date.now();
     const probe=!!player&&this.bridge?.connected&&text.includes('层已通关')&&
       this.trialSearch.requestClearCheck(text,player.username,readWorldIdentity(player).key,now);
+    const priorRoom = this.trialSearch.viewerRoom?.();
     this.trialSearch.observe(text,player?.username??'',now,
       /^MC_(?:TRIAL_STATE|TRIAL_RESULT|DUNGEON_START) /.test(text)?readWorldIdentity(player).key:undefined);
+    const room = this.trialSearch.viewerRoom?.();
+    if (priorRoom?.run !== room?.run || priorRoom?.floor !== room?.floor || priorRoom?.cleared !== room?.cleared)
+      this.peerPoses?.roomChanged(priorRoom, room);
+    if (this.peerPoses && /^(?:MC_TRIAL_(?:RESCUE|RETURN)|(?:【试炼塔·第\d+层】\s*)?MC_DUNGEON_INTERMISSION |[a-zA-Z0-9_]{1,16} 已复活（)/u.test(text)) {
+      const observer = this.rescueObserver();
+      if (observer) this.peerPoses.feedback(text, observer);
+    }
     if(probe)void this.queryServer({query:'trial.status',arguments:[]}).catch(()=>{
       this.diag.write({lane:'link',event:'trial-clear-probe-unavailable',msg:'Awaiting a personal floor receipt'});
     });
@@ -2431,6 +2452,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     },1500).unref();
   }
   protected override extensionRespawn(refresh=true) {
+    this.peerPoses?.reset();
     clearTimeout(this.cooperationRecheck);
     this.cooperationRecheck=undefined;
     this.cooperationParty?.reset();
@@ -2448,6 +2470,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const mana=this.bridge?.agentManaState; if(mana!==undefined)this.combatSpells.noteMana(mana?.current??null);
   }
   protected override attachExtension(bot: Bot) {
+    this.peerPoses?.reset();
     this.pendingPurchases?.clear();
     this.trialEquipment?.clear();
     this.stashMaterials?.clear();
@@ -2496,11 +2519,17 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     };
     bot._client.on('custom_payload',onMaid);
     const onLevel=()=>{
-      if(this.bridge?.bot===bot && generation===this.connectionGeneration)this.resetChatPolicy(bot);
+      if(this.bridge?.bot===bot && generation===this.connectionGeneration){
+        this.peerPoses?.reset();
+        this.resetChatPolicy(bot);
+      }
     };
     bot._client.on('respawn',onLevel);
     bot._client.once('end',()=>{bot._client.off('respawn',onLevel);bot._client.off('custom_payload',onMaid);port?.close();releaseIdentity();
-      if(this.bridge?.bot===bot && generation===this.connectionGeneration)this.resetChatPolicy();
+      if(this.bridge?.bot===bot && generation===this.connectionGeneration){
+        this.peerPoses?.reset();
+        this.resetChatPolicy();
+      }
       if(this.releaseMaidIdentity===releaseIdentity){this.releaseMaidIdentity=null;this.maidPort=null;this.maids.reset();this.clearCompanionWrites();this.adventureGatherings=undefined;this.occupiedSites.reset();}});
     this.nativeRpg.reset();
     this.resetChatPolicy();
@@ -2525,7 +2554,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         return;
       }
       if (this.nativeRpg.packet(packet.channel, packet.data)) this.publishNativeRpg();
-      const state=parseSkillsPayload(packet.channel,packet.data);if(!state)return;
+      const state=parseSkillsPayload(packet.channel,packet.data,rescue => {
+        if (!this.peerPoses || generation !== this.connectionGeneration) return;
+        const observer = this.rescueObserver();
+        if (observer) this.peerPoses.snapshot(rescue,observer);
+      });if(!state)return;
       if(packet.channel===VIEWER_STATE_CHANNEL){this.combatSpells.noteMana(state.mana?.current??null);this.combatSpells.noteAbilities(state.abilities);this.selfHealAvailable=this.combatSpells.hasAbility('selfheal');}
       else if(state.mana)this.combatSpells.noteMana(state.mana.current);
     });
