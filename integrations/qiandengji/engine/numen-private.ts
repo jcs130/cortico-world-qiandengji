@@ -29,22 +29,32 @@ export class NumenPrivateReplies {
     if(packet.channel!=='mcagent:voice'||!Buffer.isBuffer(data)||data.length>16_001||data[0]!==1)return;
     let r:Record<string,unknown>;
     try{r=JSON.parse(decoder.decode(data.subarray(1)));}catch{return;}
-    if(!r||r.schemaVersion!==1||r.type!=='npc_private_reply'||r.channel!=='private'||r.speakerKind!=='numen'||
+    // QiandengVoice 0.1.31 sent UUID-only v1 envelopes. An explicit kind
+    // or account must never fall through to this legacy identity path.
+    if(!r||typeof r!=='object'||Array.isArray(r))return;
+    const legacy=!('speakerKind' in r || 'speakerName' in r || 'speakerAccount' in r || 'recipientAccount' in r);
+    if(r.schemaVersion!==1||r.type!=='npc_private_reply'||r.channel!=='private'||
       !uuid(self.uuid)||!account(self.account)||!uuid(r.recipientUuid)||r.recipientUuid.toLowerCase()!==self.uuid.toLowerCase()||
       (r.recipientAccount!==undefined&&r.recipientAccount!==self.account)||
       !uuid(r.speakerUuid)||r.speakerUuid.toLowerCase()===self.uuid.toLowerCase()||
       !uuid(r.requestId)||r.messageId!==prefix+r.requestId||this.routes.has(r.messageId)||
       typeof r.sentAt!=='number'||!Number.isSafeInteger(r.sentAt)||r.sentAt<=0||r.sentAt>now+2000||now-r.sentAt>30_000||
-      !plain(r.speakerName,64)||!plain(r.text,512))return;
+      (!legacy&&(r.speakerKind!=='numen'||!plain(r.speakerName,64)))||!plain(r.text,512))return;
     const id=r.speakerUuid.toLowerCase();
     const name=r.speakerAccount===undefined
       ?Object.entries(self.players??{}).find(([,p])=>p?.uuid?.toLowerCase()===id)?.[0]:r.speakerAccount;
     if(!account(name)||name.toLowerCase()===self.account.toLowerCase()||!consistent(self.players,name,id))return;
+    if(legacy){
+      const matches=Object.entries(self.players??{}).filter(([key,p])=>key.toLowerCase()===name.toLowerCase()||p?.uuid?.toLowerCase()===id);
+      if(matches.length!==1||matches[0]?.[1]?.uuid?.toLowerCase()!==id)return;
+    }
+    const display=legacy?name:r.speakerName;
+    if(!plain(display,64))return;
     const route={account:name,uuid:id,at:now,owner:self.uuid.toLowerCase()};
     for(const [k,v] of this.routes)if(now-v.at>routeAge)this.routes.delete(k);
     if(this.routes.size>=128)return;
     this.routes.set(r.messageId,route);
-    return {...route,display:r.speakerName,text:r.text,messageId:r.messageId,sentAt:r.sentAt};
+    return {...route,display,text:r.text,messageId:r.messageId,sentAt:r.sentAt,legacy};
   }
   // Only resolve an explicit reply in this private namespace. Do not reuse
   // the last Java whisper or accept a display name as a verified account.

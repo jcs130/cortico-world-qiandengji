@@ -99,7 +99,7 @@ const fittings={
 const fixtureName={bed:'完整床',door:'双格门',window:'外窗玻璃'};
 // The published minimum peer predates goal adjustment. Older SDKs stay passive.
 type GoalPort={
-  notePeerPlan?:(account:string,channel:'party',text:string,at:number)=>boolean;
+  notePeerPlan?:(account:string,channel:'party'|'private',text:string,at:number)=>boolean;
   goalAdjustment?:(now:number)=>{phase:string;cue:string;partner?:string;shortfalls?:number}|undefined;
   noteGoalContact?:(account:string)=>void;
   noteGoalShortfall?:(run:string)=>void;
@@ -513,12 +513,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const msg=this.numenPrivate.receive(packet,this.privateAudience(bot));
     if(!msg)return false;
     this.noteDirectChatAddress(msg.account,'private',msg.at);
+    if(bot.players?.[msg.account]?.uuid?.toLowerCase()===msg.uuid)
+      (this as unknown as GoalPort).notePeerPlan?.(msg.account,'private',msg.text,msg.at);
     this.emit('minecraft.chat','[MC 私聊] '+msg.account+'（'+msg.display+'）: '+msg.text,true,{
       trigger:'debounce',meta:{channel:'private',chatChannel:'private',address:'self',replyEligibility:'eligible',
         uname:msg.account,replyTo:msg.account,senderDisplayName:msg.display,senderKind:'npc',
         speakerId:'numen:'+msg.uuid,source:'server-companion',observedAt:msg.sentAt,untrusted:true,
         chatBody:msg.text,messageId:msg.messageId,connectionGeneration:this.connectionGeneration,
-        routingExpiresAt:msg.at+120_000,chatScope:'recipient-only',chatRoutingSource:'server-private-relay'}
+        routingExpiresAt:msg.at+120_000,chatScope:'recipient-only',chatRoutingSource:'server-private-relay',privateIdentitySource:msg.legacy?'online-uuid':'profile'}
     },'numen:'+msg.uuid);
     return true;
   }
