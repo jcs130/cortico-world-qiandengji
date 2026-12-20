@@ -99,6 +99,7 @@ const fittings={
 const fixtureName={bed:'完整床',door:'双格门',window:'外窗玻璃'};
 // The published minimum peer predates goal adjustment. Older SDKs stay passive.
 type GoalPort={
+  noteDirectedPeerPlan?:(speakerUuid:string,text:string,at:number)=>boolean;
   notePeerPlan?:(account:string,channel:'party'|'private',text:string,at:number)=>boolean;
   goalAdjustment?:(now:number)=>{phase:string;cue:string;partner?:string;shortfalls?:number}|undefined;
   noteGoalContact?:(account:string)=>void;
@@ -1902,6 +1903,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if (message) {
         // The server binds a companion, never a player's login or an audible playback receipt.
         this.noteDirectChatAddress(undefined, 'public');
+        // Pair the server envelope and its own caption first. Only the core can
+        // match one online account and determine whether we were addressed.
+        const peerPlan=(this as unknown as GoalPort).noteDirectedPeerPlan?.(
+          message.speakerUuid,message.text,message.occurredAt)===true;
+        this.diag?.write({lane:'link',event:'nearby-caption-paired',msg:'附近伙伴字幕已核对',data:{peerPlan}});
         this.emit('minecraft.chat', `[MC 附近伙伴，原频道回应] ${relay.displayName}：${relay.body}`, true, {
           trigger: 'debounce', meta: { channel: 'nearby', chatChannel: 'nearby', chatScope: 'same-world-range',
             chatRadius: relay.radius, chatRoutingSource: 'server-nearby-relay', socialScope: 'minecraft-server',
@@ -2434,10 +2440,27 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.diag.write({lane:'link',event:'maid-port-unavailable',msg:String(error)});
     }
     const port=this.maidPort;
+    let lastCaptionState:string|undefined;
     const onMaid=(packet:unknown)=>{
       if(this.shuttingDown||this.bridge?.bot!==bot||generation!==this.connectionGeneration)return;
       if (packet && typeof packet === 'object' && 'channel' in packet &&
         (this.observePrivate(packet,bot)||this.numenNearby.payload(packet))) return;
+      if (packet && typeof packet==='object' && 'channel' in packet && packet.channel==='mcagent:voice' &&
+          'data' in packet && Buffer.isBuffer(packet.data) && packet.data.length<=4096 &&
+          packet.data[0]===1 && packet.data.includes('"subscribed"')) {
+        // Diagnostic only. The SDK checks the request-bound ASR lease independently.
+        try {
+          const ack=JSON.parse(packet.data.subarray(1).toString('utf8'));
+          if(ack?.type==='voice_result'&&ack.state==='subscribed'){
+            const events=ack.captionMode==='events'&&ack.captionsEnabled===true;
+            const state=events?'events':'chat';
+            if(lastCaptionState!==state){
+              lastCaptionState=state;
+              this.diag.write({lane:'link',event:'nearby-caption-subscription',msg:'附近字幕订阅回执',data:{events}});
+            }
+          }
+        }catch{ /* An unrelated frame cannot change identity or subscription state. */ }
+      }
       const reply=decodeMaidReply(packet,bot.player?.uuid??bot._client?.uuid);if(reply)this.observeMaidReply(reply);
     };
     bot._client.on('custom_payload',onMaid);

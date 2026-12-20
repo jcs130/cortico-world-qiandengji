@@ -55,6 +55,8 @@ it('joins a server companion and its real caption exactly once without granting 
   const state=engine as any;
   state.chatPolicy.observe(line(payload),uuid);
   const speakerUuid=randomUUID(), requestId=randomUUID();
+  const directed=vi.fn(()=>true);
+  state.noteDirectedPeerPlan=directed;
   const messageId='qd:npc-nearby:social_reply:'+speakerUuid+':'+requestId;
   const row={schemaVersion:1,type:'npc_nearby_message',channel:'nearby',origin:'social_reply',requestId,
     messageId,speakerKind:'numen',speakerUuid,speakerName:'向导',recipientUuid:uuid,worldKey:'trial:ice',
@@ -63,8 +65,11 @@ it('joins a server companion and its real caption exactly once without granting 
   try {
     expect(state.extensionServerRelayedChat('[附近] 向导：看这边。',messageId)).toBe(true);
     expect(pushEvent).not.toHaveBeenCalled();
+    expect(directed).not.toHaveBeenCalled();
     state.numenNearby.payload(packet);
     state.numenNearby.payload(packet);
+    expect(directed).toHaveBeenCalledTimes(1);
+    expect(directed).toHaveBeenCalledWith(speakerUuid,row.text,row.occurredAt);
     state.extensionServerRelayedChat('[附近] 向导：看这边。',messageId);
     expect(pushEvent).toHaveBeenCalledTimes(1);
     const event=pushEvent.mock.calls[0][0] as any;
@@ -72,6 +77,8 @@ it('joins a server companion and its real caption exactly once without granting 
       speakerOrigin:{world:'trial:ice',worldUuidVerified:false},chatBody:row.text}});
     expect(event.meta).not.toHaveProperty('senderUuid');
     expect(event.meta).not.toHaveProperty('contactIdentityVerified');
+    state.extensionServerRelayedChat('[附近] 向导：测试员，一起走吗？');
+    expect(directed).toHaveBeenCalledTimes(1);
   } finally {state.numenNearby.reset();dispose();}
 });
 it('delivers an observed relay once to the live world without binding its display label to a player',()=>{
