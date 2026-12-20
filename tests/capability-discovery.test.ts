@@ -14,6 +14,30 @@ const fixture = (): MinecraftOptionsSnapshot => ({ schema: 'minecraft-options/v1
   context: { sampledAt: '2026-10-18T03:00:00+08:00', backend: 'mineflayer', food: 20, oxygen: null,
     inWater: false, carriedFood: 0, carriedBoats: 0, freeSlots: 2, travelling: true, bodyTask: '赶路', bodyRestriction: null }, options: [] });
 describe('server ability purpose discovery', () => {
+  it('preserves the engine food read receipt and current pack candidates during hunger', async () => {
+    const dir=mkdtempSync(join(tmpdir(),'food-status-'));
+    const cfg={...structuredClone(MYMC_DEFAULTS),host:'fixture.test'};
+    const catalog=new SkillCatalog(`${cfg.host}:${cfg.port}`,dir);
+    catalog.observe('[MC 系统] MC_SPELL_DETAIL '+JSON.stringify({schemaVersion:1,id:'supply',name:'补给',category:'creation',
+      mana:4,cooldownMs:20000,command:'/mycli cast supply',effect:'补充饱食',requires:'魔力足够'}),'2026-10-16T21:09:02Z');
+    const options=fixture();options.context.food=4;
+    const discovery={...options,intent:'food'};
+    let reads=0;
+    const engine={tools:()=>[{...OPTIONS_TOOL,handler:async()=>({
+      text:JSON.stringify(++reads===1 ? discovery : {schema:options.schema,intent:'food',status:'unchanged',warning:'勿复查'}),
+      meta:{discovery}})}],requestFacts:()=>({options,readiness:{meal:{food:4,candidates:0,paused:1}},text:'',snapshotTypes:[]}),
+      stop:async()=>{}} as unknown as MinecraftWorldProxy;
+    const w=new MymcWorld({cfg,dataDir:dir,receiptPrefix:'mc'},engine);
+    try {
+      const read=async()=>await w.tools().find(t=>t.name==='mymc_options')!.handler({intent:'food'},{role:'test',log:{} as never}) as any;
+      expect(JSON.parse((await read()).text).serverCheck).toEqual({tool:'mc_query',args:{query:'status'}});
+      const next=await read();
+      expect(JSON.parse(next.text)).toMatchObject({status:'unchanged',warning:'勿复查',options:[{id:'server.supply'}]});
+      expect(JSON.parse(next.text)).not.toHaveProperty('serverCheck');
+      expect(next.meta.discovery.options[0].support).toBe('unknown');
+      expect(reads).toBe(2);
+    } finally { await w.stop();rmSync(dir,{recursive:true,force:true}); }
+  });
   it('discovers jump/slow-fall mobility from actual effect text without recognizing a fixed spell ID',()=>{
     const c=new SkillCatalog('example.test:25565');
     c.observe('[MC 系统] MC_SPELL_DETAIL '+JSON.stringify({schemaVersion:1,id:'arbitrary_updraft',name:'无固定名字',category:'exploration',mana:4,cooldownMs:8000,command:'/mycli cast arbitrary_updraft',effect:'高高跳起并获得缓降，越过高差。',requires:'站稳并检查上方净空'}),'2026-11-16T07:00:00Z');

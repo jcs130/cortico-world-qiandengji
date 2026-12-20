@@ -427,7 +427,31 @@ export class MymcWorld implements World {
         if (tool.name === 'mc_options' && args.intent !== 'inspire') {
           ctx.signal?.throwIfAborted();
           try {
-            const result = readMinecraftOptions(this.requestFacts()?.options, args);
+            const facts = this.requestFacts();
+            // Low-food discovery also updates the engine's bounded read receipt.
+            // Rebuilding this response solely from the proxy snapshot would keep
+            // instructing the owner to read the same table on every idle wake.
+            const meal = (facts as (WorldRequestFacts & {readiness?:{meal?:{food:number;pending?:boolean;candidates:number}}}) | null)?.readiness?.meal;
+            if (args.intent === 'food' && meal && meal.food <= 6 && !meal.pending && meal.candidates === 0) {
+              const reply = await tool.handler(args, ctx);
+              if (typeof reply === 'string' || reply.failed) return reply;
+              const discovery = reply.meta?.discovery as WorldRequestFacts['options'];
+              if (!discovery?.context || !Array.isArray(discovery.options)) return reply;
+              let native;
+              try { native = JSON.parse(reply.text); } catch { return reply; }
+              if (!native || typeof native !== 'object' || native.intent !== 'food') return reply;
+              const combined = extendMinecraftOptions(discovery, this.catalog.discoveryOptions());
+              const extra = combined.options.slice(discovery.options.length).filter(row => row.intents.includes('food'));
+              // Never treat a stale catalogue entry as a skill grant. Keep the
+              // current server check visible even when core choices are unchanged.
+              const status = {tool:'mc_query',args:{query:'status'}};
+              const hint = '缺常规口粮时，核对本人当前状态给出的补给办法、资格与冷却。已核实就按回执行动，勿轮询。';
+              const text = JSON.stringify({schema:native.schema, intent:'food', ...(native.status==='unchanged'?{}:{serverCheck:status,hint}),
+                ...native, ...(extra.length ? {options:[...extra,...(native.options ?? [])]} : {})});
+              return {...reply,text:receiptText(text),meta:{...reply.meta,
+                discovery:{...discovery,options:[...extra,...discovery.options]}}};
+            }
+            const result = readMinecraftOptions(facts?.options, args);
             // Older consumer pins expose only the full discovery contract.
             const compact = (optionsApi as {compactOptionsForText?:(input:unknown)=>unknown}).compactOptionsForText;
             return { text: receiptText(JSON.stringify(compact ? compact(result) : result)), meta: { discovery: result } };
