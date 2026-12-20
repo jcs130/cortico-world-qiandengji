@@ -23,6 +23,16 @@ it('registers observation, projects only the approved combat fields and never co
   expect(decode({effect:'heal'})).toMatchObject({effect:'heal'});
 });
 
+it('keeps facade casts without inventing a target, damage or healing', () => {
+  const event=decode({ effect:undefined, target:undefined, body:'技能发动', world:'minecraft:arena/lobby' });
+  expect(event).toMatchObject({kind:'combat',action:'cast',spellId:'starbolt',position:actor.position});
+  expect(event).not.toHaveProperty('effect');
+  expect(event).not.toHaveProperty('target');
+  expect(decode({effect:undefined})).toBeNull();
+  expect(decode({effect:null, target:undefined})).toBeNull();
+  expect(decode({id:'companion_attack',action:'melee',target:undefined,effect:undefined})).toBeNull();
+});
+
 it('fails closed on invalid actors, mismatched keys, other channels and invented actions', () => {
   for (const bad of [{actor:null},{actor:{ ...actor, uuid:'bad' }},{actor:{...actor,entityId:1.1}},
     {kind:'skill'},{source:undefined},{action:'fake'},{world:''},{occurredAt:0},{eventId:'1'},{spellId:''},

@@ -184,16 +184,18 @@ function combatActor(value: unknown) {
 function companionCombat(row: Record<string, unknown>, channel: unknown) {
   const actor = combatActor(row.actor);
   const target = row.target == null ? null : combatActor(row.target);
-  const { action, effect, eventId, occurredAt, world, spellId } = row;
+  const { action, eventId, occurredAt, world, spellId } = row;
+  // The server confirms some casts without an observed hit or heal.
+  const castOnly = action === 'cast' && row.effect === undefined && row.target == null;
   if (channel !== VIEWER_EVENT_CHANNEL || row.kind !== 'combat' || row.source !== 'companion' || !actor
       || (row.target != null && !target) || !combatUuid(eventId)
       || typeof occurredAt !== 'number' || !Number.isSafeInteger(occurredAt) || occurredAt < 1
-      || typeof world !== 'string' || !/^[\w.:-]{1,128}$/.test(world)
+      || typeof world !== 'string' || !/^[\w.:/-]{1,128}$/.test(world)
       || (action !== 'melee' && action !== 'ranged' && action !== 'cast')
-      || (effect !== 'hit' && effect !== 'heal')
+      || (!castOnly && row.effect !== 'hit' && !(action === 'cast' && row.effect === 'heal'))
       || row.id !== (action === 'cast' ? 'companion_cast' : 'companion_attack')
       || (action === 'cast' && (typeof spellId !== 'string' || !/^[\w.:-]{1,96}$/.test(spellId)))) return null;
-  return { source: 'companion', action, effect, eventId: eventId.toLowerCase(), occurredAt, world,
+  return { source: 'companion', action, ...(castOnly ? {} : { effect: row.effect }), eventId: eventId.toLowerCase(), occurredAt, world,
     actor, ...(target ? { target } : {}), ...(action === 'cast' ? { spellId } : {}),
     position: (target ?? actor).position };
 }
