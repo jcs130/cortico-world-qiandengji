@@ -168,6 +168,35 @@ export function mergeViewerSpellCatalogue(previous: ViewerSkills | null,
 }
 import type { ViewerCustomEvent } from 'agent-mc-world/extension';
 export const VIEWER_EVENT_CHANNEL = 'mcagent:event';
+const combatUuid = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+function combatActor(value: unknown) {
+  if (!value || typeof value !== 'object') return null;
+  const { uuid, entityId, position } = value as Record<string, unknown>;
+  if (!combatUuid(uuid) || typeof entityId !== 'number' || !Number.isSafeInteger(entityId)
+      || entityId < 0 || entityId > 2147483647 || !position || typeof position !== 'object') return null;
+  const { x, y, z } = position as Record<string, unknown>;
+  if (!finite(x) || !finite(y) || !finite(z) || Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) > 30_000_000) return null;
+  return { uuid: uuid.toLowerCase(), entityId, position: { x, y, z } };
+}
+
+// This observation is never an acknowledgement of the viewer's own spell.
+function companionCombat(row: Record<string, unknown>, channel: unknown) {
+  const actor = combatActor(row.actor);
+  const target = row.target == null ? null : combatActor(row.target);
+  const { action, effect, eventId, occurredAt, world, spellId } = row;
+  if (channel !== VIEWER_EVENT_CHANNEL || row.kind !== 'combat' || row.source !== 'companion' || !actor
+      || (row.target != null && !target) || !combatUuid(eventId)
+      || typeof occurredAt !== 'number' || !Number.isSafeInteger(occurredAt) || occurredAt < 1
+      || typeof world !== 'string' || !/^[\w.:-]{1,128}$/.test(world)
+      || (action !== 'melee' && action !== 'ranged' && action !== 'cast')
+      || (effect !== 'hit' && effect !== 'heal')
+      || row.id !== (action === 'cast' ? 'companion_cast' : 'companion_attack')
+      || (action === 'cast' && (typeof spellId !== 'string' || !/^[\w.:-]{1,96}$/.test(spellId)))) return null;
+  return { source: 'companion', action, effect, eventId: eventId.toLowerCase(), occurredAt, world,
+    actor, ...(target ? { target } : {}), ...(action === 'cast' ? { spellId } : {}),
+    position: (target ?? actor).position };
+}
 export function parseViewerCustomEvent(channel: unknown, data: unknown): ViewerCustomEvent | null {
   if ((channel !== VIEWER_EVENT_CHANNEL && channel !== 'mcviewer:event') ||
       !Buffer.isBuffer(data) || data.length > 16_384) return null;
@@ -184,11 +213,14 @@ export function parseViewerCustomEvent(channel: unknown, data: unknown): ViewerC
   const sourcePosition = row.position as Record<string, unknown> | null;
   const position = sourcePosition && point(sourcePosition.x, sourcePosition.y, sourcePosition.z);
   if (sourcePosition && !position) return null;
+  const observed = row.source === 'companion' || row.id === 'companion_cast' || row.id === 'companion_attack';
+  const combat = observed ? companionCombat(row, channel) : null;
+  if (observed && !combat) return null;
   return { kind: row.kind as ViewerCustomEvent['kind'], id: row.id, title: row.title,
     body: row.body, tone: tones.has(String(row.tone)) ? row.tone as ViewerCustomEvent['tone'] : 'arcane',
-    ...(position ? { position } : {}) };
+    ...(position ? { position } : {}), ...combat };
 }
 // The appearance bridge already registers its own two decoders at login and spawn.
-export const serverViewerProtocol: ViewerServerProtocol = { appearanceChannels: [], createAppearance: createViewerAppearanceBridge, createMaids: createViewerMaidBridge, createObserver: createViewerObserverBridge, castCommand:viewerCastCommand,castResult:viewerCastResult,stateChannel: VIEWER_STATE_CHANNEL, parseSkillsPayload, manaSnapshotFromText, spellCatalogueFromText, mergeViewerSkillState, mergeViewerSpellCatalogue, parseViewerCustomEvent };
+export const serverViewerProtocol: ViewerServerProtocol = { appearanceChannels: [VIEWER_EVENT_CHANNEL], createAppearance: createViewerAppearanceBridge, createMaids: createViewerMaidBridge, createObserver: createViewerObserverBridge, castCommand:viewerCastCommand,castResult:viewerCastResult,stateChannel: VIEWER_STATE_CHANNEL, parseSkillsPayload, manaSnapshotFromText, spellCatalogueFromText, mergeViewerSkillState, mergeViewerSpellCatalogue, parseViewerCustomEvent };
 
 const point = (x:unknown,y:unknown,z:unknown) => finite(x) && finite(y) && finite(z) ? {x,y,z} : null;
