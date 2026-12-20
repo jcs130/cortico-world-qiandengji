@@ -26,6 +26,11 @@ import { PositionVoiceBindings } from './voice-speaker-binding.ts';
 import { NumenNearbyJoin, type NumenNearbyMessage } from './numen-nearby.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 import * as extensionApi from 'agent-mc-world/extension';
+
+function combatHealthCap(bot: Bot) {
+  const cap = (extensionApi as {botMaxHealth?: (b: Bot) => number}).botMaxHealth;
+  return Math.max(20, cap?.(bot) ?? 0, Number((bot as {maxHealth?: number}).maxHealth) || 0);
+}
 import { nativeBodyBlockedReason } from 'agent-mc-world/client';
 import {commandPacingWaitMs, withCommandPacing, ObservedCommandCatalog, serverQueryTool, bindEntityIdentityResolver, readWorldIdentity} from 'agent-mc-world/extension';
 import { executionFeedbackContext, hasExecutionFeedbackContext } from 'agent-mc-world/context';
@@ -112,6 +117,31 @@ function displayQuery(native:ToolOutcome):ToolOutcome{
 
 export class QiandengjiEngine extends TacticalMinecraftWorld {
 protected selfHealAvailable = false;
+  private aidCallout?: {bot: Bot; generation: number; world: string; at: number; state: string};
+
+  /** Only server-authenticated rescue transitions, never boss-bar ticks or player quotes.
+   * Intent stays with the host. An alert alone must not move the body or generate speech. */
+  private noteRescueCallout(text: string): void {
+    const down = /^([A-Za-z0-9_]{1,16}) 已倒地！队友或随行伙伴靠近\d+格并停留\d+秒可自动救起；/u.exec(text);
+    const helping = /^\[系统·队友救援\] 正在救援 ([A-Za-z0-9_]{1,16})，保持\d+格内\d+秒即可复活队友。$/u.exec(text);
+    const stopped = /^\[队友救援\] 救援已中断、进度归零。/u.test(text);
+    if (!down && !helping && !stopped) return;
+    const bot = this.bridge?.bot, now = Date.now();
+    if (!bot?.username || !this.bridge?.connected || !(bot.health > 0) || this.bodyInhibitReason
+      || !this.trialSearch?.inRoom(now)) return;
+    const world = readWorldIdentity(bot).key;
+    if (!world || (down ?? helping)?.[1]?.toLowerCase() === bot.username.toLowerCase()) return;
+    const prev = this.aidCallout;
+    const state = down ? 'down' : helping ? 'helping' : 'interrupted';
+    if (prev?.bot === bot && prev.generation === this.connectionGeneration && prev.world === world && now >= prev.at
+      && now - prev.at < (prev.state === state ? 20_000 : 6_000)) return;
+    this.aidCallout = { bot, generation: this.connectionGeneration, world, at: now, state };
+    const cue = down ? '队友倒地。先判断近身扶起还是清场，告诉队友需要谁掩护。'
+      : helping ? '已开始扶人。守住距离与视线，需要时请队友掩护；进度条不等于已救起。'
+      : '救援中断。重新判断能否回圈，或改为清场，提醒队友补位。';
+    this.emit('minecraft.event', cue + ' 此刻仍有效且队友在附近时，用 mc_voice 简短说一句战术意图，边打边说，勿重复或打断自救。',
+      true, {trigger:'flush', meta:{channel:'system',replyEligibility:'system',trialAid:state, observedAtMs:now}}, 'server-extension');
+  }
 protected readonly combatSpells: CombatSpells;
 protected readonly trialSearch = new TrialSearchState();
   private readonly landings = new TravelLandings();
@@ -1817,7 +1847,7 @@ protected tryAutoSelfHeal(bot: Bot): boolean {
     publishViewerCastCommand(bot, command);
     this.diag.write({
       lane: 'combat', event: 'auto-selfheal',
-      msg: `低血尝试圣愈术,生命 ${Math.ceil(bot.health ?? 0)}/20；效果待服务端确认`,
+      msg: `尝试圣愈术,生命 ${Math.ceil(bot.health ?? 0)}/${combatHealthCap(bot)}；效果待服务端确认`,
       data: { health: bot.health, connectionGeneration: this.connectionGeneration },
     });
     this.emit('minecraft.event', '[Minecraft] 血低时试着施了圣愈术，是否生效等服务端回执和生命读数确认。', false, { trigger: 'piggyback' });
@@ -1828,7 +1858,7 @@ protected tryAutoCombatSpell(bot: Bot): void {
     const fighting = (this.combat?.fighting ?? false) || (this.executor?.attacking ?? false);
     const underThreat = (this.combat?.active ?? false) || fighting;
     const hp = bot.health ?? 0;
-    const maxHp = Math.max(20, Number((bot as { maxHealth?: number }).maxHealth) || 20);
+    const maxHp = combatHealthCap(bot);
     const outOfCombatCritical = !underThreat && hp > 0 && hp < Math.min(maxHp * 0.45, 36);
     if ((underThreat || outOfCombatCritical) && this.selfHealAvailable
       && (outOfCombatCritical || this.combatSpells.wantsHeal(hp) || hp <= 6)) {
@@ -1984,6 +2014,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
   }
   protected override extensionServerFeedback(text: string): void {
+    this.noteRescueCallout?.(text);
     // Only a trusted reply to a recent locate tp may close that route.
     // The server's cooldown does not apply to independent travel or reads.
     const trip=this.locateTrip;
@@ -2316,7 +2347,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override extensionSpawn(bot: Bot) {
     this.guildEvidence?.clear();
     this.landings?.reset();
-    super.extensionSpawn(bot); this.selfHealAvailable=false; this.trialSearch.reset();
+    super.extensionSpawn(bot); this.selfHealAvailable=false; this.aidCallout=undefined; this.trialSearch.reset();
     try { bot._client.write('custom_payload',{channel:'minecraft:register',data:Buffer.from(MARKET_CHANNEL)}); }
     catch { /* Without a private receipt, engineering access stays closed. */ }
     this.extensionRespawn(false);
