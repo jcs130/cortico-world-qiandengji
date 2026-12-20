@@ -112,6 +112,15 @@ function localTrialChecklist(goal:Goal){
   }
   return steps;
 }
+// A dungeon run and a guild delivery have independent identities. Inspect
+// the registered step as well as the free-form claim, including older plans
+// whose title never mentioned a contract. An inquiry alone isn't a delivery.
+function claimsDungeonDelivery(text:string|undefined|null){
+  return (text??'').split(/[，。；;\n]/u).some(part=>{
+    if(/(?:查|核实|确认|检查).{0,6}(?:有无|是否|能否|有没有|可否)|未(?:接|交)|无需|不必|没有接/u.test(part))return false;
+    return /(?:交付|提交|完成|交了|交完)(?:了|本次|该|这个|本场|当前|遗迹|的|\s)*(?:副本|地下城|地牢)(?:的|\s)*委托|(?:副本|地下城|地牢)(?:的|\s)*委托(?:已|已被|已成功|\s)*(?:交付|提交|完成)/u.test(part);
+  });
+}
 function goalKind(goal:Goal):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
   // A trial can be a condition of a contract. A floor receipt is never
@@ -686,6 +695,13 @@ export class RpgProgress {
     const draft=this.contractDraftNote(goal,now);
     if(draft)return draft;
     const kind=goalKind(goal);
+    const delivery=action==='milestone'
+      ? [milestone,checkpoint?.do,checkpoint?.judgment,checkpoint?.claim].some(claimsDungeonDelivery)
+      : claimsDungeonDelivery(goal.text)||!!goal.plan?.steps.some(s=>s.state!=='skipped'&&
+          (claimsDungeonDelivery(s.do)||claimsDungeonDelivery(s.judgment)));
+    if(delivery&&(kind!=='contract'||!binding?.startsWith('contract:'))){
+      return '副本通关和奖励入箱不能证明另有委托交付。先查 mc_query journal ["mine"] 核对本人委托编号及场次。没有独立委托时 revise 原计划去掉误加的交单步骤，保留实际通关；不要重领、重打或再登记。';
+    }
     // A plain-language certificate checklist can exist without a board binding.
     // Only the current unmet server proof contradicts this specific checkpoint.
     const pendingTeam=this.facts(trial,now).find(r=>r.liveExam&&r.needsCooperation&&r.runId
@@ -725,11 +741,11 @@ export class RpgProgress {
       if(!active||binding&&binding!==active)
         return '尚未核实本人参加本场试炼。开场前查询不足以确认入场，等服务器开场后查 mc_query trial.status。已发出的开场命令勿重发。';
     }
-    if((kind==='trial'||kind==='contract')&&action==='milestone'&&checkpoint&&planningConversationOnly(checkpoint))return null;
+    if(!delivery&&(kind==='trial'||kind==='contract')&&action==='milestone'&&checkpoint&&planningConversationOnly(checkpoint))return null;
     const claim=kind==='trial'?trialOrdinals(checkpoint?[text,checkpoint.judgment].join(' '):text):text;
     const floorClaim=kind==='trial'&&/清场|过关|清怪|清空|通关|清完|清第|打通|已过第|击败|击杀|亲手|领奖|奖励|\bfloorCleared\s*[:=]+\s*true\b/iu.test(claim);
     const requested=kind==='trial'?Array.from(claim.matchAll(/(?:第|到|至|清)\s*(\d+)\s*层|\bfloor\s*[:=]+\s*(\d+)/giu),m=>Number(m[1]??m[2])):[];
-    if(action==='milestone'&&!floorClaim&&!requested.length&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
+    if(!delivery&&action==='milestone'&&!floorClaim&&!requested.length&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
       &&!(kind==='contract'&&/交付|委托完成|guild claim|life claim|整单完成/u.test(text)))return null;
     if(kind==='contract'){
       const closed=this.contracts.delivery(this.boundContractGoal(goal,binding),now);

@@ -130,6 +130,33 @@ it('ties a durable task result to subject, exact run and sequence, clearing when
  expect(r.rejection({...goal,text:'领取奖励'},'done',none,undefined,undefined,1800)).toContain('未确认奖励');
  r.bind('minecraft:another');expect(r.facts(none,1800)).toEqual([]);
 });
+it('keeps a separate dungeon delivery out of local, completed and legacy dungeon checklists',()=>{
+ const r=create(),step={do:'提交副本委托',judgment:'journal 显示 dungeon:sample 完成',state:'judged'};
+ const goal={text:'前往古祭台',plan:{steps:[step]}};
+ expect(r.rejection(goal,'milestone',none,'到达入口',undefined,1550)).toBeNull();
+ expect(r.rejection(goal,'milestone',none,'已核对',undefined,1550,{...step,claim:'已确认'})).toContain('独立委托');
+ expect(r.rejection(goal,'milestone',none,'已确认',undefined,1550,
+   {do:'结算',judgment:null,claim:'地下城的委托已提交'})).toContain('独立委托');
+ expect(r.rejection(goal,'done',none,undefined,undefined,1700)).toContain('独立委托');
+ expect(r.rejection({...goal,target:'dungeon:sample'},'done',none,undefined,'dungeon:test',1700)).toContain('独立委托');
+ expect(r.rejection({text:'核实是否提交副本委托'},'done',none,undefined,undefined,1800)).toBeNull();
+ expect(r.rejection({text:'前往古祭台'},'done',none,undefined,undefined,1800)).toBeNull();
+});
+it('checks the actual contract and run, not a submitted action or unrelated receipt',()=>{
+ const r=create(),goal={kind:'contract',target:'repair',text:'交付公会委托'};
+ const feed=(state:string,sequence:number)=>r.observe('MC_TASK_STATE '+JSON.stringify({...task,state,sequence}),'me',uuid,1500);
+ feed('active',3);
+ const binding=r.scope(goal,none,1550);
+ expect(binding).toMatch(/^contract:/);
+ const test=(scope:string|undefined)=>r.rejection(goal,'milestone',none,'已核对',scope,1700,
+   {do:'提交副本委托',judgment:null,claim:'完成'});
+ expect(test(binding)).not.toBeNull();
+ feed('completed',4);
+ expect(test(undefined)).toContain('独立委托');
+ expect(test('contract:another')).not.toBeNull();
+ expect(test(binding)).toBeNull();
+});
+
 it('does not upgrade a single layer or failed run to cleared, nor resurrect a terminal run',()=>{
  const s=new TrialSearchState(),r=create();
  const m={recipient:'me',schemaVersion:1,activityType:'trial_tower',run:'r',active:true,participant:true,floor:6,maxFloor:15,revision:3,remainingMobs:1};
