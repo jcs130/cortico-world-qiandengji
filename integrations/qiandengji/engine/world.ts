@@ -662,6 +662,16 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalIdentity(goal:ContractGoal){
     return guildContractGoal(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
   }
+  protected extensionGoalDeferral(goal:ContractGoal,now:number){
+    if(!guildContractGoal(goal))return;
+    const viewer=this.housingViewer();
+    if(!viewer)return;
+    const hold=this.housing?.engineering?.stalledCircuit?.(viewer,now);
+    if(!hold)return;
+    const scope=attemptScope(viewer.worldKey,'contract',hold.task,hold.run);
+    if(goal.evidenceScope&&goal.evidenceScope!==scope)return;
+    if(this.progressHere()?.contractIdentity(goal,now)===scope)return hold.reason;
+  }
   protected extensionGoalRefresh(goal:ContractGoal & {slot:number;revision?:number;status?:string;recheckHold?:boolean},now:number):
       {key:string;read:()=>Promise<unknown>}|undefined{
     const start=this.housingViewer(),bot=this.bridge?.bot;

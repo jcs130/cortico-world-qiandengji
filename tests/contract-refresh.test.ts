@@ -29,6 +29,18 @@ function fixture(extra:object={}){
 }
 afterEach(()=>{vi.restoreAllMocks();});
 
+it('defers only the matching personal circuit attempt and never a similarly named slot',()=>{
+  const {engine,goal,r}=fixture();
+  engine.progressHere=()=>r;
+  const hold={task:item.sourceId,run:item.runId,reason:'waiting for circuit evidence'};
+  engine.housing.engineering.stalledCircuit=()=>hold;
+  expect(engine.extensionGoalDeferral(goal,seen+2)).toBe(hold.reason);
+  expect(engine.extensionGoalDeferral({...goal,evidenceScope:attemptScope(world,'contract',item.sourceId,'other-run')},seen+2)).toBeUndefined();
+  expect(engine.extensionGoalDeferral({text:'向村民打听灯台检查',target:'farmer'},seen+2)).toBeUndefined();
+  engine.housingViewer=()=>undefined;
+  expect(engine.extensionGoalDeferral(goal,seen+2)).toBeUndefined();
+});
+
 it('plans a single read without granting admission, renews only from a real self journal',async()=>{
   vi.spyOn(Date,'now').mockReturnValue(now);
   const {engine,r,goal}=fixture();

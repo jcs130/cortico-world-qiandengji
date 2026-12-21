@@ -255,7 +255,8 @@ class EngineeringAccess {
       +(candidates.length?'仍有缺路可分路就近触发。输出→邻接按钮候选格（可见实顶）'+candidates.slice(0,4).join('；')+'。仅在授权后补缺，勿向悬空格铺粉或挖场地下方。改动后逐个重测。':'');
   }
   // Building underneath a floor-level circuit would leave the reserved volume.
-  // Reject only an explicit empty base on the lower boundary of this live grant.
+  // Validate the wire destination, not the clicked support. The contract's
+  // output cells must remain devices even if one is temporarily missing.
   outsideSupport(steps:readonly SkillCall[],viewer:Viewer|undefined,now:number,empty:(at:Point)=>boolean){
     const p=this.current(viewer,now);
     if(!p?.outputs.size)return;
@@ -268,7 +269,11 @@ class EngineeringAccess {
         return [at[0]+dx,at[1]+dy,at[2]+dz] as const;
       }):s.anchors;
       for(const at of cells){
-        if(!point(at)||at[1]!==p.plot.min[1])continue;
+        if(!point(at))continue;
+        const output=p.outputs.get(at.join(','));
+        if(output&&['piston','sticky_piston','redstone_lamp'].includes(output))
+          return '未派工。['+at+'] 是本单指定输出 '+output+' 的位置，不能在同格铺线。保留输出，检查相邻有支撑的空格或侧向开关。';
+        if(at[1]!==p.plot.min[1])continue;
         const below:Point=[at[0],at[1]-1,at[2]];
         if(empty(at)&&empty(below))return '未派工。['+at+'] 下方空气，支撑格 ['+below+'] 在承包区外。不要在这个空格补线、点空气或重复查权限。先试现有按钮；仍缺路时在输出旁找场内有支撑的按钮位，改动后各路重测。';
       }
@@ -320,8 +325,16 @@ class EngineeringAccess {
   private advice(){
     const x=this.check;
     if(x)return '上次实测通断 '+x.count+'/'+x.total+'。'+(x.count<x.peak?'比此前 '+x.peak+' 路少，需重新调试。':'')
-      +'本轮验收已结束，无待回执。每路都要通电再断电，改线会重置记录。'
+      +(x.changed?'已有新操作或通断证据，等复位后到场验一次。':'本轮验收已结束，无待回执。')
+      +'每路都要通电再断电，改线会重置记录。'
       +(this.attempted.size?'已试开关 '+[...this.attempted].slice(-3).join('、')+'，不要照按。':'');
+  }
+  // A read-only scheduling hold, scoped to this connection, plot and attempt.
+  // Re-reading the job or trying a known button never extends the window.
+  stalledCircuit(viewer:Viewer|undefined,now:number){
+    const x=this.check,p=this.context(viewer,now);
+    if(!p||!x?.stalled||x.changed||now<x.at||now-x.at>=180_000||this.pending(now))return;
+    return {task:p.task,run:p.run,reason:'通断连续停在 '+x.count+'/'+x.total+'，保留委托。先做其他目标或独立补给，有新通断、未试开关或修复后再验。'};
   }
   recovery(viewer:Viewer|undefined,now=Date.now()){
     const p=this.context(viewer,now), x=this.check;
@@ -337,7 +350,7 @@ class EngineeringAccess {
   }
   switchIssue(steps:readonly SkillCall[],viewer:Viewer|undefined,now=Date.now()){
     const x=this.check;
-    if(!x?.stalled||x.changed||now<x.at||now-x.at>=60_000||!this.context(viewer,now))return;
+    if(!x?.stalled||x.changed||now<x.at||now-x.at>=180_000||!this.context(viewer,now))return;
     let repeated=false;
     for(const s of steps){
       if(s.skill==='use'&&!s.item&&point(s.at)){
@@ -357,7 +370,7 @@ class EngineeringAccess {
     const x=this.check;
     if(op==='claim'){
       if(this.pending(now))return '验收已发起，尚未收到结果。本次未交付，先等原验收结果。';
-      if(x&&now>=x.at&&now-x.at<60_000)
+      if(x&&now>=x.at&&(now-x.at<60_000||this.stalledCircuit(viewer,now)))
         return '上次验收未通过，未交付。'+this.advice()+(x.changed?'已有新操作，到场复验通过后再交付。':'换未试开关或修复缺路；先做别的也可保留进度。');
       return;
     }
@@ -408,6 +421,14 @@ class EngineeringAccess {
       this.site=undefined;
       const p=this.context(viewer,now), v=d.evidence as Row|undefined;
       const count=v?.signalOutputsVerified,total=v?.signalOutputsRequired;
+      // A range failure is not a new circuit reading. Always revoke construction
+      // access above, and keep the last negative result only with a full match.
+      if(p&&this.check&&d.ready===false&&d.reason==='not_at_site'&&p.task===d.task&&p.stage===d.step
+        &&d.runId===p.run&&d.subjectUuid===viewer.ownerUuid&&Math.abs(now-Number(d.observedAt))<=30_000
+        &&(v?.site===undefined||v.site===p.plot.plotId)){
+        this.submittedAt=undefined;
+        return;
+      }
       if(!p||p.task!==d.task||p.stage!==d.step||p.plot.plotId!==v?.site
         ||(d.runId!==undefined&&d.runId!==p.run)||(d.subjectUuid!==undefined&&d.subjectUuid!==viewer.ownerUuid)
         ||Math.abs(now-Number(d.observedAt))>30_000||d.ready!==false||d.reason!=='signal_not_observed'
@@ -439,7 +460,10 @@ class EngineeringAccess {
     const project=this.context(viewer,now);
     const advice=project&&(this.pending(now)?'验收已发送，等待原结果。':(this.advice()??"")+this.edgeHint(project,now)+this.entryHint(project)||undefined);
     if(!p&&advice&&project)return '[工程验收] '+project.task+' 工地 ['+project.plot.min+']至['+project.plot.max+']。'+advice+'施工前重查 /mycli guild market '+project.task+'。';
-    if(p)return '[本人承包] '+p.task+' 第'+p.stage+'阶段 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+']，仅场内指定材料逐格安装。'+(p.checklist?p.checklist+'。':'')+'过期重查 /mycli guild market '+p.task+'。'+(advice??'施工后到场 /mycli guild verify。');
+    // Keep fresh evidence ahead of the static bill of materials when the
+    // consumer has a smaller scene budget than this server's checklist.
+    if(p)return '[本人承包] '+p.task+' 第'+p.stage+'阶段 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+']，仅场内指定材料逐格安装。'+
+      (advice??'施工后到场 /mycli guild verify。')+(p.checklist?p.checklist+'。':'')+'过期重查 /mycli guild market '+p.task+'。';
   }
 }
 

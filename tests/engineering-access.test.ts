@@ -114,12 +114,42 @@ describe('bounded engineering reads and private circuit checks',()=>{
     const again:SkillCall={skill:'use',at:[-5,65,8]};
     expect(e.switchIssue([again],viewer,now+4)).toContain('本组未执行');
     expect(e.switchIssue([again],{...viewer,connection:9},now+4)).toBeUndefined();
-    expect(e.switchIssue([again],viewer,now+60_000)).toBeUndefined();
+    expect(e.switchIssue([again],viewer,now+60_000)).toBeTruthy();
+    expect(e.switchIssue([again],viewer,now+180_000)).toBeUndefined();
     expect(e.verificationIssue(verify,viewer,now+65_000)).toBeTruthy();
     expect(e.verificationIssue(verify,viewer,now+180_000)).toBeUndefined();
     e.changed([press(-4)],viewer,now+5);
     expect(e.verificationIssue(verify,viewer,now+6)).toBeUndefined();
     expect(e.recovery(viewer,now+6)).toBeUndefined();
+  });
+  it('schedules other work on repeated evidence only, without granting rights on a range rejection',()=>{
+    const h=new Housing(),e=h.engineering;
+    read(h,circuit);read(h,failed);
+    expect(e.stalledCircuit(viewer,now+1)).toBeUndefined();
+    read(h,{...failed,sequence:3});
+    expect(e.stalledCircuit(viewer,now+2)).toMatchObject({task:detail.id,run:'run-12'});
+    expect(e.stalledCircuit({...viewer,connection:2},now+2)).toBeUndefined();
+    expect(e.stalledCircuit({...viewer,worldKey:'minecraft:overworld'},now+2)).toBeUndefined();
+    expect(e.verificationIssue('/mycli guild claim',viewer,now+100_000)).toContain('1/2');
+    read(h,{...circuit,sequence:4});
+    const away={...result,sequence:5,reason:'not_at_site',runId:'run-12',subjectUuid:viewer.ownerUuid,evidence:{}};
+    read(h,away);
+    expect(e.current(viewer,now+3)).toBeUndefined();
+    expect(e.stalledCircuit(viewer,now+3)?.reason).toContain('1/2');
+    expect(e.stalledCircuit(viewer,now+180_000)).toBeUndefined();
+    read(h,{...away,sequence:6,runId:'run-13'});
+    expect(e.stalledCircuit(viewer,now+4)).toBeUndefined();
+  });
+  it('treats a reduced readout as a fresh circuit rather than carrying over the old high water mark',()=>{
+    const h=new Housing(),e=h.engineering;
+    read(h,circuit);read(h,result);read(h,{...result,sequence:3});
+    expect(e.stalledCircuit(viewer,now)?.reason).toContain('3/4');
+    read(h,{...result,sequence:4,evidence:{...result.evidence,signalOutputsVerified:0}});
+    expect(e.stalledCircuit(viewer,now+1)).toBeUndefined();
+    expect(e.recovery(viewer,now+1)).toContain('0/4');
+    expect(e.verificationIssue(verify,viewer,now+1)).toContain('此前 3 路');
+    read(h,{...result,sequence:5,ready:true,reason:'verified'});
+    expect(e.recovery(viewer,now+2)).toBeUndefined();
   });
   it('tracks complete visible cycles once per layout; a new edge is not a passing grade',()=>{
     const h=new Housing(),e=h.engineering;
@@ -129,7 +159,9 @@ describe('bounded engineering reads and private circuit checks',()=>{
     expect(e.verificationIssue(verify,viewer,now+2)).toBeTruthy();
     edge(3,false);
     expect(e.verificationIssue(verify,viewer,now+4)).toBeUndefined();
+    expect(e.brief(viewer,now+4)).toContain('已有新操作或通断证据');
     read(h,{...failed,sequence:3});edge(5,true);edge(6,false);
+    expect(e.stalledCircuit(viewer,now+7)).toBeTruthy();
     expect(e.verificationIssue(verify,viewer,now+7)).toBeTruthy();
     expect(e.recovery(viewer,now+7)).toContain('piston@-5,65,7');
     expect(e.recovery({...viewer,worldKey:'another'},now+7)).toBeUndefined();
@@ -196,6 +228,15 @@ describe('bounded engineering reads and private circuit checks',()=>{
     expect(h.engineering.outsideSupport([{skill:'build',material:'redstone',anchors:[[-5,65,7]]}],viewer,now,()=>true)).toBeUndefined();
     expect(h.engineering.outsideSupport([wire],{...viewer,revision:3},now,()=>true)).toBeUndefined();
     expect(h.engineering.outsideSupport([b],viewer,now,()=>true)).toBeUndefined();
+  });
+  it('keeps wire out of reserved device cells but permits using that same face for an adjacent wire',()=>{
+    const h=new Housing(),e=h.engineering;
+    read(h,circuit);
+    const wire:SkillCall={skill:'build',material:'redstone',anchors:[[-4,65,7]]};
+    expect(e.outsideSupport([wire],viewer,now,()=>false)).toContain('redstone_lamp');
+    expect(e.outsideSupport([{skill:'build',material:'redstone',on:[{at:[-4,64,7],face:'up'}]}],viewer,now,()=>false)).toContain('指定输出');
+    expect(e.outsideSupport([{skill:'build',material:'redstone',on:[{at:[-4,65,7],face:'up'}]}],viewer,now,()=>false)).toBeUndefined();
+    expect(e.outsideSupport([wire],viewer,now+90_001,()=>false)).toBeUndefined();
   });
   it('uses visible supported cells inside the assigned site, giving existing buttons priority',()=>{
     const h=new Housing(),v={...viewer,at:[-5,65,7] as const};
