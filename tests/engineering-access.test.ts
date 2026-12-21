@@ -66,6 +66,57 @@ describe('bounded engineering reads and private circuit checks',()=>{
   const verify='/mycli guild verify';
   const result={...signal,sequence:2,type:'MC_MARKET_CHECK',task:detail.id,step:1,
     ready:false,reason:'signal_not_observed',evidence:{site:'demo',signalOutputsVerified:3,signalOutputsRequired:4}};
+  const circuit={...detail,steps:[{...stage,area:{...stage.area,materials:['STONE_BUTTON','PISTON','REDSTONE_LAMP'],
+    outputs:[{at:'-5,65,7',material:'PISTON'},{at:'-4,65,7',material:'REDSTONE_LAMP'}]}}]};
+  const failed={...result,evidence:{site:'demo',signalOutputsVerified:1,signalOutputsRequired:2}};
+  const press=(x:number)=>({skill:'use',outcome:'ok',observedEffect:{at:[x,65,8] as const,before:{target:{name:'stone_button'}},changed:{target:true}}});
+  it('distinguishes a pending check from a settled one and stops retrying the identical input',()=>{
+    const h=new Housing(),e=h.engineering;
+    read(h,circuit); e.changed([press(-5)],viewer,now);e.submitted(verify,now);
+    expect(e.verificationIssue(verify,viewer,now+200)).toContain('已发起');
+    expect(e.verificationIssue(verify,viewer,now+12000)).toBeUndefined();
+    read(h,failed);
+    expect(e.recovery(viewer,now)).toContain('没有待回执');
+    e.changed([press(-5)],viewer,now+1);
+    expect(e.verificationIssue(verify,viewer,now+2)).toContain('1/2');
+    read(h,{...failed,sequence:3});
+    const again:SkillCall={skill:'use',at:[-5,65,8]};
+    expect(e.switchIssue([again],viewer,now+4)).toContain('本组未执行');
+    expect(e.switchIssue([again],{...viewer,connection:9},now+4)).toBeUndefined();
+    expect(e.switchIssue([again],viewer,now+60_000)).toBeUndefined();
+    expect(e.verificationIssue(verify,viewer,now+65_000)).toBeTruthy();
+    expect(e.verificationIssue(verify,viewer,now+180_000)).toBeUndefined();
+    e.changed([press(-4)],viewer,now+5);
+    expect(e.verificationIssue(verify,viewer,now+6)).toBeUndefined();
+    expect(e.recovery(viewer,now+6)).toBeUndefined();
+  });
+  it('tracks complete visible cycles once per layout; a new edge is not a passing grade',()=>{
+    const h=new Housing(),e=h.engineering;
+    read(h,circuit);read(h,failed);
+    const edge=(t:number,value:boolean)=>e.visibleEdge(viewer,now+t,[-4,65,7],'redstone_lamp',!value,value);
+    edge(1,true);
+    expect(e.verificationIssue(verify,viewer,now+2)).toBeTruthy();
+    edge(3,false);
+    expect(e.verificationIssue(verify,viewer,now+4)).toBeUndefined();
+    read(h,{...failed,sequence:3});edge(5,true);edge(6,false);
+    expect(e.verificationIssue(verify,viewer,now+7)).toBeTruthy();
+    expect(e.recovery(viewer,now+7)).toContain('piston@-5,65,7');
+    expect(e.recovery({...viewer,worldKey:'another'},now+7)).toBeUndefined();
+    expect(e.recovery(viewer,now+600000)).toBeUndefined();
+    e.changed([{skill:'build',outcome:'ok',observedEffect:{at:[-5,65,8],before:{target:null},changed:{target:true}}}],viewer,now+8);
+    expect(e.recovery(viewer,now+9)).toBeUndefined();
+    expect(e.verificationIssue(verify,viewer,now+9)).toBeUndefined();
+  });
+  it('does not suggest a tried button or a button on the extending face as the solution',()=>{
+    const h=new Housing(),e=h.engineering,v={...viewer,at:[-5,65,8] as const};
+    read(h,circuit);e.changed([press(-5)],v,now);read(h,failed);
+    const hint=e.circuitHint(v,q=>q[0]===-5&&q[2]===7&&q[1]===65?'up-piston':
+      q.join(',')==='-5,66,7'||q.join(',')==='-5,65,8'?'button':q[0]===-6?'floor':undefined,now);
+    expect(hint).toContain('伸出面');
+    expect(hint).not.toContain('先 use');
+    expect(hint).toContain('-5,65,7→-6,65,7');
+    expect(e.brief(v,now)).not.toContain('到场复测');
+  });
   it('uses an expired grant only for a single scoped read and never for a placement',()=>{
     const h=new Housing(),t=now+91_000;
     read(h);

@@ -173,12 +173,24 @@ class EngineeringAccess {
       !!v&&same(viewer,v)&&this.entry===ticket&&!ticket.cancelled&&t>=now&&t-now<=5000&&!this.current(v,t)};
   }
   private entryHint(project:Project){
+    if(this.check)return '';
     const t=this.entry;
     if(!t||t.cancelled||!same(t.viewer,project.viewer)||t.id!==project.task||t.run!==project.run||t.stage!==project.stage||!project.outputs.size)return '';
     return ' 本人本阶段有通断目标。住宅地权不决定工地权限；旧笔记的缺格不是必填点。可先到场复测现有开关，等复位，按缺少通断的输出换用场内有支撑的位置。';
   }
 
   private transitions=new Map<string,number>();
+  // Diagnostics belong to one layout, not to the lifetime of a plot grant.
+  // Client observations may disprove a reason to retry, never grant credit.
+  private attempted=new Set<string>();
+  private buttons=new Set<string>();
+  private powered=new Map<string,number>();
+  private cycled=new Set<string>();
+  private submittedAt?:number;
+  private clearCircuit(){
+    this.check=undefined;this.submittedAt=undefined;
+    this.transitions.clear();this.attempted.clear();this.buttons.clear();this.powered.clear();this.cycled.clear();
+  }
   needsOutput(name:string,x:number,y:number,z:number){
     return this.recent?.outputs.get(x+','+y+','+z)===name;
   }
@@ -187,7 +199,17 @@ class EngineeringAccess {
   visibleEdge(viewer:Viewer|undefined,now:number,cell:Point,material:string,before:unknown,after:unknown){
     const p=this.context(viewer,now), key=cell.join(',');
     if(!p||p.outputs.get(key)!==material||typeof before!=='boolean'||typeof after!=='boolean'||before===after)return;
+    if((this.transitions.get(key)??-Infinity)>now)return;
     this.transitions.set(key,now);
+    if(after)this.powered.set(key,now);
+    else{
+      const start=this.powered.get(key);
+      this.powered.delete(key);
+      if(start!==undefined&&now-start<=30_000&&!this.cycled.has(key)){
+        this.cycled.add(key);
+        if(this.check)this.check.changed=true;
+      }
+    }
   }
   private edgeHint(p:Project,now:number){
     const missing:string[]=[];
@@ -203,28 +225,33 @@ class EngineeringAccess {
   }
   // Supply alternatives only inside the active contract. A missing line of sight
   // is unknown, never a report of an air cell or a building grant.
-  circuitHint(viewer:Viewer|undefined,probe:(cell:Point)=>'button'|'floor'|undefined,now=Date.now()){
+  circuitHint(viewer:Viewer|undefined,probe:(cell:Point)=>'button'|'floor'|'up-piston'|undefined,now=Date.now()){
     const p=this.context(viewer,now);
     if(!p||!viewer?.at||!p.outputs.size||!p.materials.has('stone_button'))return;
-    const existing=new Set<string>(), candidates:string[]=[];
+    const existing=new Set<string>(), candidates:string[]=[], top:string[]=[];
     for(const [key,name] of p.outputs){
       const at=corner(key);
       if(!at||!['piston','sticky_piston','redstone_lamp'].includes(name)
         ||at.some((v,i)=>Math.abs(v-viewer.at![i]!)>12))continue;
       const [x,y,z]=at;
       let hasSwitch=false,free:string|undefined;
-      for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]] as const){
-        const q:Point=[x+dx,y,z+dz], id=q.join(',');
+      for(const [dx,dy,dz] of [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,1,0],[0,-1,0]] as const){
+        const q:Point=[x+dx,y+dy,z+dz], id=q.join(',');
         if(!contains(p.plot,q)||p.outputs.has(id))continue;
         const kind=probe(q);
-        if(kind==='button'){existing.add(id);hasSwitch=true;}
-        if(kind==='floor'&&!free)free=id;
+        if(kind==='button'){
+          if(dy===1&&name.endsWith('piston')&&probe(at)==='up-piston'){
+            if(!this.cycled.has(key))top.push(key);
+          }else if(!this.attempted.has(id)){existing.add(id);hasSwitch=true;}
+        }
+        if(!dy&&kind==='floor'&&!free)free=id;
       }
       const seen=this.transitions.get(key);
-      if(!hasSwitch&&free&&(!seen||now-seen>30_000))candidates.push(key+'→'+free);
+      if(!hasSwitch&&free&&!this.cycled.has(key)&&(!seen||now-seen>30_000))candidates.push(key+'→'+free);
     }
-    if(!existing.size&&!candidates.length)return;
-    return '[调试] '+(existing.size?'先 use 已见按钮 '+[...existing].slice(0,3).join('、')+'，等复位。':'先找现有开关试通断。')
+    if(!existing.size&&!candidates.length&&!top.length)return;
+    return '[调试] '+(top.length?'朝上活塞 '+top.join('、')+' 顶面有按钮，不能靠伸出面直接驱动自身。查侧向供电与伸展空间。':'')
+      +(existing.size?'先 use 已见按钮 '+[...existing].slice(0,3).join('、')+'，等复位。':'')
       +(candidates.length?'仍有缺路可分路就近触发。输出→邻接按钮候选格（可见实顶）'+candidates.slice(0,4).join('；')+'。仅在授权后补缺，勿向悬空格铺粉或挖场地下方。改动后逐个重测。':'');
   }
   // Building underneath a floor-level circuit would leave the reserved volume.
@@ -249,7 +276,7 @@ class EngineeringAccess {
   }
   expireGrant(){this.site=undefined;}
   private refresh?: {project:Project; at:number};
-  private check?: {at:number; count:number; total:number; changed?:boolean; peak:number};
+  private check?: {at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
   reset(){this.invalidate();this.stamp=undefined;this.entry=undefined;}
   private context(viewer:Viewer|undefined,now:number){
     const p=this.recent;
@@ -274,31 +301,62 @@ class EngineeringAccess {
     at:Point|null;before:{target:{name:string}|null};changed:{target:boolean|null}
   }}[],viewer:Viewer|undefined,now:number){
     const p=this.context(viewer,now);
-    if(!p||!this.check)return;
+    if(!p)return;
     for(const s of steps){
       const x=s.observedEffect;
       if(!x?.at||!contains(p.plot,x.at))continue;
       if((s.skill==='build'||s.skill==='dig')&&x.changed.target){
-        this.check=undefined;
-        this.transitions.clear();
-        return;
+        this.clearCircuit();
+        continue;
       }
-      if(s.skill==='use'&&s.outcome==='ok'&&/^(?:lever|[a-z_]+_button)$/.test(x.before.target?.name??''))this.check.changed=true;
+      if(s.skill==='use'&&s.outcome==='ok'&&/^(?:lever|[a-z_]+_button)$/.test(x.before.target?.name??'')){
+        const id=x.at.join(',');
+        if(this.check&&!this.attempted.has(id))this.check.changed=true;
+        if(this.attempted.size<64)this.attempted.add(id);
+        if(x.before.target?.name.endsWith('_button')&&this.attempted.has(id))this.buttons.add(id);
+      }
     }
   }
   private advice(){
     const x=this.check;
     if(x)return '上次实测通断 '+x.count+'/'+x.total+'。'+(x.count<x.peak?'比此前 '+x.peak+' 路少，需重新调试。':'')
-      +'每个输出都需通电和断电。先查各活塞、灯与开关的对应关系，操作已有开关并等复位；改线会重置记录。';
+      +'本轮验收已结束，无待回执。每路都要通电再断电，改线会重置记录。'
+      +(this.attempted.size?'已试开关 '+[...this.attempted].slice(-3).join('、')+'，不要照按。':'');
+  }
+  recovery(viewer:Viewer|undefined,now=Date.now()){
+    const p=this.context(viewer,now), x=this.check;
+    if(!p||!x||x.changed||now<x.at||now-x.at>=600_000||this.pending(now))return;
+    const todo=[...p.outputs].filter(([key])=>!this.cycled.has(key));
+    const inspect=todo.length>0&&todo.length<p.outputs.size
+      ?'尚未目视完整通断 '+todo.map(([key,name])=>name+'@'+key).join('、')+'（可能漏看）。':'';
+    return '上轮验收已结束 '+x.count+'/'+x.total+'，没有待回执。'+inspect+
+      '换侧面查供电和伸展空间，未获施工授权不改线。暂不可解就保留委托，先做另一件能收尾的事，不原地等。';
+  }
+  private pending(now:number){
+    return this.submittedAt!==undefined&&now>=this.submittedAt&&now-this.submittedAt<12_000;
+  }
+  switchIssue(steps:readonly SkillCall[],viewer:Viewer|undefined,now=Date.now()){
+    const x=this.check;
+    if(!x?.stalled||x.changed||now<x.at||now-x.at>=60_000||!this.context(viewer,now))return;
+    let repeated=false;
+    for(const s of steps){
+      if(s.skill==='use'&&!s.item&&point(s.at)){
+        if(!this.buttons.has(s.at.join(',')))return;
+        repeated=true;
+      }else if(!['goto','look','control','observe','wait','check'].includes(s.skill))return;
+    }
+    if(repeated)return '同一按钮已试过，验收读数未增加。本组未执行。'+(this.recovery(viewer,now)??'先等当前验收返回。');
   }
   verificationIssue(command:string,viewer:Viewer|undefined,now=Date.now()){
+    if(!/^\/mycli\s+guild\s+verify\s*$/iu.test(command.trim())||!this.context(viewer,now))return;
+    if(this.pending(now))
+      return '已发起本场验收，等待原结果，不重复发包。';
     const x=this.check;
-    if(x&&!x.changed&&now>=x.at&&now-x.at<60_000&&this.context(viewer,now)
-       &&/^\/mycli\s+guild\s+verify\s*$/iu.test(command.trim()))
-      return '本次未重复验收。'+this.advice()+'场内操作后可复验，外部变化最迟一分钟后可重查。';
+    if(x&&!x.changed&&now>=x.at&&now-x.at<(x.stalled?180_000:60_000))
+      return '本次未重复验收。'+this.advice()+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
   }
-  submitted(command:string){
-    if(/^\/mycli\s+guild\s+verify\b/iu.test(command))this.site=undefined;
+  submitted(command:string,now=Date.now()){
+    if(/^\/mycli\s+guild\s+verify\b/iu.test(command)){this.site=undefined;this.submittedAt=now;}
     else if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|cancel|submit)\b/iu.test(command))this.invalidate();
   }
   observe(channel:unknown,bytes:unknown,viewer:Viewer|undefined,now=Date.now()){
@@ -319,7 +377,8 @@ class EngineeringAccess {
     if(d.type==='MC_MARKET_DETAIL'){
       const next=Math.abs(now-Number(d.observedAt))<=30_000?siteGrant(d,viewer,now):undefined;
       const prior=this.context(viewer,now);
-      if(!prior||!next||prior.task!==next.task||prior.run!==next.run||prior.stage!==next.stage||prior.plot.plotId!==next.plot.plotId){
+      if(!prior||!next||prior.task!==next.task||prior.run!==next.run||prior.stage!==next.stage||prior.plot.plotId!==next.plot.plotId||
+        prior.outputs.size!==next.outputs.size||[...prior.outputs].some(([k,v])=>next.outputs.get(k)!==v)){
         const ticket=this.entry;
         const expected=next&&ticket&&!ticket.cancelled&&same(ticket.viewer,viewer)&&ticket.id===next.task
           &&ticket.run===next.run&&ticket.stage===next.stage;
@@ -336,7 +395,13 @@ class EngineeringAccess {
         ||Math.abs(now-Number(d.observedAt))>30_000||d.ready!==false||d.reason!=='signal_not_observed'
         ||typeof count!=='number'||typeof total!=='number'||!Number.isSafeInteger(count)||!Number.isSafeInteger(total)
         ||count<0||total<=count||total>256){this.invalidate();return;}
-      this.check={at:now,count,total,peak:Math.max(this.check?.peak??0,count)};
+      this.submittedAt=undefined;
+      const previous=this.check;
+      if(this.check&&(count<this.check.count||total!==this.check.total)){
+        this.clearCircuit();
+      }
+      this.check={at:now,count,total,peak:Math.max(previous?.total===total?previous.peak:0,count),
+        stalled:this.check?.count===count&&this.check.total===total};
     }else if(d.type!=='MC_MARKET_BOARD' && d.type!=='MC_MARKET_SURVEY' && d.type!=='MC_MARKET_ASSESSMENT'){
       // A stage transition, claim or ambiguous change requires a new inspection.
       const p=this.site;
@@ -346,7 +411,7 @@ class EngineeringAccess {
     }
   }
   invalidate(){if(this.entry)this.entry.cancelled=true;this.clearProject();}
-  private clearProject(){this.transitions.clear();this.site=undefined;this.recent=undefined;this.check=undefined;this.refresh=undefined;}
+  private clearProject(){this.clearCircuit();this.site=undefined;this.recent=undefined;this.refresh=undefined;}
   current(viewer:Viewer|undefined,now:number){
     const p=this.site;
     if(p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<90_000&&now-p.observed<90_000)return p;
@@ -354,7 +419,7 @@ class EngineeringAccess {
   brief(viewer:Viewer|undefined,now=Date.now()){
     const p=this.current(viewer,now);
     const project=this.context(viewer,now);
-    const advice=project&&((this.advice()??"")+this.edgeHint(project,now)+this.entryHint(project)||undefined);
+    const advice=project&&(this.pending(now)?'验收已发送，等待原结果。':(this.advice()??"")+this.edgeHint(project,now)+this.entryHint(project)||undefined);
     if(!p&&advice&&project)return '[工程验收] '+project.task+' 工地 ['+project.plot.min+']至['+project.plot.max+']。'+advice+'施工前重查 /mycli guild market '+project.task+'。';
     if(p)return '[本人承包] '+p.task+' 第'+p.stage+'阶段 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+']，仅场内指定材料逐格安装。'+(p.checklist?p.checklist+'。':'')+'过期重查 /mycli guild market '+p.task+'。'+(advice??'施工后到场 /mycli guild verify。');
   }

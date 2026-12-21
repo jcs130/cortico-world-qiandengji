@@ -414,6 +414,10 @@ protected readonly trialSearch = new TrialSearchState();
     return d?{size:d.blueprint.size_xyz,anchor:this.blueprints.binding(key)?.anchor}:undefined;
   }
   private checkHousing(steps:readonly SkillCall[],projectChest?:unknown){
+    if(steps.some(s=>s.skill==='use'&&s.at)){
+      const issue=this.housing?.engineering?.switchIssue?.(steps,this.housingViewer());
+      if(issue)return issue;
+    }
     if(this.housing&&steps.some(s=>s.skill==='use'&&s.item&&s.at)){
       const trial=this.trialSearch?.facts();
       const inTrial=trial?.fresh&&'participant' in trial&&trial.participant===true&&trial.active===true;
@@ -2395,13 +2399,16 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         const pos=new Vec3(x,y,z),cell=bot.blockAt(pos);
         if(!cell)return;
         if(cell.name==='stone_button'&&bot.canSeeBlock?.(cell))return 'button';
+        if((cell.name==='piston'||cell.name==='sticky_piston')&&bot.canSeeBlock?.(cell)
+          &&cell.getProperties().facing==='up')return 'up-piston';
         if(!['air','cave_air'].includes(cell.name))return;
         const ground=bot.blockAt(pos.offset(0,-1,0));
         if(ground?.boundingBox==='block'&&ground.shapes?.some(s=>s[0]===0&&s[2]===0&&s[3]===1&&s[4]===1&&s[5]===1)
           &&bot.canSeeBlock?.(ground))return 'floor';
       }catch{ /* No candidate without a loaded, visible support. */ }
     });
-    const home=[this.housing?.engineering?.brief(viewer),circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
+    const recovery=this.housing?.engineering?.recovery?.(viewer);
+    const home=[recovery&&circuit,this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
     const preparedSkillWithoutRule=this.preparedRuleGap();
@@ -2430,12 +2437,13 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
+        ...(recovery?[{key:'projectRecovery',text:recovery}]:[]),
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
           const at = new Date(s.observedAt).toISOString().slice(11,16);
           return `${s.label} (${s.siteId}${s.task?`, 委托 ${s.task}`:''}) 于 ${at} UTC因其他队伍占用暂时避让；当前空闲时可用 mc_query {"query":"dungeon.status","arguments":["${s.siteId}"]} 复查是否已空闲并继续收尾。`;
         }).join(' '):''},
         {key:'communication',text:this.chatPolicy.brief()}].filter(p=>p.text);
-    return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'rpgProgress','coBuild','companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites'])],
+    return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'rpgProgress','coBuild','companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites',...(recovery?['projectRecovery']:[])])],
       ...(facts.executionPartKeys?{executionPartKeys:[...new Set([...facts.executionPartKeys,'currentTrial','rpgProgress','coBuild'])]}:{}),
       text: [...companionParts.map(p=>p.text),body,...parts.map(p=>p.text)].join('\n'),
       ...(bodyParts ? { parts: [...companionParts, ...bodyParts, ...parts] } : {}),
@@ -2821,7 +2829,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         if(this.isCompanionTarget?.(step.name)) return companionMovementHint(index,step.skill);
       }
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
-      const denied = command && ((index===0?this.travelCycleIssue?.(command):null)??this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
+      const denied = command && (this.housing?.engineering?.verificationIssue?.(command,this.housingViewer())
+        ??(index===0?this.travelCycleIssue?.(command):null)??this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
         ??this.villageOrders?.admission(command,this.housingViewer())
         ??this.contractRelease?.admission(command,this.housingViewer())
         ??(index===0&&isShopOrder(command)?this.pendingPurchases?.refusal(command,this.housingViewer())?.text:null)
