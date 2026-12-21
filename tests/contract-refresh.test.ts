@@ -29,6 +29,33 @@ function fixture(extra:object={}){
 }
 afterEach(()=>{vi.restoreAllMocks();});
 
+it('hides idle repair suggestions on the same paused job only, then restores them when resumed',()=>{
+  const {engine,goal,r}=fixture();
+  engine.progressHere=()=>r;
+  vi.spyOn(Date,'now').mockReturnValue(seen+10);
+  vi.spyOn(Object.getPrototypeOf(QiandengjiEngine.prototype),'requestFacts').mockReturnValue({
+    text:'body',parts:[{key:'body',text:'body'}],executionPartKeys:['body'],snapshotTypes:[],
+    decision:{sampledAtMs:seen+10,state:{ready:true}}
+  });
+  engine.housing.engineering.parkedBrief=(_:unknown,match:(task:string,run:string)=>boolean)=>
+    match(item.sourceId,item.runId)?'parked reading 2/4':undefined;
+  engine.housing.engineering.recovery=()=> 'repair cue';
+  engine.housing.engineering.circuitHint=()=> 'circuit inspection';
+  const sample=()=>engine.requestFacts().parts.map((p:{text:string})=>p.text).join('\n');
+  const state=()=>engine.projectParked(item.sourceId,item.runId,world,seen+10);
+  expect(state()).toBe(false);
+  expect(sample()).toContain('repair cue');
+  Object.assign(goal,{status:'paused'});
+  expect(state()).toBe(true);
+  expect(sample()).toContain('parked reading 2/4');
+  expect(sample()).not.toMatch(/repair cue|circuit inspection/);
+  expect(engine.projectParked(item.sourceId,'different',world,seen+10)).toBe(false);
+  expect(engine.projectParked(item.sourceId,item.runId,'minecraft:other',seen+10)).toBe(false);
+  Object.assign(goal,{status:'active'});
+  expect(state()).toBe(false);
+  expect(sample()).toContain('repair cue');
+});
+
 it('defers only the matching personal circuit attempt and never a similarly named slot',()=>{
   const {engine,goal,r}=fixture();
   engine.progressHere=()=>r;

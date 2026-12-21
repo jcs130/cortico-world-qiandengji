@@ -662,6 +662,14 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalIdentity(goal:ContractGoal){
     return guildContractGoal(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
   }
+  private projectParked(task:string,run:string,world:string,now:number){
+    const scope=attemptScope(world,'contract',task,run);
+    return this.goalTable().list.some(goal=>{
+      if(!guildContractGoal(goal)||goal.evidenceScope&&goal.evidenceScope!==scope)return false;
+      if(goal.status!=='paused'&&goal.status!=='blocked'&&!this.housing?.engineering?.stalledCircuit?.(this.housingViewer(),now))return false;
+      return (goal.evidenceScope??this.progressHere()?.contractIdentity(goal,now))===scope;
+    });
+  }
   protected extensionGoalDeferral(goal:ContractGoal,now:number){
     if(!guildContractGoal(goal))return;
     const viewer=this.housingViewer();
@@ -2404,7 +2412,12 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const taskCounts=rpg?.taskCounts();
     const exam=this.shelterCard();
     const viewer=this.housingViewer(),bot=this.bridge?.bot;
-    const circuit=bot&&this.housing?.engineering?.circuitHint?.(viewer,([x,y,z])=>{
+    // A paused goal must not reappear through the independent idle cue or the
+    // building hint. Keep the measured reading without issuing new repair work.
+    const sampledAt=Date.now();
+    const parked=viewer&&this.housing?.engineering?.parkedBrief?.(viewer,
+      (task,run)=>this.projectParked(task,run,viewer.worldKey,sampledAt),sampledAt);
+    const circuit=!parked&&bot&&this.housing?.engineering?.circuitHint?.(viewer,([x,y,z])=>{
       try{
         const pos=new Vec3(x,y,z),cell=bot.blockAt(pos);
         if(!cell)return;
@@ -2417,8 +2430,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
           &&bot.canSeeBlock?.(ground))return 'floor';
       }catch{ /* No candidate without a loaded, visible support. */ }
     });
-    const recovery=this.housing?.engineering?.recovery?.(viewer);
-    const home=[recovery&&circuit,this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
+    const recovery=parked?undefined:this.housing?.engineering?.recovery?.(viewer,sampledAt);
+    const home=[recovery&&circuit,parked??this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
     const preparedSkillWithoutRule=this.preparedRuleGap();

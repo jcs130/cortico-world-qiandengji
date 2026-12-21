@@ -128,6 +128,11 @@ describe('bounded engineering reads and private circuit checks',()=>{
     expect(e.stalledCircuit(viewer,now+1)).toBeUndefined();
     read(h,{...failed,sequence:3});
     expect(e.stalledCircuit(viewer,now+2)).toMatchObject({task:detail.id,run:'run-12'});
+    const brief=e.parkedBrief(viewer,(task,run)=>task===detail.id&&run==='run-12',now+2);
+    expect(brief).toContain('1/2');
+    expect(brief).not.toMatch(/复验|按钮|调试|verify|检查/);
+    expect(e.parkedBrief(viewer,()=>false,now+2)).toBeUndefined();
+    expect(e.parkedBrief({...viewer,connection:2},()=>true,now+2)).toBeUndefined();
     expect(e.stalledCircuit({...viewer,connection:2},now+2)).toBeUndefined();
     expect(e.stalledCircuit({...viewer,worldKey:'minecraft:overworld'},now+2)).toBeUndefined();
     expect(e.verificationIssue('/mycli guild claim',viewer,now+100_000)).toContain('1/2');
