@@ -148,3 +148,46 @@ describe('bounded engineering reads and private circuit checks',()=>{
     }
   });
 });
+
+describe('read-only engineering reentry from a current personal journal',()=>{
+  const item={group:'guild',sourceSystem:'contract',sourceId:detail.id,itemId:'contract:'+detail.id,
+    state:'active',phase:'active',sourceState:'active',journalState:'in_progress',
+    readOnly:true,requiresVerification:true,nextCommand:'/mycli guild verify',
+    stage:1,runId:detail.construction.runId};
+  const page={schemaVersion:1,type:'journal',scope:'self',subjectUuid:viewer.ownerUuid,filter:'mine',readOnly:true,
+    page:1,pages:1,storageUncertain:false,counts:{sourcesPending:0,accepted:1},observedAt:now,items:[item]};
+  it('asks once, without granting a write, and only a matching private detail restores the site',()=>{
+    const h=new Housing(),p=h.engineering;
+    const req=p.onSelfJournal(page,viewer,now)!;
+    expect(req.command).toBe('/mycli guild market tm_demo');
+    expect(req.valid(viewer,now)).toBe(true);
+    expect(req.valid(viewer,now+5001)).toBe(false);
+    for(const drift of [{connection:2},{revision:4},{worldKey:'minecraft:other'},{ownerUuid:'changed'}])
+      expect(req.valid({...viewer,...drift},now)).toBe(false);
+    expect(admit(h)).toBeTruthy();
+    expect(p.onSelfJournal({...page,observedAt:now+24000},viewer,now+24000)).toBeUndefined();
+    read(h,{...detail,steps:[{...stage,area:{...stage.area,outputs:[{material:'PISTON',at:'-10,64,5'}]}}]});
+    expect(req.valid(viewer,now)).toBe(false);
+    expect(p.brief(viewer,now)).toContain('旧笔记');
+    expect(admit(h)).toBeFalsy();
+    expect(p.brief(viewer,now+91000)).toContain('施工前重查');
+    expect(admit(h,[b],viewer,now+91000)).toBeTruthy();
+  });
+  it('rejects ambiguous, stale, borrowed or non-engineering records',()=>{
+    const p=new Housing().engineering;
+    for(const change of [{filter:'all'},{scope:'peer'},{subjectUuid:'x'},{observedAt:now-30001},{storageUncertain:true},
+       {pages:2},{items:[item,item],counts:{accepted:2,sourcesPending:0}},
+       ...[{stage:0},{phase:'ready'},{blockedBy:'wait'},{verified:true},{worldKey:'elsewhere'},{sourceId:'tm_x /kill'},
+       {nextCommand:'/mycli guild status'},{requiresVerification:false},{runId:undefined}].map(q=>({items:[{...item,...q}]}))])
+      expect(p.onSelfJournal({...page,...change},viewer,now)).toBeUndefined();
+  });
+  it('invalidates queued requests on cancellation, a closed contract or another session',()=>{
+    for(const action of ['drop','page','reset']){
+      const p=new Housing().engineering,req=p.onSelfJournal(page,viewer,now)!;
+      if(action==='drop')p.submitted('/mycli guild abandon');
+      else if(action==='page')p.onSelfJournal({...page,items:[],counts:{accepted:0,sourcesPending:0}},viewer,now+10);
+      else p.reset();
+      expect(req.valid(viewer,now+50)).toBe(false);
+    }
+  });
+});

@@ -438,11 +438,14 @@ protected readonly trialSearch = new TrialSearchState();
     })??null;
     const read=issue&&bot&&projectChest===undefined&&this.housing.engineering?.refreshFor(steps,viewer,now);
     if(!read||!bot)return issue;
+    this.scheduleEngineeringRead(bot,read);
+    return issue+' 已安排一次只读核查，等结果。';
+  }
+  private scheduleEngineeringRead(bot:Bot,read:{command:string;valid:(view:Viewer|undefined,t:number)=>boolean}){
     // Do not enqueue a delayed construction. The next request needs a fresh private grant.
     void withCommandPacing(bot,undefined,()=>{
       if(!this.shuttingDown&&bot===this.bridge?.bot&&bot._client?.state==='play'&&read.valid(this.housingViewer(),Date.now()))bot.chat(read.command);
     },5000).catch(()=>this.diag.write({lane:'link',event:'engineering-read-unavailable',msg:'No fresh grant. No write or automatic retry.'}));
-    return issue+' 已安排一次只读核查，等结果。';
   }
   private coBuildHere(){
     const bot=this.bridge?.bot;
@@ -2277,6 +2280,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const progress=this.progressHere();
       const page=progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
       if(page)this.contractRelease?.journal(page.journal,page.at,this.housingViewer());
+      if(page&&bot&&this.housing?.engineering?.onSelfJournal){
+        const read=this.housing.engineering.onSelfJournal(page.journal,this.housingViewer());
+        if(read&&this.canReadAtSpawn(read.command.slice(1)))this.scheduleEngineeringRead(bot,read);
+      }
       if(page && (page.journal.filter==='mine'||page.journal.filter==='all'))this.refreshSurveyOnJournal();
       if(page&&this.cooperationParty){
         const who=this.cooperationIdentity();
