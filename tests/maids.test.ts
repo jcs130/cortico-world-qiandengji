@@ -913,7 +913,12 @@ it.each(['failed','rejected'] as const)('surfaces %s once as private evidence, n
     conversation:'nearby_visitor',reason:'controller_unavailable',reply:'should not surface',maidId:id}},'op');
   expect(state.observe({...event,requestId:'wrong'})).toBeNull();
   expect(state.observe({...event,data:{...event.data,actorId:id}})).toBeNull();
+  expect(state.dialogueHold(id)).toBeUndefined();
   const first=state.observe(event);
+  const hold=state.dialogueHold(id);
+  expect(hold?.operationId).toBe(status==='failed'?'op':undefined);
+  expect(state.dialogueHold(owner)).toBeUndefined();
+  expect(state.dialogueHold(id,Date.now()+121_000)).toBeUndefined();
   expect(first?.text).toContain('对话失败');expect(first?.text).not.toContain('should not surface');
   expect(first?.publicDialogue).toBeUndefined();
   expect(first?.meta.companionObservation).toMatchObject({status,operationId:'op'});

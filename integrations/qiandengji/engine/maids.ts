@@ -193,11 +193,17 @@ type MaidDecision = Omit<MaidSummary,'follow'> & {
 };
 export class MaidState {
   private rows=new Map<string,MaidRecord>();
+  private unavailable=new Map<string,{operation:string;at:number}>();
+  dialogueHold(id:string|undefined,now=Date.now()){
+    const row=id&&this.unavailable.get(id.toLowerCase());
+    if(!row||now<row.at||now-row.at>=120_000)return;
+    return {operationId:row.operation,remainingMs:row.at+120_000-now};
+  }
   private notices=new Set<string>();
   private scene: string | undefined;
   private sceneChangedAt=0;
   private captions=new Map<string,{kind:'caption'|'typed';at:number;timer?:NodeJS.Timeout}>();
-  reset(){this.rows.clear();this.notices.clear();this.scene=undefined;this.sceneChangedAt=0;
+  reset(){this.unavailable.clear();this.rows.clear();this.notices.clear();this.scene=undefined;this.sceneChangedAt=0;
     for(const row of this.captions.values())clearTimeout(row.timer);
     this.captions.clear();}
   /** Address checks use all current-connection identities, not the capped scene preview. */
@@ -456,6 +462,14 @@ export class MaidState {
       this.notices.add(key);
       while(this.notices.size>128)this.notices.delete(this.notices.values().next().value!);
     }
+    // Only a correlated server terminal can suppress a new dialogue. Reading
+    // the same old operation again must not extend the hold.
+    const who=row.maidId.toLowerCase();
+    if(d.status==='failed'&&observation.reason==='controller_unavailable'
+      &&this.unavailable.get(who)?.operation!==operationId){
+      this.unavailable.set(who,{operation:operationId,at:Date.now()});
+      while(this.unavailable.size>64)this.unavailable.delete(this.unavailable.keys().next().value!);
+    }else if(!read&&(d.status==='replied'||acknowledged))this.unavailable.delete(who);
     const publicDialogue=!read&&d.status==='replied'&&observation.conversation==='nearby_visitor'
       &&d.operationId===operationId&&observation.maidId===row.maidId
       ?{text:`[MC 伙伴] ${row.name}: ${spoken}`,senderKey:`companion:${row.maidId}`,

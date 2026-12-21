@@ -427,7 +427,16 @@ protected readonly trialSearch = new TrialSearchState();
       }
     }
     if (!steps.some(s=>(s.skill==='build'||s.skill==='level'||s.skill==='excavate'&&(s.built==='remove'||s.storage==='remove'))&&!s.dryRun))return null;
-    return this.housing.admit(steps,this.housingViewer(),key=>this.housingDesign(key),Date.now(),projectChest);
+    const viewer=this.housingViewer(), now=Date.now();
+    const issue=this.housing.admit(steps,viewer,key=>this.housingDesign(key),now,projectChest);
+    const bot=this.bridge?.bot;
+    const read=issue&&bot&&projectChest===undefined&&this.housing.engineering?.refreshFor(steps,viewer,now);
+    if(!read||!bot)return issue;
+    // Do not enqueue a delayed construction. The next request needs a fresh private grant.
+    void withCommandPacing(bot,undefined,()=>{
+      if(!this.shuttingDown&&bot===this.bridge?.bot&&bot._client?.state==='play'&&read.valid(this.housingViewer(),Date.now()))bot.chat(read.command);
+    },5000).catch(()=>this.diag.write({lane:'link',event:'engineering-read-unavailable',msg:'No fresh grant. No write or automatic retry.'}));
+    return issue+' 已安排一次只读核查，等结果。';
   }
   private coBuildHere(){
     const bot=this.bridge?.bot;
@@ -889,7 +898,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (isShopOrder(command)) this.pendingPurchases?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command, this.housingViewer());
     this.villageOrders?.submitted(command,this.housingViewer());
-    if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|verify|cancel|submit)\b/iu.test(command))this.housing?.engineering?.invalidate();
+    this.housing?.engineering?.submitted(command);
     const invited=invitationTarget(command);
     if(invited){
       const who=this.cooperationIdentity();
@@ -1068,7 +1077,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return this.landings?.cycleIssue?.(command,this.housingViewer?.()) ?? null;
   }
   protected extensionCommandAdmission(command: string) {
-    const gate=this.travelCycleIssue?.(command)??this.villageOrders?.admission(command,this.housingViewer())
+    const gate=this.housing?.engineering?.verificationIssue(command,this.housingViewer())??this.travelCycleIssue?.(command)??this.villageOrders?.admission(command,this.housingViewer())
       ??this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
@@ -1537,6 +1546,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (previous && (entry.order || previous.submission !== 'not_dispatched')) return this.maidSubmission(previous,undefined,true);
 
     if(entry.action==='chat'&&typeof native.text==='string'){
+      const hold=this.maids?.dialogueHold?.(entry.maidId);
+      if(hold)return {failed:true,text:'这位伙伴上次对话未送达，控制端离线。本次未发送。先做其他事或联系在线同伴，勿重复召回或换号重发。',
+        data:{status:'not_dispatched',reason:'controller_unavailable',previousOperationId:hold.operationId,
+          sent:false,terminal:true,retryable:false,goalCompleted:false,checkAfterMs:hold.remainingMs}};
       const name=this.maids?.addresses?.().find(row=>row.maidId===entry.maidId)?.name;
       const issue=this.cooperationParty?.intent.playerSeatIssue(native.text,Date.now(),name);
       if(issue)return {failed:true,text:issue,data:{status:'not_dispatched',sent:false,terminal:true,retryable:false}};
@@ -2219,7 +2232,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.checkExamPage();
     }
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
-    if (/^(?:已接公会委托|已放弃|公会委托已|委托交付成功|阶段已交付|当前没有在办|MC_MARKET_(?:VERIFY|STATUS|CHECK) )/u.test(text))this.housing?.engineering?.invalidate();
+    if (/^(?:已接公会委托|已放弃|公会委托已|委托交付成功|阶段已交付|当前没有在办)/u.test(text))this.housing?.engineering?.invalidate();
+    if (/^MC_MARKET_(?:VERIFY|STATUS|CHECK) /u.test(text))this.housing?.engineering?.expireGrant();
     if(text.startsWith('MC_VILLAGE_GUILD '))this.villageOrders?.observe(text,this.housingViewer());
     this.contractRelease?.notice(text,/^(?:已有在途委托「|MC_GUILD_EXAM )/u.test(text)?this.housingViewer():undefined);
     this.combatSpells.noteTargetFeedback(text);
@@ -2362,7 +2376,19 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const rows=rpg?.facts(currentTrial)??[];
     const taskCounts=rpg?.taskCounts();
     const exam=this.shelterCard();
-    const home=[this.housing?.engineering?.brief(this.housingViewer()),this.housing?.brief(this.housingViewer())].filter(Boolean).join('\n');
+    const viewer=this.housingViewer(),bot=this.bridge?.bot;
+    const circuit=bot&&this.housing?.engineering?.circuitHint?.(viewer,([x,y,z])=>{
+      try{
+        const pos=new Vec3(x,y,z),cell=bot.blockAt(pos);
+        if(!cell)return;
+        if(cell.name==='stone_button'&&bot.canSeeBlock?.(cell))return 'button';
+        if(!['air','cave_air'].includes(cell.name))return;
+        const ground=bot.blockAt(pos.offset(0,-1,0));
+        if(ground?.boundingBox==='block'&&ground.shapes?.some(s=>s[0]===0&&s[2]===0&&s[3]===1&&s[4]===1&&s[5]===1)
+          &&bot.canSeeBlock?.(ground))return 'floor';
+      }catch{ /* No candidate without a loaded, visible support. */ }
+    });
+    const home=[this.housing?.engineering?.brief(viewer),circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
     const preparedSkillWithoutRule=this.preparedRuleGap();
@@ -2710,6 +2736,22 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.observedCommands.clear();
     watchAgentFriendFlight(bot);
     bot.on('physicsTick',()=>{if(!this.shuttingDown)this.tryAutoCombatSpell(bot);});
+    type Block=NonNullable<ReturnType<Bot['blockAt']>>;
+    const circuit=(before:Block|null,after:Block|null)=>{
+      if(!before||!after||before.name!==after.name||this.shuttingDown||
+        generation!==this.connectionGeneration||this.bridge?.bot!==bot)return;
+      const prop=after.name==='redstone_lamp'?'lit':/^(?:sticky_)?piston$/.test(after.name)?'extended':undefined;
+      if(!prop)return;
+      const {x,y,z}=after.position;
+      const site=this.housing?.engineering;
+      if(!site?.needsOutput(after.name,x,y,z))return;
+      try{
+        if(!bot.canSeeBlock?.(after))return;
+        site.visibleEdge(this.housingViewer(),Date.now(),[x,y,z],after.name,before.getProperties()[prop],after.getProperties()[prop]);
+      }catch{ /* Missing visibility or block state cannot prove an output transition. */ }
+    };
+    bot.on('blockUpdate',circuit);
+    bot._client.once('end',()=>{bot.off('blockUpdate',circuit);});
     bot.on('death',()=>{this.trialSearch.reset();this.combatSpells.noteMana(null);});
     // A server relocation can change rooms without changing the dimension.
     // Wait for new room evidence instead of searching the previous room.
@@ -2741,7 +2783,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const denied=deniedStation(report);
     super.onTaskReport(denied?{...report,text:stationAdvice+'\n'+report.text}:report);
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
-      && report.kind==='done' && report.steps?.some(s=>s.skill==='goto'))this.checkSurveyArrival();
+      && report.steps){
+      this.housing?.engineering?.changed(report.steps,this.housingViewer(),Date.now());
+      if(report.kind==='done'&&report.steps.some(s=>s.skill==='goto'))this.checkSurveyArrival();
+    }
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
       && report.steps?.some(s=>s.skill==='craft')){
       this.stations?.observe(report,this.housingViewer(),this.bridge?.bot??undefined,Date.now());
