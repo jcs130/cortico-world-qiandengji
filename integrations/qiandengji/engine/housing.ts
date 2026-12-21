@@ -140,6 +140,44 @@ class EngineeringAccess {
   private stamp?:{session:string;seq:number;connection:number};
   // Historical scope is only a key for a read. It can never authorize a write.
   private recent?: Project;
+  // A complete self journal can justify a single detail read on entry. It can
+  // never supply a plot, signal proof, or permission. Do not replay its nextCommand.
+  private entry?:{viewer:Viewer;id:string;run:string;stage:number;at:number;cancelled:boolean};
+  onSelfJournal(page:Row,viewer:Viewer|undefined,now=Date.now()){
+    if(!viewer||!uuid.test(viewer.ownerUuid)||page.schemaVersion!==1||page.type!=='journal'
+       ||page.scope!=='self'||page.filter!=='mine'||page.readOnly!==true||page.subjectUuid!==viewer.ownerUuid
+       ||page.page!==1||page.pages!==1||page.storageUncertain!==false||!Array.isArray(page.items)
+       ||!Number.isSafeInteger(page.observedAt)||Math.abs(now-Number(page.observedAt))>30_000
+       ||(page.counts as Row)?.sourcesPending!==0||(page.counts as Row)?.accepted!==page.items.length)return;
+    const rows=page.items.filter(x=>x?.sourceSystem==='contract');
+    const row:Row|undefined=rows.length===1?rows[0]:undefined;
+    const prior=this.entry;
+    const matches=prior&&same(viewer,prior.viewer)&&row?.sourceId===prior.id&&row.runId===prior.run&&row.stage===prior.stage;
+    if(prior&&!matches)prior.cancelled=true;
+    if(!row||row.group!=='guild'||row.state!=='active'||row.sourceState!=='active'||row.phase!=='active'
+       ||row.journalState!=='in_progress'||row.readOnly!==true||row.requiresVerification!==true
+       ||row.nextCommand!=='/mycli guild verify'||row.blockedBy||row.canSubmit||row.verified
+       ||!name(row.sourceId)||!/^tm_[a-z0-9_]+$/.test(row.sourceId)||!name(row.runId)
+       ||row.itemId!=='contract:'+row.sourceId||!Number.isSafeInteger(row.stage)||Number(row.stage)<1
+       ||row.subjectUuid!==undefined&&row.subjectUuid!==viewer.ownerUuid
+       ||row.worldKey!==undefined&&row.worldKey!==viewer.worldKey){
+      if(prior)prior.cancelled=true;
+      return;
+    }
+    if(matches||prior&&same(viewer,prior.viewer)&&now-prior.at<15_000)return;
+    const ticket={viewer:{...viewer},id:row.sourceId,run:row.runId,stage:Number(row.stage),at:now,cancelled:false};
+    this.entry=ticket;
+    const known=this.context(viewer,now);
+    if(known&&known.task===ticket.id&&known.run===ticket.run&&known.stage===ticket.stage)return;
+    return {command:'/mycli guild market '+ticket.id,valid:(v:Viewer|undefined,t:number)=>
+      !!v&&same(viewer,v)&&this.entry===ticket&&!ticket.cancelled&&t>=now&&t-now<=5000&&!this.current(v,t)};
+  }
+  private entryHint(project:Project){
+    const t=this.entry;
+    if(!t||t.cancelled||!same(t.viewer,project.viewer)||t.id!==project.task||t.run!==project.run||t.stage!==project.stage||!project.outputs.size)return '';
+    return ' 本人本阶段有通断目标。住宅地权不决定工地权限；旧笔记的缺格不是必填点。可先到场复测现有开关，等复位，按缺少通断的输出换用场内有支撑的位置。';
+  }
+
   private transitions=new Map<string,number>();
   needsOutput(name:string,x:number,y:number,z:number){
     return this.recent?.outputs.get(x+','+y+','+z)===name;
@@ -212,7 +250,7 @@ class EngineeringAccess {
   expireGrant(){this.site=undefined;}
   private refresh?: {project:Project; at:number};
   private check?: {at:number; count:number; total:number; changed?:boolean; peak:number};
-  reset(){this.invalidate();this.stamp=undefined;}
+  reset(){this.invalidate();this.stamp=undefined;this.entry=undefined;}
   private context(viewer:Viewer|undefined,now:number){
     const p=this.recent;
     return p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<600_000?p:undefined;
@@ -281,7 +319,13 @@ class EngineeringAccess {
     if(d.type==='MC_MARKET_DETAIL'){
       const next=Math.abs(now-Number(d.observedAt))<=30_000?siteGrant(d,viewer,now):undefined;
       const prior=this.context(viewer,now);
-      if(!prior||!next||prior.task!==next.task||prior.run!==next.run||prior.stage!==next.stage||prior.plot.plotId!==next.plot.plotId)this.invalidate();
+      if(!prior||!next||prior.task!==next.task||prior.run!==next.run||prior.stage!==next.stage||prior.plot.plotId!==next.plot.plotId){
+        const ticket=this.entry;
+        const expected=next&&ticket&&!ticket.cancelled&&same(ticket.viewer,viewer)&&ticket.id===next.task
+          &&ticket.run===next.run&&ticket.stage===next.stage;
+        if(!expected&&ticket)ticket.cancelled=true;
+        this.clearProject();
+      }
       this.recent=this.site=next;
     }else if(d.type==='MC_MARKET_CHECK'){
       this.site=undefined;
@@ -301,7 +345,8 @@ class EngineeringAccess {
         ||Number(d.progress)<0||Number(d.progress)>=Number(d.target))this.site=undefined;
     }
   }
-  invalidate(){this.transitions.clear();this.site=undefined;this.recent=undefined;this.check=undefined;this.refresh=undefined;}
+  invalidate(){if(this.entry)this.entry.cancelled=true;this.clearProject();}
+  private clearProject(){this.transitions.clear();this.site=undefined;this.recent=undefined;this.check=undefined;this.refresh=undefined;}
   current(viewer:Viewer|undefined,now:number){
     const p=this.site;
     if(p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<90_000&&now-p.observed<90_000)return p;
@@ -309,8 +354,8 @@ class EngineeringAccess {
   brief(viewer:Viewer|undefined,now=Date.now()){
     const p=this.current(viewer,now);
     const project=this.context(viewer,now);
-    const advice=project&&((this.advice()??"")+this.edgeHint(project,now)||undefined);
-    if(!p&&advice)return '[工程验收] '+advice;
+    const advice=project&&((this.advice()??"")+this.edgeHint(project,now)+this.entryHint(project)||undefined);
+    if(!p&&advice&&project)return '[工程验收] '+project.task+' 工地 ['+project.plot.min+']至['+project.plot.max+']。'+advice+'施工前重查 /mycli guild market '+project.task+'。';
     if(p)return '[本人承包] '+p.task+' 第'+p.stage+'阶段 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+']，仅场内指定材料逐格安装。'+(p.checklist?p.checklist+'。':'')+'过期重查 /mycli guild market '+p.task+'。'+(advice??'施工后到场 /mycli guild verify。');
   }
 }
