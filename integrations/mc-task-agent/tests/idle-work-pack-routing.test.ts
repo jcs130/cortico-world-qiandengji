@@ -19,10 +19,11 @@ for (const serverPack of ['none', 'qiandengji'] as const) {
       botDir: dataDir, dataDir, packageDir: dataDir, repoRoot: dataDir, secret: () => '', storeSecret() {},
       persist() {}, restart: async () => {} });
     const cues: unknown[] = [];
+    const texts: string[] = [];
     const host: Parameters<typeof world.start>[0] = {
       log: nullLogger(),
       async pushEvent({ blobs: _blobs, ...event }) {
-        if (event.meta?.idleReadinessCue) cues.push(event.meta.idleReadinessCue);
+        if (event.meta?.idleReadinessCue) {cues.push(event.meta.idleReadinessCue);texts.push(event.text??'');}
         return { ...event, cursor: 1, origin: event.origin ?? 'external' };
       },
       pushDeferred() {}, drainPendingEvents: async () => [], reportUsage() {}, blob: () => null,
@@ -35,6 +36,7 @@ for (const serverPack of ['none', 'qiandengji'] as const) {
     t.mock.method(sdk, 'status', () => ({
       connection: { ready: true },
       facts: {
+        parts: serverPack==='qiandengji'?[{key:'projectRecovery',text:'已核验受阻，先推进别项。'}]:[],
         world: { key: 'minecraft:overworld', source: 'vanilla-login', dimensionType: 'minecraft:overworld' },
         performanceActivity: { mode: 'idle', observedAt: Date.now(), activityId: 'idle', scopeId: 'test' },
       },
@@ -88,6 +90,13 @@ for (const serverPack of ['none', 'qiandengji'] as const) {
         t.mock.timers.tick(10_000);
         assert.deepEqual(cues, ['initial']);
       }
+      cues.length=0;
+      texts.length=0;
+      t.mock.timers.tick(30_000);
+      t.mock.timers.tick(30_000);
+      t.mock.timers.tick(90_000);
+      assert.deepEqual(cues,serverPack==='none'?['retry']:['retry','recheck']);
+      assert.equal(texts.some(t=>t.includes('已核验受阻')),serverPack==='qiandengji');
     } finally {
       await world.stop();
     }

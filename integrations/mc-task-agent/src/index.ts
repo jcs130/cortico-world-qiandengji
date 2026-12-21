@@ -872,6 +872,16 @@ const definition = (hostBody?: HostBody) => ({
           ? status.facts?.parts?.find(p=>p.key==='commitments')?.text.match(/【互助】[^。\n]*(?:。(?!\s*有效约定：)[^。\n]*){0,4}。?/u)?.[0]
           : undefined;
         const activeStep = !hostBody && !busy && !meal && !boat && !cursor && !block ? work?.goal : undefined;
+        // Optional scoped advice from the selected pack, never an instruction
+        // from chat. Reuse the SDK wake budget; don't run a second scheduler.
+        const readiness=status.facts?.readiness, queue=status.facts?.liveQueue;
+        const recovery = !hostBody && !busy && !meal && !boat && !cursor && !block && !help &&
+          !activeStep && !work?.collaborationWait && !work?.furnace && !work?.parked &&
+          !work?.bodyReady && !work?.intention && !readiness?.pausedGoalsOnly &&
+          !readiness?.engaging && !readiness?.escaping && !readiness?.submerged &&
+          !readiness?.collaboration && !readiness?.commandBusy && readiness?.windowId==null &&
+          !queue?.running && !queue?.hold && !queue?.waiting?.length
+          ? status.facts?.parts?.find(p=>p.key==='projectRecovery')?.text?.slice(0,210) : undefined;
         // A bound goal may disappear from the actionable view while its
         // proof expires. Never convert that into a pause or permission to act.
         const review = !hostBody && !busy && !meal && !boat && !cursor && work &&
@@ -883,7 +893,7 @@ const definition = (hostBody?: HostBody) => ({
         const priorStep = activeStep && checkedSteps.get(activeStep.slot);
         const advanced = !!activeStep && priorStep !== undefined && activeStep.completed > priorStep
           && activeStep.completed < activeStep.total;
-        const recheck = rechecked ? late || advanced || verified : !!(review || alternative?.due || help || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
+        const recheck = rechecked ? late || advanced || verified : !!(recovery || review || alternative?.due || help || meal || work?.goal || work?.blockedBuild || (block && !alternative) || (hostBody && bodyIntention(status.facts)));
         // Share the SDK's bounded wake budget. A concrete prerequisite can change
         // an idle decision even if the board has not advanced. Never wake a held body.
         const preparation = !hostBody && !boat && !cursor && !busy && !meal && !help
@@ -908,6 +918,7 @@ const definition = (hostBody?: HostBody) => ({
             ? continuity.followThrough?.(status.facts,now) : undefined;
           if (follow && !preparation) contextLines.unshift(follow.note);
           if (help) contextLines.unshift(help);
+          if (recovery && !preparation) contextLines.unshift(recovery);
           if (!busy && refusedAt && now >= refusedAt && now - refusedAt < 90_000) {
             contextLines.push('上一条主动消息未发出，别反复喊话。若需要同伴，按正式名单和实际位置判断下一步；暂时无法会合就保留约定，先做一件可独立推进的事。');
             refusedAt = 0;
