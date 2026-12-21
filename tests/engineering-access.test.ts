@@ -69,6 +69,37 @@ describe('bounded engineering reads and private circuit checks',()=>{
   const circuit={...detail,steps:[{...stage,area:{...stage.area,materials:['STONE_BUTTON','PISTON','REDSTONE_LAMP'],
     outputs:[{at:'-5,65,7',material:'PISTON'},{at:'-4,65,7',material:'REDSTONE_LAMP'}]}}]};
   const failed={...result,evidence:{site:'demo',signalOutputsVerified:1,signalOutputsRequired:2}};
+  it('does not let a premature claim erase pending or failed verification; releases after success',()=>{
+    const h=new Housing(),e=h.engineering,claim='/mycli guild claim';
+    read(h,circuit);
+    expect(e.verificationIssue(claim,viewer,now)).toBeUndefined();
+    e.submitted(verify,now);
+    expect(e.verificationIssue(claim,viewer,now+100)).toContain('尚未收到');
+    expect(e.verificationIssue(claim,viewer,now+12_000)).toBeUndefined();
+    read(h,failed);
+    expect(e.verificationIssue(claim,viewer,now+1)).toContain('1/2');
+    expect(e.verificationIssue(claim,viewer,now+60_000)).toBeUndefined();
+    expect(e.verificationIssue(claim,{...viewer,connection:2},now+1)).toBeUndefined();
+    expect(e.verificationIssue(claim+' another',viewer,now+1)).toBeUndefined();
+    read(h,{...failed,sequence:3,ready:true,reason:'verified'});
+    expect(e.verificationIssue(claim,viewer,now+3)).toBeUndefined();
+    expect(e.recovery(viewer,now+3)).toBeUndefined();
+  });
+  it('avoids remote verification of the active circuit only; accepts arrival and expires stale scope',()=>{
+    const h=new Housing(),e=h.engineering;
+    const far={...viewer,at:[-7,65,82] as const},near={...viewer,at:[-8,65,13] as const};
+    read(h,circuit);
+    expect(e.verificationIssue(verify,far,now)).toContain('未发验收');
+    expect(e.verificationIssue(verify,near,now)).toBeUndefined();
+    expect(e.verificationIssue(verify,{...far,worldKey:'elsewhere'},now)).toBeUndefined();
+    expect(e.verificationIssue(verify,far,now+90_000)).toBeUndefined();
+    read(h,failed);
+    expect(e.verificationIssue(verify,far,now+61_000)).toContain('过远');
+    expect(e.verificationIssue(verify,near,now+61_000)).toBeUndefined();
+    expect(e.verificationIssue(verify,far,now+180_000)).toBeUndefined();
+    const other=new Housing();read(other);
+    expect(other.engineering.verificationIssue(verify,far,now)).toBeUndefined();
+  });
   const press=(x:number)=>({skill:'use',outcome:'ok',observedEffect:{at:[x,65,8] as const,before:{target:{name:'stone_button'}},changed:{target:true}}});
   it('distinguishes a pending check from a settled one and stops retrying the identical input',()=>{
     const h=new Housing(),e=h.engineering;

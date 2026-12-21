@@ -348,10 +348,28 @@ class EngineeringAccess {
     if(repeated)return '同一按钮已试过，验收读数未增加。本组未执行。'+(this.recovery(viewer,now)??'先等当前验收返回。');
   }
   verificationIssue(command:string,viewer:Viewer|undefined,now=Date.now()){
-    if(!/^\/mycli\s+guild\s+verify\s*$/iu.test(command.trim())||!this.context(viewer,now))return;
+    // Only the unqualified current-stage commands share this proof. In
+    // particular, a claim must not consume the scope of an unfinished check.
+    const op=/^\/mycli\s+guild\s+(verify|claim)$/iu.exec(command.trim())?.[1]?.toLowerCase();
+    if(!op)return;
+    const p=this.context(viewer,now);
+    if(!p)return;
+    const x=this.check;
+    if(op==='claim'){
+      if(this.pending(now))return '验收已发起，尚未收到结果。本次未交付，先等原验收结果。';
+      if(x&&now>=x.at&&now-x.at<60_000)
+        return '上次验收未通过，未交付。'+this.advice()+(x.changed?'已有新操作，到场复验通过后再交付。':'换未试开关或修复缺路；先做别的也可保留进度。');
+      return;
+    }
     if(this.pending(now))
       return '已发起本场验收，等待原结果，不重复发包。';
-    const x=this.check;
+    // Conservative client preflight, not the server's acceptance radius.
+    // Only use a fresh, owner-bound circuit or its recent failed check, never
+    // a remembered destination. Near the site the server remains authoritative.
+    const pos=viewer?.at;
+    if(p.outputs.size&&point(pos)&&(this.current(viewer,now)===p||x&&now>=x.at&&now-x.at<180_000)
+       &&pos.some((v,i)=>v<p.plot.min[i]-32||v>p.plot.max[i]+32))
+      return '距离当前工程过远，未发验收。工地 ['+p.plot.min+']至['+p.plot.max+']。继续施工时先实际到场核对；正在做别的事就先做完，不要远程重交。';
     if(x&&!x.changed&&now>=x.at&&now-x.at<(x.stalled?180_000:60_000))
       return '本次未重复验收。'+this.advice()+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
   }
