@@ -61,3 +61,90 @@ describe('contractor-only site access',()=>{
     h.clear();expect(admit(h)).toBeTruthy();
   });
 });
+
+describe('bounded engineering reads and private circuit checks',()=>{
+  const verify='/mycli guild verify';
+  const result={...signal,sequence:2,type:'MC_MARKET_CHECK',task:detail.id,step:1,
+    ready:false,reason:'signal_not_observed',evidence:{site:'demo',signalOutputsVerified:3,signalOutputsRequired:4}};
+  it('uses an expired grant only for a single scoped read and never for a placement',()=>{
+    const h=new Housing(),t=now+91_000;
+    read(h);
+    expect(admit(h,[b],viewer,t)).toContain('guild market tm_demo');
+    expect(h.engineering.refreshFor([b],{...viewer,connection:3},t)).toBeUndefined();
+    expect(h.engineering.refreshFor([{...b,material:'lava'}],viewer,t)).toBeUndefined();
+    const ticket=h.engineering.refreshFor([b],viewer,t)!;
+    expect(ticket.valid(viewer,t)).toBe(true);
+    expect(ticket.valid({...viewer,revision:4},t)).toBe(false);
+    expect(ticket.valid(viewer,t+5001)).toBe(false);
+    expect(h.engineering.refreshFor([b],viewer,t+1)).toBeUndefined();
+    expect(admit(h,[b],viewer,t)).toBeTruthy();
+    h.engineering.observe(MARKET_CHANNEL,Buffer.from(JSON.stringify({...detail,observedAt:t,sequence:2})),viewer,t);
+    expect(ticket.valid(viewer,t)).toBe(false);
+    expect(admit(h,[b],viewer,t)).toBeNull();
+  });
+  it('fresh details never erase a matching failed proof, switches release the hold',()=>{
+    const h=new Housing();read(h);h.engineering.submitted(verify);
+    expect(admit(h)).toBeTruthy();
+    read(h,result);
+    expect(h.engineering.verificationIssue(verify,viewer,now)).toContain('3/4');
+    expect(h.engineering.verificationIssue(verify,{...viewer,worldKey:'different'},now)).toBeUndefined();
+    expect(h.engineering.verificationIssue(verify,viewer,now+60_000)).toBeUndefined();
+    read(h,{...detail,sequence:3});
+    expect(h.engineering.brief(viewer,now)).toContain('3/4');
+    const use={skill:'use',outcome:'ok',observedEffect:{at:[10,65,7] as [number,number,number],before:{target:{name:'lever'}},changed:{target:true}}};
+    h.engineering.changed([use],viewer,now);
+    expect(h.engineering.verificationIssue(verify,viewer,now)).toBeTruthy();
+    use.observedEffect.at=[-5,65,7];
+    h.engineering.changed([{...use,outcome:'fail'}],viewer,now);
+    expect(h.engineering.verificationIssue(verify,viewer,now)).toBeTruthy();
+    h.engineering.changed([use],viewer,now);
+    expect(h.engineering.verificationIssue(verify,viewer,now)).toBeUndefined();
+    read(h,{...result,sequence:4,evidence:{...result.evidence,signalOutputsVerified:1}});
+    expect(h.engineering.brief(viewer,now)).toContain('此前 3');
+    read(h,{...detail,sequence:5,construction:{...detail.construction,runId:'another'}});
+    expect(h.engineering.verificationIssue(verify,viewer,now)).toBeUndefined();
+  });
+  it('declines a wire that would require a foundation outside the contract, never an existing wire',()=>{
+    const h=new Housing();
+    read(h,{...detail,steps:[{...stage,area:{...stage.area,outputs:[{at:'-4,65,7',material:'PISTON'}]}}]});
+    const wire={...b,material:'redstone'};
+    expect(h.engineering.outsideSupport([wire],viewer,now,()=>true)).toContain('在承包区外');
+    expect(h.engineering.outsideSupport([wire],viewer,now,at=>at[1]===64)).toBeUndefined();
+    expect(h.engineering.outsideSupport([wire],viewer,now,at=>at[1]===63)).toBeUndefined();
+    expect(h.engineering.outsideSupport([{skill:'build',material:'redstone',anchors:[[-5,65,7]]}],viewer,now,()=>true)).toBeUndefined();
+    expect(h.engineering.outsideSupport([wire],{...viewer,revision:3},now,()=>true)).toBeUndefined();
+    expect(h.engineering.outsideSupport([b],viewer,now,()=>true)).toBeUndefined();
+  });
+  it('uses visible supported cells inside the assigned site, giving existing buttons priority',()=>{
+    const h=new Housing(),v={...viewer,at:[-5,65,7] as const};
+    read(h,{...detail,steps:[{...stage,area:{...stage.area,materials:['STONE_BUTTON'],outputs:[
+      {at:'-4,65,7',material:'PISTON'}]}}]});
+    const seen:string[]=[];
+    expect(h.engineering.circuitHint(v,q=>{seen.push(q.join(','));return q[2]===8?'floor':undefined;},now)).toContain('-4,65,7→-4,65,8');
+    expect(seen).not.toContain('-3,65,7');
+    const hint=h.engineering.circuitHint(v,q=>q[2]===8?'button':'floor',now);
+    expect(hint).toContain('先 use');
+    expect(hint).not.toContain('候选格');
+    expect(h.engineering.circuitHint(v,()=>undefined,now)).toBeUndefined();
+    expect(h.engineering.circuitHint({...v,connection:9},()=>'floor',now)).toBeUndefined();
+  });
+  it('labels visible signal changes without inventing proof from missing edges',()=>{
+    const h=new Housing();
+    read(h,{...detail,steps:[{...stage,area:{...stage.area,outputs:[
+      {at:'-5,65,7',material:'PISTON'},{at:'-4,65,7',material:'REDSTONE_LAMP'}]}}]});
+    const x=h.engineering;
+    x.visibleEdge(viewer,now,[-5,65,7],'piston',false,false);
+    x.visibleEdge({...viewer,revision:2},now,[-5,65,7],'piston',false,true);
+    x.visibleEdge(viewer,now,[-5,65,7],'redstone_lamp',false,true);
+    expect(x.brief(viewer,now)).not.toContain('目视切换');
+    x.visibleEdge(viewer,now,[-5,65,7],'piston',false,true);
+    expect(x.brief(viewer,now)).toContain('目视切换 1/2，未见切换 -4,65,7');
+    expect(x.brief(viewer,now+30001)).not.toContain('目视切换');
+  });
+  it('rejects mismatched, out-of-order and malformed evidence',()=>{
+    for(const invalid of [{step:2},{subjectUuid:'wrong'},{runId:'stale'},{task:'other'},{sequence:1},{ready:true},{evidence:{...result.evidence,signalOutputsVerified:-1}}]){
+      const h=new Housing();read(h);read(h,{...result,...invalid});
+      expect(h.engineering.verificationIssue(verify,viewer,now)).toBeUndefined();
+    }
+  });
+});
