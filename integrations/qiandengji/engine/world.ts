@@ -430,6 +430,12 @@ protected readonly trialSearch = new TrialSearchState();
     const viewer=this.housingViewer(), now=Date.now();
     const issue=this.housing.admit(steps,viewer,key=>this.housingDesign(key),now,projectChest);
     const bot=this.bridge?.bot;
+    if(!issue&&bot)return this.housing.engineering?.outsideSupport?.(steps,viewer,now,at=>{
+      try {
+        const cell=bot.blockAt(new Vec3(...at));
+        return !!cell&&['air','cave_air'].includes(cell.name);
+      }catch{return false;}
+    })??null;
     const read=issue&&bot&&projectChest===undefined&&this.housing.engineering?.refreshFor(steps,viewer,now);
     if(!read||!bot)return issue;
     // Do not enqueue a delayed construction. The next request needs a fresh private grant.

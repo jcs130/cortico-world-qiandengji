@@ -189,6 +189,26 @@ class EngineeringAccess {
     return '[调试] '+(existing.size?'先 use 已见按钮 '+[...existing].slice(0,3).join('、')+'，等复位。':'先找现有开关试通断。')
       +(candidates.length?'仍有缺路可分路就近触发。输出→邻接按钮候选格（可见实顶）'+candidates.slice(0,4).join('；')+'。仅在授权后补缺，勿向悬空格铺粉或挖场地下方。改动后逐个重测。':'');
   }
+  // Building underneath a floor-level circuit would leave the reserved volume.
+  // Reject only an explicit empty base on the lower boundary of this live grant.
+  outsideSupport(steps:readonly SkillCall[],viewer:Viewer|undefined,now:number,empty:(at:Point)=>boolean){
+    const p=this.current(viewer,now);
+    if(!p?.outputs.size)return;
+    for(const s of steps){
+      if(s.skill!=='build'||!('material' in s)||s.dryRun||!explicitPlacement(s,p)
+        ||!['redstone','redstone_wire'].includes(s.material.replace(/^minecraft:/,'')))continue;
+      const cells='on' in s?s.on.map(({at,face})=>{
+        if(!point(at))return;
+        const [dx,dy,dz]=faceDelta[face];
+        return [at[0]+dx,at[1]+dy,at[2]+dz] as const;
+      }):s.anchors;
+      for(const at of cells){
+        if(!point(at)||at[1]!==p.plot.min[1])continue;
+        const below:Point=[at[0],at[1]-1,at[2]];
+        if(empty(at)&&empty(below))return '未派工。['+at+'] 下方空气，支撑格 ['+below+'] 在承包区外。不要在这个空格补线、点空气或重复查权限。先试现有按钮；仍缺路时在输出旁找场内有支撑的按钮位，改动后各路重测。';
+      }
+    }
+  }
   expireGrant(){this.site=undefined;}
   private refresh?: {project:Project; at:number};
   private check?: {at:number; count:number; total:number; changed?:boolean; peak:number};

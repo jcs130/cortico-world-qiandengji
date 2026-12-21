@@ -104,6 +104,17 @@ describe('bounded engineering reads and private circuit checks',()=>{
     read(h,{...detail,sequence:5,construction:{...detail.construction,runId:'another'}});
     expect(h.engineering.verificationIssue(verify,viewer,now)).toBeUndefined();
   });
+  it('declines a wire that would require a foundation outside the contract, never an existing wire',()=>{
+    const h=new Housing();
+    read(h,{...detail,steps:[{...stage,area:{...stage.area,outputs:[{at:'-4,65,7',material:'PISTON'}]}}]});
+    const wire={...b,material:'redstone'};
+    expect(h.engineering.outsideSupport([wire],viewer,now,()=>true)).toContain('在承包区外');
+    expect(h.engineering.outsideSupport([wire],viewer,now,at=>at[1]===64)).toBeUndefined();
+    expect(h.engineering.outsideSupport([wire],viewer,now,at=>at[1]===63)).toBeUndefined();
+    expect(h.engineering.outsideSupport([{skill:'build',material:'redstone',anchors:[[-5,65,7]]}],viewer,now,()=>true)).toBeUndefined();
+    expect(h.engineering.outsideSupport([wire],{...viewer,revision:3},now,()=>true)).toBeUndefined();
+    expect(h.engineering.outsideSupport([b],viewer,now,()=>true)).toBeUndefined();
+  });
   it('uses visible supported cells inside the assigned site, giving existing buttons priority',()=>{
     const h=new Housing(),v={...viewer,at:[-5,65,7] as const};
     read(h,{...detail,steps:[{...stage,area:{...stage.area,materials:['STONE_BUTTON'],outputs:[
