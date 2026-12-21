@@ -336,6 +336,13 @@ class EngineeringAccess {
     if(!p||!x?.stalled||x.changed||now<x.at||now-x.at>=180_000||this.pending(now))return;
     return {task:p.task,run:p.run,reason:'通断连续停在 '+x.count+'/'+x.total+'，保留委托。先做其他目标或独立补给，有新通断、未试开关或修复后再验。'};
   }
+  parkedBrief(viewer:Viewer|undefined,parked:(task:string,run:string)=>boolean,now=Date.now()){
+    const p=this.context(viewer,now);
+    if(!p||!parked(p.task,p.run))return;
+    const x=this.check;
+    return '[暂缓工程] '+p.task+' 第'+p.stage+'阶段'+(x?'，上次通断 '+x.count+'/'+x.total:'')+
+      '。保留原单，先推进其他目标或独立补给。';
+  }
   recovery(viewer:Viewer|undefined,now=Date.now()){
     const p=this.context(viewer,now), x=this.check;
     if(!p||!x||x.changed||now<x.at||now-x.at>=600_000||this.pending(now))return;
