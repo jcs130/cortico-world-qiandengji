@@ -905,7 +905,9 @@ test('an unresolved failure gets two late decisions, preserving the clock across
     tick(10);
     report(44, 'partial');
     tick(130);
-    assert.deepEqual(cues().map(e => e.meta?.idleSeconds), [10,30,55,120,240]);
+    const escalates='takeIdleRecovery' in IdleReadinessWakePolicy.prototype;
+    assert.deepEqual(cues().filter(e=>!e.meta?.idleRecoveryAttempt).map(e => e.meta?.idleSeconds), [10,30,55,120,240]);
+    if(escalates) assert.deepEqual(cues().filter(e=>e.meta?.idleRecoveryAttempt).map(e=>e.meta?.idleSeconds),[180]);
     if ('followThrough' in IdleReadinessWakePolicy.prototype) {
       assert.equal(cues()[0].meta?.progressRecheck,undefined);
       assert.deepEqual(cues()[2].meta?.progressRecheck,{slot:2,revision:3,observations:3});
@@ -913,7 +915,13 @@ test('an unresolved failure gets two late decisions, preserving the clock across
     }
     assert.match(cues()[3].text, /run:42[\s\S]*无需再等[\s\S]*停手[\s\S]*水平距离/);
     tick(395);
-    assert.equal(cues().length, 5);
+    assert.equal(cues().length, escalates ? 8 : 5);
+    if(escalates){
+      const late=cues().filter(e=>e.meta?.idleRecoveryAttempt);
+      assert.deepEqual(late.map(e=>e.meta?.idleSeconds),[180,300,600]);
+      assert.deepEqual(late.map(e=>e.meta?.idleRecoveryAttempt),[1,2,3]);
+      for(const cue of late) assert.doesNotMatch(cue.text,/run:42|重新提交|继续重试/);
+    }
     assert.equal(call.mock.callCount(), 1);
     report(45, 'completed', true);
     tick(15);
@@ -1651,11 +1659,20 @@ test(`independent choice on a ${board} board (previous block=${pastBlock}) respe
     tick(23);
     assert.equal(cues().length,!sdk && pastBlock ? 3 : 2);
     tick(45);
-    const expected=sdk?[10,30,120]:pastBlock?[10,30,55]:[10,30];
+    const escalates='takeIdleRecovery' in IdleReadinessWakePolicy.prototype;
+    const expected=escalates?[10,30,120,180,300]:sdk?[10,30,120]:pastBlock?[10,30,55]:[10,30];
+    if(escalates){
+      assert.deepEqual(cues().filter(e=>e.meta?.idleRecoveryAttempt).map(e=>e.meta?.idleRecoveryAttempt),[1,2]);
+      for (const e of cues().slice(3)) {
+        assert.equal(e.meta?.independentChoice,true);
+        assert.match(e.text,/持续自主权限.*停手.*等候约定/);
+        assert.doesNotMatch(e.text,/resume|prior:8|重开/);
+      }
+    }
     assert.deepEqual(cues().map(e=>e.meta?.idleSeconds),expected);
     if(pastBlock)assert.match(cues()[1].text,/prior:8/);
     if(sdk){
-      assert.deepEqual(cues().filter(e=>e.meta?.independentChoice).map(e=>e.meta?.idleReadinessCue),['retry','recheck']);
+      assert.deepEqual(cues().filter(e=>e.meta?.independentChoice && !e.meta?.idleRecoveryAttempt).map(e=>e.meta?.idleReadinessCue),['retry','recheck']);
       assert.match(cues()[2].text,board==='parked'?/停手.*等人.*end_turn.*#2.*钓竿/:/停手.*等人.*end_turn.*#2.*受阻/);
       assert.doesNotMatch(cues()[2].text,/resume|重开|先推进当前目标|inspire/);
     }

@@ -900,7 +900,15 @@ const definition = (hostBody?: HostBody) => ({
           && !advanced && !late && !alternative?.due && !decision && work
           ? continuity.preparationOpportunity?.(status.facts, now) : undefined;
         const sample = { nowMs: native.observedAt, ready: true, busy, recheck, preparation: !!preparation };
-        const cue = idleWake.sample(sample);
+        const normalCue = idleWake.sample(sample);
+        // The SDK owns elapsed time, eligibility and the independent alternative.
+        // Older SDKs retain their original bounded sequence. Never dispatch here.
+        const fallback = !normalCue && !hostBody && !busy && !workerActive && !cursor && !boat &&
+          !meal && work && !idleHeld && !preparation
+          ? (idleWake as IdleReadinessWakePolicy & {
+              takeIdleRecovery?(facts:typeof status.facts,now:number,explore:boolean):{attempt:number;note:string}|undefined;
+            }).takeIdleRecovery?.(status.facts, now, !!decisions) : undefined;
+        const cue = normalCue ?? (fallback ? 'recheck' : null);
         if (cue) {
           if (verified) pendingReview = undefined;
           if (cue === 'recheck') {
@@ -914,7 +922,7 @@ const definition = (hostBody?: HostBody) => ({
           const contextLines = preparation ? [preparation]
             : alternative && cue !== 'initial' ? [] : describeIdleWork(work);
           if (verified && !preparation) contextLines.unshift('原目标已重新出现在当前可推进列表。按新回执续下一步，到点或转头不代表已完成目标。');
-          const follow = !hostBody && !cursor && !boat && !meal && !busy && work
+          const follow = !fallback && !hostBody && !cursor && !boat && !meal && !busy && work
             ? continuity.followThrough?.(status.facts,now) : undefined;
           if (follow && !preparation) contextLines.unshift(follow.note);
           if (help) contextLines.unshift(help);
@@ -948,13 +956,15 @@ const definition = (hostBody?: HostBody) => ({
             + '若安全且已获授权，按新证据行动，条件未变就换入口或前置步骤，缺关键事实才查一次。'
             + (late ? '按实际位置和物资变化验收。若在脱困，只满足水平距离还要核对高度和出口。' : ''));
           else if (!preparation && !hostBody && !meal && !block && cue !== 'initial') contextLines.push('若仍有可执行目标，按最新回执继续，不要只反复观察或记笔记。mc_do 若因参数被拒且未执行，本轮修正后重新提交；若已执行部分步骤，只续未完成的部分。信息足够就直接行动；缺资料才查 mc_bag 或 mc_options {"intent":"explore"}。尊重停止要求和明确的等待条件。');
+          if (fallback) contextLines.splice(0, contextLines.length, fallback.note);
           void worldHost.pushEvent({
             type: OBSERVATION, ts, source: context.id, origin: 'external',
             senderKey: context.id,
             text: [withScopePrefix(scope, `当前无执行中或排队的身体任务，距首次空闲采样约 ${duration}。若现场仍适合，可以按现有计划和授权继续下一步。`),
               ...contextLines].join('\n'),
             meta: { ...scope, contextScope: contextScopeKey(scope), ...(dimension ? { dimension } : {}), idleReadinessCue: cue, idleSeconds,
-              ...(review ? {admissionReview:review} : verified ? {admissionRestored:true} : {}),
+              ...(fallback ? { idleRecoveryAttempt: fallback.attempt, independentChoice: true } : {}),
+              ...(fallback ? {} : review ? {admissionReview:review} : verified ? {admissionRestored:true} : {}),
               ...(preparation ? { inventoryPreparation: true } : {}),
               ...(follow ? { progressRecheck:{slot:follow.slot,revision:follow.revision,observations:follow.observations} } : {}),
               ...(alternative && cue !== 'initial' ? { independentChoice: true } : {}), serverPack, bodyRun: body.journal.run },

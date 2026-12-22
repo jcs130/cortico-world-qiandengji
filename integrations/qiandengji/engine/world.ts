@@ -711,7 +711,7 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalRejection(goal:ContractGoal,action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
     const now=Date.now();
     const progress=this.progressHere();
-    if(unboundContractTitle(goal)||!goal.target&&!goal.evidenceScope&&goal.text.includes('结伴练习')){
+    if(!goal.evidenceScope){
       const owner=matchingContractSlot(goal,this.goalTable().list);
       if(owner)return '该草稿未绑定，不能确认进度或交付。核对原槽 #'+owner.slot+' v'+(owner.revision??1)+'。';
     }
@@ -929,7 +929,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (isShopOrder(command)) this.pendingPurchases?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command, this.housingViewer());
     this.villageOrders?.submitted(command,this.housingViewer());
-    this.housing?.engineering?.submitted(command);
+    this.housing?.engineering?.submitted(command,Date.now(),this.housingViewer?.());
     const invited=invitationTarget(command);
     if(invited){
       const who=this.cooperationIdentity();

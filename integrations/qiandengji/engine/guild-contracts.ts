@@ -71,6 +71,30 @@ export function matchingTrialWait(g:ContractPlan,others:readonly Slot[]){
   if(bound.length===1)return bound[0];
 }
 export function matchingContractSlot(g:ContractPlan,others:readonly Slot[]){
+  // An informal title may only veto a duplicate, never establish ownership,
+  // activity, or success. Use a single attested owner on this board. Ordinary
+  // material collection, a different order id and players' requests stay separate.
+  if(!g.evidenceScope && !g.blueprint && !g.projectId && !g.siteId && !g.structureId &&
+      !/玩家委托|村民委托|村庄委托|托管委托|私人委托|私单|(?:^|\s)@|\b(?:pc|vq)_/u.test([g.text,g.target].join(' '))){
+    const text=normZh(g.text.trim());
+    const short=/^(?:继续|完成|调试|核对|收尾|修复)?(?:公会)?([\p{Script=Han}]{3,16})委托(?:调试|收尾|施工|验收|交付|复验|修复|排障|备料|进度|[：，。\s]|$)/u.exec(text)?.[1];
+    const finish=/^(?:继续|完成)?([\p{Script=Han}]{3,12})调试收尾(?=[：，。\s]|$)/u.exec(text)?.[1];
+    const site=/^(?:继续|核对|调试|完成)?(?:公会门外)?([\p{Script=Han}]{3,16}示范)(?:区|单相)(?=施工|现有构件|验收|调试|收尾)/u.exec(text)?.[1];
+    const ids=(row:ContractGoal)=>new Set([row.target,row.text].join(' ').match(/\btm_[a-z0-9_]+\b/gu)??[]);
+    const refs=ids(g);
+    const direct=refs.size===1 && /委托|交付|验收|contract:/.test(text+' '+g.target);
+    if(((short||site||finish) && refs.size===0 && (!g.target||/^minecraft:[a-z0-9_./-]+$/u.test(g.target))) || direct){
+      const owners=others.filter(o=>{
+        if(!/^contract:[a-f0-9]{64}$/u.test(o.evidenceScope??''))return false;
+        const keys=ids(o);
+        if(keys.size!==1)return false;
+        if(direct)return [...refs].every(id=>keys.has(id));
+        const phrase=short || site || finish;
+        return !!phrase && normZh(o.text.split(/[。；\n]/u)[0]!).includes(phrase);
+      });
+      if(owners.length===1)return owners[0];
+    }
+  }
   const title=unboundContractTitle(g);
   if(!title)return matchingTrialWait(g,others);
   const matches=others.filter(other=>other.evidenceScope?.startsWith('contract:')&&

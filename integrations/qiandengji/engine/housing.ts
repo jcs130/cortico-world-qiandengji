@@ -153,6 +153,11 @@ class EngineeringAccess {
     const row:Row|undefined=rows.length===1?rows[0]:undefined;
     const prior=this.entry;
     const matches=prior&&same(viewer,prior.viewer)&&row?.sourceId===prior.id&&row.runId===prior.run&&row.stage===prior.stage;
+    // A complete owner journal can retire a negative latch, never issue a grant.
+    const held=this.recent;
+    if(held&&same(viewer,held.viewer)&&(!rows.length||row&&row.subjectUuid===viewer.ownerUuid&&
+      name(row.sourceId)&&name(row.runId)&&Number.isSafeInteger(row.stage)&&
+      (row.sourceId!==held.task||row.runId!==held.run||row.stage!==held.stage)))this.clearProject();
     if(prior&&!matches)prior.cancelled=true;
     if(!row||row.group!=='guild'||row.state!=='active'||row.sourceState!=='active'||row.phase!=='active'
        ||row.journalState!=='in_progress'||row.readOnly!==true||row.requiresVerification!==true
@@ -187,8 +192,9 @@ class EngineeringAccess {
   private powered=new Map<string,number>();
   private cycled=new Set<string>();
   private submittedAt?:number;
+  private sentBy?:Viewer;
   private clearCircuit(){
-    this.check=undefined;this.submittedAt=undefined;
+    this.check=undefined;this.submittedAt=undefined;this.sentBy=undefined;
     this.transitions.clear();this.attempted.clear();this.buttons.clear();this.powered.clear();this.cycled.clear();
   }
   needsOutput(name:string,x:number,y:number,z:number){
@@ -197,7 +203,7 @@ class EngineeringAccess {
   // A visible edge is a diagnostic, never an acceptance receipt. Repeated
   // samples of a static block or a chunk reload cannot establish a transition.
   visibleEdge(viewer:Viewer|undefined,now:number,cell:Point,material:string,before:unknown,after:unknown){
-    const p=this.context(viewer,now), key=cell.join(',');
+    const p=this.evidenceContext(viewer,now), key=cell.join(',');
     if(!p||p.outputs.get(key)!==material||typeof before!=='boolean'||typeof after!=='boolean'||before===after)return;
     if((this.transitions.get(key)??-Infinity)>now)return;
     this.transitions.set(key,now);
@@ -283,6 +289,12 @@ class EngineeringAccess {
   private refresh?: {project:Project; at:number};
   private check?: {at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
   reset(){this.invalidate();this.stamp=undefined;this.entry=undefined;}
+  // Keep negative results across telemetry refreshes. This key cannot issue
+  // building rights: current() and all write paths still require a fresh grant.
+  private evidenceContext(viewer:Viewer|undefined,now:number){
+    const p=this.recent;
+    return p&&viewer&&same(p.viewer,viewer)&&now>=p.at?p:undefined;
+  }
   private context(viewer:Viewer|undefined,now:number){
     const p=this.recent;
     return p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<600_000?p:undefined;
@@ -305,16 +317,16 @@ class EngineeringAccess {
   changed(steps:readonly {skill?:string;outcome:string;observedEffect?:{
     at:Point|null;before:{target:{name:string}|null};changed:{target:boolean|null}
   }}[],viewer:Viewer|undefined,now:number){
-    const p=this.context(viewer,now);
+    const p=this.evidenceContext(viewer,now);
     if(!p)return;
     for(const s of steps){
       const x=s.observedEffect;
       if(!x?.at||!contains(p.plot,x.at))continue;
-      if((s.skill==='build'||s.skill==='dig')&&x.changed.target){
+      if((s.skill==='build'||s.skill==='dig')&&s.outcome==='ok'&&x.changed.target){
         this.clearCircuit();
         continue;
       }
-      if(s.skill==='use'&&s.outcome==='ok'&&/^(?:lever|[a-z_]+_button)$/.test(x.before.target?.name??'')){
+      if(s.skill==='use'&&s.outcome==='ok'&&x.changed.target!==false&&/^(?:lever|[a-z_]+_button)$/.test(x.before.target?.name??'')){
         const id=x.at.join(',');
         if(this.check&&!this.attempted.has(id))this.check.changed=true;
         if(this.attempted.size<64)this.attempted.add(id);
@@ -332,8 +344,8 @@ class EngineeringAccess {
   // A read-only scheduling hold, scoped to this connection, plot and attempt.
   // Re-reading the job or trying a known button never extends the window.
   stalledCircuit(viewer:Viewer|undefined,now:number){
-    const x=this.check,p=this.context(viewer,now);
-    if(!p||!x?.stalled||x.changed||now<x.at||now-x.at>=180_000||this.pending(now))return;
+    const x=this.check,p=this.evidenceContext(viewer,now);
+    if(!p||!x?.stalled||x.changed||now<x.at||this.pending(now))return;
     return {task:p.task,run:p.run,reason:'通断连续停在 '+x.count+'/'+x.total+'，保留委托。先做其他目标或独立补给，有新通断、未试开关或修复后再验。'};
   }
   parkedBrief(viewer:Viewer|undefined,parked:(task:string,run:string)=>boolean,now=Date.now()){
@@ -357,7 +369,7 @@ class EngineeringAccess {
   }
   switchIssue(steps:readonly SkillCall[],viewer:Viewer|undefined,now=Date.now()){
     const x=this.check;
-    if(!x?.stalled||x.changed||now<x.at||now-x.at>=180_000||!this.context(viewer,now))return;
+    if(!x?.stalled||x.changed||now<x.at||!this.evidenceContext(viewer,now))return;
     let repeated=false;
     for(const s of steps){
       if(s.skill==='use'&&!s.item&&point(s.at)){
@@ -368,16 +380,18 @@ class EngineeringAccess {
     if(repeated)return '同一按钮已试过，验收读数未增加。本组未执行。'+(this.recovery(viewer,now)??'先等当前验收返回。');
   }
   verificationIssue(command:string,viewer:Viewer|undefined,now=Date.now()){
-    // Only the unqualified current-stage commands share this proof. In
+    // Current-stage commands share proof across presentation flags. In
     // particular, a claim must not consume the scope of an unfinished check.
-    const op=/^\/mycli\s+guild\s+(verify|claim)$/iu.exec(command.trim())?.[1]?.toLowerCase();
+    const op=/^\/mycli\s+guild\s+(verify|claim)(?:\s+--(?:verbose|json))*$/iu.exec(command.trim())?.[1]?.toLowerCase();
     if(!op)return;
-    const p=this.context(viewer,now);
+    if(viewer && this.sentBy && same(viewer,this.sentBy) && this.pending(now))
+      return op==='claim'?'验收已发起，尚未收到结果。本次未交付，先等原验收结果。':'已发起本场验收，等待原结果，不重复发包。';
+    const p=this.evidenceContext(viewer,now);
     if(!p)return;
     const x=this.check;
     if(op==='claim'){
       if(this.pending(now))return '验收已发起，尚未收到结果。本次未交付，先等原验收结果。';
-      if(x&&now>=x.at&&(now-x.at<60_000||this.stalledCircuit(viewer,now)))
+      if(x&&now>=x.at)
         return '上次验收未通过，未交付。'+this.advice()+(x.changed?'已有新操作，到场复验通过后再交付。':'换未试开关或修复缺路；先做别的也可保留进度。');
       return;
     }
@@ -387,15 +401,19 @@ class EngineeringAccess {
     // Only use a fresh, owner-bound circuit or its recent failed check, never
     // a remembered destination. Near the site the server remains authoritative.
     const pos=viewer?.at;
-    if(p.outputs.size&&point(pos)&&(this.current(viewer,now)===p||x&&now>=x.at&&now-x.at<180_000)
+    if(p.outputs.size&&point(pos)&&(this.current(viewer,now)===p||x&&now>=x.at)
        &&pos.some((v,i)=>v<p.plot.min[i]-32||v>p.plot.max[i]+32))
       return '距离当前工程过远，未发验收。工地 ['+p.plot.min+']至['+p.plot.max+']。继续施工时先实际到场核对；正在做别的事就先做完，不要远程重交。';
-    if(x&&!x.changed&&now>=x.at&&now-x.at<(x.stalled?180_000:60_000))
+    if(x&&!x.changed&&now>=x.at)
       return '本次未重复验收。'+this.advice()+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
   }
-  submitted(command:string,now=Date.now()){
-    if(/^\/mycli\s+guild\s+verify\b/iu.test(command)){this.site=undefined;this.submittedAt=now;}
-    else if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|cancel|submit)\b/iu.test(command))this.invalidate();
+  submitted(command:string,now=Date.now(),viewer?:Viewer){
+    if(/^\/mycli\s+guild\s+verify\b/iu.test(command)){this.site=undefined;this.submittedAt=now;this.sentBy=viewer;}
+    else if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|cancel|submit)\b/iu.test(command)){
+      if(this.entry)this.entry.cancelled=true;
+      this.refresh=undefined;
+      this.expireGrant();
+    }
   }
   observe(channel:unknown,bytes:unknown,viewer:Viewer|undefined,now=Date.now()){
     if(channel!==MARKET_CHANNEL)return;
@@ -412,9 +430,15 @@ class EngineeringAccess {
       if(previous.seq>=Number(d.sequence))return;
     }
     this.stamp={session:d.sessionId,seq:Number(d.sequence),connection:viewer.connection};
+    if(d.type==='MC_MARKET_CHECK' && this.sentBy && same(viewer,this.sentBy) &&
+        (d.subjectUuid===undefined||d.subjectUuid===viewer.ownerUuid) && Math.abs(now-Number(d.observedAt))<=30_000){
+      this.sentBy=undefined;
+    }
     if(d.type==='MC_MARKET_DETAIL'){
       const next=Math.abs(now-Number(d.observedAt))<=30_000?siteGrant(d,viewer,now):undefined;
-      const prior=this.context(viewer,now);
+      const prior=this.evidenceContext(viewer,now);
+      // Browsing other offers revokes permission but cannot undo a failed check.
+      if(!next && prior && this.check && d.id!==prior.task){this.expireGrant();return;}
       if(!prior||!next||prior.task!==next.task||prior.run!==next.run||prior.stage!==next.stage||prior.plot.plotId!==next.plot.plotId||
         prior.outputs.size!==next.outputs.size||[...prior.outputs].some(([k,v])=>next.outputs.get(k)!==v)){
         const ticket=this.entry;
@@ -426,7 +450,7 @@ class EngineeringAccess {
       this.recent=this.site=next;
     }else if(d.type==='MC_MARKET_CHECK'){
       this.site=undefined;
-      const p=this.context(viewer,now), v=d.evidence as Row|undefined;
+      const p=this.evidenceContext(viewer,now), v=d.evidence as Row|undefined;
       const count=v?.signalOutputsVerified,total=v?.signalOutputsRequired;
       // A range failure is not a new circuit reading. Always revoke construction
       // access above, and keep the last negative result only with a full match.
