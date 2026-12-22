@@ -1107,8 +1107,33 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         bot.health<=Math.max(8,combatHealthCap(bot)*0.3)) return null;
     return this.landings?.cycleIssue?.(command,this.housingViewer?.()) ?? null;
   }
+  private circuitReadout(sampledAt:number,passive:boolean){
+    const bot=this.bridge?.bot,viewer=this.housingViewer();
+    return bot&&this.housing?.engineering?.circuitHint?.(viewer,([x,y,z])=>{
+      try{
+        const pos=new Vec3(x,y,z),cell=bot.blockAt(pos);
+        if(!cell)return;
+        if(cell.name==='stone_button'&&bot.canSeeBlock?.(cell))return 'button';
+        if((cell.name==='piston'||cell.name==='sticky_piston')&&bot.canSeeBlock?.(cell)){
+          const facing=cell.getProperties().facing;
+          if(typeof facing==='string')return {pistonFacing:facing};
+        }
+        if(!['air','cave_air'].includes(cell.name))return;
+        const ground=bot.blockAt(pos.offset(0,-1,0));
+        if(ground?.boundingBox==='block'&&ground.shapes?.some(s=>s[0]===0&&s[2]===0&&s[3]===1&&s[4]===1&&s[5]===1)
+          &&bot.canSeeBlock?.(ground))return 'floor';
+      }catch{ /* No candidate without a loaded, visible support. */ }
+    },sampledAt,passive);
+  }
+  private circuitAdmission(command:string){
+    const issue=this.housing?.engineering?.verificationIssue?.(command,this.housingViewer());
+    if(!issue)return;
+    // A direct request that was held can see a fact, never a repair order.
+    const detail=this.circuitReadout(Date.now(),true);
+    return detail?issue+' '+detail:issue;
+  }
   protected extensionCommandAdmission(command: string) {
-    const gate=this.housing?.engineering?.verificationIssue(command,this.housingViewer())??this.travelCycleIssue?.(command)??this.villageOrders?.admission(command,this.housingViewer())
+    const gate=this.circuitAdmission(command)??this.travelCycleIssue?.(command)??this.villageOrders?.admission(command,this.housingViewer())
       ??this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
@@ -2413,25 +2438,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const exam=this.shelterCard();
     const viewer=this.housingViewer(),bot=this.bridge?.bot;
     // A paused goal must not reappear through the independent idle cue or the
-    // building hint. A parked circuit can only describe a visible obstruction.
+    // building hint. Do not sample even a passive circuit hint while parked.
     const sampledAt=Date.now();
     const parked=viewer&&this.housing?.engineering?.parkedBrief?.(viewer,
       (task,run)=>this.projectParked(task,run,viewer.worldKey,sampledAt),sampledAt);
-    const circuit=bot&&this.housing?.engineering?.circuitHint?.(viewer,([x,y,z])=>{
-      try{
-        const pos=new Vec3(x,y,z),cell=bot.blockAt(pos);
-        if(!cell)return;
-        if(cell.name==='stone_button'&&bot.canSeeBlock?.(cell))return 'button';
-        if((cell.name==='piston'||cell.name==='sticky_piston')&&bot.canSeeBlock?.(cell)){
-          const facing=cell.getProperties().facing;
-          if(typeof facing==='string')return {pistonFacing:facing};
-        }
-        if(!['air','cave_air'].includes(cell.name))return;
-        const ground=bot.blockAt(pos.offset(0,-1,0));
-        if(ground?.boundingBox==='block'&&ground.shapes?.some(s=>s[0]===0&&s[2]===0&&s[3]===1&&s[4]===1&&s[5]===1)
-          &&bot.canSeeBlock?.(ground))return 'floor';
-      }catch{ /* No candidate without a loaded, visible support. */ }
-    },sampledAt,!!parked);
+    const circuit=!parked&&bot&&this.circuitReadout(sampledAt,false);
     const recovery=parked?undefined:this.housing?.engineering?.recovery?.(viewer,sampledAt);
     const home=[recovery&&circuit,parked??this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
@@ -2854,7 +2865,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         if(this.isCompanionTarget?.(step.name)) return companionMovementHint(index,step.skill);
       }
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
-      const denied = command && (this.housing?.engineering?.verificationIssue?.(command,this.housingViewer())
+      const denied = command && (this.circuitAdmission(command)
         ??(index===0?this.travelCycleIssue?.(command):null)??this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
         ??this.villageOrders?.admission(command,this.housingViewer())
         ??this.contractRelease?.admission(command,this.housingViewer())

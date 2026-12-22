@@ -48,7 +48,15 @@ it('hides idle repair suggestions on the same paused job only, then restores the
   Object.assign(goal,{status:'paused'});
   expect(state()).toBe(true);
   expect(sample()).toContain('parked reading 2/4');
+  const blocked=vi.spyOn(engine.housing.engineering,'circuitHint');
   expect(sample()).not.toMatch(/repair cue|circuit inspection/);
+  expect(blocked).not.toHaveBeenCalled();
+  engine.housing.engineering.verificationIssue=()=> 'held';
+  engine.housing.engineering.circuitHint=(_v:unknown,_p:unknown,_t:number,passive:boolean)=>passive?'observed':'repair cue';
+  expect(engine.circuitAdmission('/mycli guild verify')).toBe('held observed');
+  engine.housing.engineering.verificationIssue=()=>undefined;
+  expect(engine.circuitAdmission('/mycli guild verify')).toBeUndefined();
+  engine.housing.engineering.circuitHint=()=> 'circuit inspection';
   expect(engine.projectParked(item.sourceId,'different',world,seen+10)).toBe(false);
   expect(engine.projectParked(item.sourceId,item.runId,'minecraft:other',seen+10)).toBe(false);
   Object.assign(goal,{status:'active'});
