@@ -2,7 +2,7 @@ import type { SkillCall } from 'agent-mc-world/extension';
 
 type Point = readonly [number, number, number];
 type Design = { size: readonly number[]; anchor?: readonly number[] | null };
-type Viewer = { ownerUuid: string; worldKey: string; revision: number; connection: number; at?: Point };
+type Viewer = { ownerUuid: string; worldKey: string; revision: number; connection: number; at?: Point; feet?: Point };
 type Grade = {groundBlockY:number;standingY:number};
 type Plot = { plotId: string; min: Point; max: Point; validUntil: number | null;
   grade?:Grade; entrance?:{position:Point;insideBounds:boolean} };
@@ -411,12 +411,11 @@ class EngineeringAccess {
     }
     if(this.pending(now))
       return '已发起本场验收，等待原结果，不重复发包。';
-    // Conservative client preflight, not the server's acceptance radius.
-    // Only use a fresh, owner-bound circuit or its recent failed check, never
-    // a remembered destination. Near the site the server remains authoritative.
-    const pos=viewer?.at;
-    if(p.outputs.size&&point(pos)&&(this.current(viewer,now)===p||x&&now>=x.at)
-       &&pos.some((v,i)=>v<p.plot.min[i]-32||v>p.plot.max[i]+32))
+    // EngineeringSites checks floating-point feet inside this inclusive box.
+    // The integer block position is only a conservative fallback for old clients.
+    const pos=viewer?.feet??viewer?.at;
+    if(p.outputs.size&&pos?.length===3&&pos.every(Number.isFinite)&&(this.current(viewer,now)===p||x&&now>=x.at)
+       &&pos.some((v,i)=>v<p.plot.min[i]-12||v>p.plot.max[i]+(i===1?14:13)))
       return '距离当前工程过远，未发验收。工地 ['+p.plot.min+']至['+p.plot.max+']。继续施工时先实际到场核对；正在做别的事就先做完，不要远程重交。';
     if(x&&!x.changed&&now>=x.at)
       return '本次未重复验收。'+this.advice()+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
@@ -444,10 +443,10 @@ class EngineeringAccess {
       if(previous.seq>=Number(d.sequence))return;
     }
     this.stamp={session:d.sessionId,seq:Number(d.sequence),connection:viewer.connection};
-    if(d.type==='MC_MARKET_CHECK' && this.sentBy && same(viewer,this.sentBy) &&
-        (d.subjectUuid===undefined||d.subjectUuid===viewer.ownerUuid) && Math.abs(now-Number(d.observedAt))<=30_000){
-      this.sentBy=undefined;
-    }
+    const response=d.type==='MC_MARKET_CHECK' && !!this.sentBy && same(viewer,this.sentBy) &&
+      (d.subjectUuid===undefined||d.subjectUuid===viewer.ownerUuid) && Math.abs(now-Number(d.observedAt))<=30_000;
+    const correlated=response && this.pending(now);
+    if(response)this.sentBy=undefined;
     if(d.type==='MC_MARKET_DETAIL'){
       const next=Math.abs(now-Number(d.observedAt))<=30_000?siteGrant(d,viewer,now):undefined;
       const prior=this.evidenceContext(viewer,now);
@@ -469,7 +468,11 @@ class EngineeringAccess {
       // A range failure is not a new circuit reading. Always revoke construction
       // access above, and keep the last negative result only with a full match.
       if(p&&this.check&&d.ready===false&&d.reason==='not_at_site'&&p.task===d.task&&p.stage===d.step
-        &&d.runId===p.run&&d.subjectUuid===viewer.ownerUuid&&Math.abs(now-Number(d.observedAt))<=30_000
+        // Some replies omit one or both identifiers. A matching pending send
+        // in this connection can only preserve an existing negative reading.
+        &&(d.runId===p.run||(correlated&&d.runId===undefined))
+        &&(d.subjectUuid===viewer.ownerUuid||(correlated&&d.subjectUuid===undefined))
+        &&Math.abs(now-Number(d.observedAt))<=30_000
         &&(v?.site===undefined||v.site===p.plot.plotId)){
         this.submittedAt=undefined;
         return;

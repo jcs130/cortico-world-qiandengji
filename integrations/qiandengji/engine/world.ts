@@ -1126,7 +1126,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     },sampledAt,passive);
   }
   private circuitAdmission(command:string){
-    const issue=this.housing?.engineering?.verificationIssue?.(command,this.housingViewer());
+    const viewer=this.housingViewer(),feet=this.bridge?.bot?.entity?.position;
+    const issue=this.housing?.engineering?.verificationIssue?.(command,
+      viewer&&feet?{...viewer,feet:[feet.x,feet.y,feet.z]}:viewer);
     if(!issue)return;
     // A direct request that was held can see a fact, never a repair order.
     const detail=this.circuitReadout(Date.now(),true);
