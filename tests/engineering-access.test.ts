@@ -208,12 +208,30 @@ describe('bounded engineering reads and private circuit checks',()=>{
   it('does not suggest a tried button or a button on the extending face as the solution',()=>{
     const h=new Housing(),e=h.engineering,v={...viewer,at:[-5,65,8] as const};
     read(h,circuit);e.changed([press(-5)],v,now);read(h,failed);
-    const hint=e.circuitHint(v,q=>q[0]===-5&&q[2]===7&&q[1]===65?'up-piston':
+    const hint=e.circuitHint(v,q=>q[0]===-5&&q[2]===7&&q[1]===65?{pistonFacing:'up'}:
       q.join(',')==='-5,66,7'||q.join(',')==='-5,65,8'?'button':q[0]===-6?'floor':undefined,now);
     expect(hint).toContain('伸出面');
     expect(hint).not.toContain('先 use');
     expect(hint).toContain('-5,65,7→-6,65,7');
     expect(e.brief(v,now)).not.toContain('到场复测');
+  });
+  it.each([
+    ['north',-5,65,6],['south',-5,65,8],['west',-6,65,7],
+    ['east',-4,65,7],['up',-5,66,7],['down',-5,64,7],
+  ] as const)('excludes a visible %s extension cell and keeps parked advice passive',(face,x,y,z)=>{
+    const h=new Housing(),v={...viewer,at:[-5,65,9] as const};
+    read(h,{...detail,steps:[{...stage,area:{...stage.area,materials:['STONE_BUTTON'],outputs:[
+      {at:'-5,65,7',material:'PISTON'}]}}]});
+    const front=[x,y,z].join(',');
+    const sample=(p:readonly number[])=>p.join(',')==='-5,65,7'?{pistonFacing:face}:p.join(',')===front?'button' as const:undefined;
+    const note=h.engineering.circuitHint(v,sample,now);
+    expect(note).toContain('伸出面有按钮 '+front);
+    expect(note).not.toContain('先 use');
+    const passive=h.engineering.circuitHint(v,sample,now,true);
+    expect(passive).toContain(front);
+    expect(passive).not.toMatch(/先查|调整|use|候选|复验/);
+    expect(h.engineering.circuitHint(v,p=>p.join(',')===front?'button':undefined,now,true)).toBeUndefined();
+    expect(h.engineering.circuitHint(v,sample,now+600000,true)).toBeUndefined();
   });
   it('uses an expired grant only for a single scoped read and never for a placement',()=>{
     const h=new Housing(),t=now+91_000;

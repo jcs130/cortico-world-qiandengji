@@ -231,34 +231,48 @@ class EngineeringAccess {
   }
   // Supply alternatives only inside the active contract. A missing line of sight
   // is unknown, never a report of an air cell or a building grant.
-  circuitHint(viewer:Viewer|undefined,probe:(cell:Point)=>'button'|'floor'|'up-piston'|undefined,now=Date.now()){
+  circuitHint(viewer:Viewer|undefined,probe:(cell:Point)=>'button'|'floor'|{pistonFacing:string}|undefined,now=Date.now(),passive=false){
     const p=this.context(viewer,now);
     if(!p||!viewer?.at||!p.outputs.size||!p.materials.has('stone_button'))return;
-    const existing=new Set<string>(), candidates:string[]=[], top:string[]=[];
+    const existing=new Set<string>(), candidates:{from:string;to:string}[]=[], fronts:string[]=[];
+    const excluded=new Set<string>();
     for(const [key,name] of p.outputs){
       const at=corner(key);
       if(!at||!['piston','sticky_piston','redstone_lamp'].includes(name)
         ||at.some((v,i)=>Math.abs(v-viewer.at![i]!)>12))continue;
       const [x,y,z]=at;
+      const state=name.endsWith('piston')?probe(at):undefined;
+      const face=typeof state==='object'&&Object.hasOwn(faceDelta,state.pistonFacing)?state.pistonFacing:undefined;
+      const delta=face?faceDelta[face]:undefined;
+      if(passive&&!delta)continue;
       let hasSwitch=false,free:string|undefined;
       for(const [dx,dy,dz] of [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,1,0],[0,-1,0]] as const){
         const q:Point=[x+dx,y+dy,z+dz], id=q.join(',');
         if(!contains(p.plot,q)||p.outputs.has(id))continue;
+        // A front-face control is not a direct power source. Don't nominate
+        // that same cell via another output, even one visited earlier.
+        const front=delta&&dx===delta[0]&&dy===delta[1]&&dz===delta[2];
+        if(passive&&!front)continue;
         const kind=probe(q);
-        if(kind==='button'){
-          if(dy===1&&name.endsWith('piston')&&probe(at)==='up-piston'){
-            if(!this.cycled.has(key))top.push(key);
-          }else if(!this.attempted.has(id)){existing.add(id);hasSwitch=true;}
+        if(front){
+          excluded.add(id);
+          if(kind==='button'&&!this.cycled.has(key))fronts.push(key+' 朝 '+face+'，伸出面有按钮 '+id);
+          continue;
         }
+        if(kind==='button'&&!this.attempted.has(id)){existing.add(id);hasSwitch=true;}
         if(!dy&&kind==='floor'&&!free)free=id;
       }
       const seen=this.transitions.get(key);
-      if(!hasSwitch&&free&&!this.cycled.has(key)&&(!seen||now-seen>30_000))candidates.push(key+'→'+free);
+      if(!hasSwitch&&free&&!this.cycled.has(key)&&(!seen||now-seen>30_000))candidates.push({from:key,to:free});
     }
-    if(!existing.size&&!candidates.length&&!top.length)return;
-    return '[调试] '+(top.length?'朝上活塞 '+top.join('、')+' 顶面有按钮，不能靠伸出面直接驱动自身。查侧向供电与伸展空间。':'')
+    for(const id of excluded)existing.delete(id);
+    const freeCells=candidates.filter(row=>!excluded.has(row.to));
+    const diagnosis=fronts.length?'活塞 '+fronts.slice(0,2).join('；')+'。伸出面不能直接给该活塞供电，尚不确定是哪路未通过。':'';
+    if(passive)return diagnosis||undefined;
+    if(!existing.size&&!freeCells.length&&!diagnosis)return;
+    return '[调试] '+diagnosis+(diagnosis?'先查侧面或背面供电与伸展空间。仅在有权且确认自建时调整；改动后所有输出须重新通断。':'')
       +(existing.size?'先 use 已见按钮 '+[...existing].slice(0,3).join('、')+'，等复位。':'')
-      +(candidates.length?'仍有缺路可分路就近触发。输出→邻接按钮候选格（可见实顶）'+candidates.slice(0,4).join('；')+'。仅在授权后补缺，勿向悬空格铺粉或挖场地下方。改动后逐个重测。':'');
+      +(freeCells.length?'仍有缺路可分路就近触发。输出→邻接按钮候选格（可见实顶）'+freeCells.slice(0,4).map(({from,to})=>from+'→'+to).join('；')+'。仅在授权后补缺，勿向悬空格铺粉或挖场地下方。改动后逐个重测。':'');
   }
   // Building underneath a floor-level circuit would leave the reserved volume.
   // Validate the wire destination, not the clicked support. The contract's

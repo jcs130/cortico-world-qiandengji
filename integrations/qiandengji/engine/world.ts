@@ -2413,23 +2413,25 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const exam=this.shelterCard();
     const viewer=this.housingViewer(),bot=this.bridge?.bot;
     // A paused goal must not reappear through the independent idle cue or the
-    // building hint. Keep the measured reading without issuing new repair work.
+    // building hint. A parked circuit can only describe a visible obstruction.
     const sampledAt=Date.now();
     const parked=viewer&&this.housing?.engineering?.parkedBrief?.(viewer,
       (task,run)=>this.projectParked(task,run,viewer.worldKey,sampledAt),sampledAt);
-    const circuit=!parked&&bot&&this.housing?.engineering?.circuitHint?.(viewer,([x,y,z])=>{
+    const circuit=bot&&this.housing?.engineering?.circuitHint?.(viewer,([x,y,z])=>{
       try{
         const pos=new Vec3(x,y,z),cell=bot.blockAt(pos);
         if(!cell)return;
         if(cell.name==='stone_button'&&bot.canSeeBlock?.(cell))return 'button';
-        if((cell.name==='piston'||cell.name==='sticky_piston')&&bot.canSeeBlock?.(cell)
-          &&cell.getProperties().facing==='up')return 'up-piston';
+        if((cell.name==='piston'||cell.name==='sticky_piston')&&bot.canSeeBlock?.(cell)){
+          const facing=cell.getProperties().facing;
+          if(typeof facing==='string')return {pistonFacing:facing};
+        }
         if(!['air','cave_air'].includes(cell.name))return;
         const ground=bot.blockAt(pos.offset(0,-1,0));
         if(ground?.boundingBox==='block'&&ground.shapes?.some(s=>s[0]===0&&s[2]===0&&s[3]===1&&s[4]===1&&s[5]===1)
           &&bot.canSeeBlock?.(ground))return 'floor';
       }catch{ /* No candidate without a loaded, visible support. */ }
-    });
+    },sampledAt,!!parked);
     const recovery=parked?undefined:this.housing?.engineering?.recovery?.(viewer,sampledAt);
     const home=[recovery&&circuit,parked??this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
