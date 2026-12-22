@@ -78,7 +78,7 @@ describe('bounded engineering reads and private circuit checks',()=>{
     expect(e.verificationIssue(claim,viewer,now+12_000)).toBeUndefined();
     read(h,failed);
     expect(e.verificationIssue(claim,viewer,now+1)).toContain('1/2');
-    expect(e.verificationIssue(claim,viewer,now+60_000)).toBeUndefined();
+    expect(e.verificationIssue(claim,viewer,now+60_000)).toBeTruthy();
     expect(e.verificationIssue(claim,{...viewer,connection:2},now+1)).toBeUndefined();
     expect(e.verificationIssue(claim+' another',viewer,now+1)).toBeUndefined();
     read(h,{...failed,sequence:3,ready:true,reason:'verified'});
@@ -95,8 +95,8 @@ describe('bounded engineering reads and private circuit checks',()=>{
     expect(e.verificationIssue(verify,far,now+90_000)).toBeUndefined();
     read(h,failed);
     expect(e.verificationIssue(verify,far,now+61_000)).toContain('过远');
-    expect(e.verificationIssue(verify,near,now+61_000)).toBeUndefined();
-    expect(e.verificationIssue(verify,far,now+180_000)).toBeUndefined();
+    expect(e.verificationIssue(verify,near,now+61_000)).toBeTruthy();
+    expect(e.verificationIssue(verify,far,now+180_000)).toBeTruthy();
     const other=new Housing();read(other);
     expect(other.engineering.verificationIssue(verify,far,now)).toBeUndefined();
   });
@@ -115,9 +115,9 @@ describe('bounded engineering reads and private circuit checks',()=>{
     expect(e.switchIssue([again],viewer,now+4)).toContain('本组未执行');
     expect(e.switchIssue([again],{...viewer,connection:9},now+4)).toBeUndefined();
     expect(e.switchIssue([again],viewer,now+60_000)).toBeTruthy();
-    expect(e.switchIssue([again],viewer,now+180_000)).toBeUndefined();
+    expect(e.switchIssue([again],viewer,now+180_000)).toBeTruthy();
     expect(e.verificationIssue(verify,viewer,now+65_000)).toBeTruthy();
-    expect(e.verificationIssue(verify,viewer,now+180_000)).toBeUndefined();
+    expect(e.verificationIssue(verify,viewer,now+180_000)).toBeTruthy();
     e.changed([press(-4)],viewer,now+5);
     expect(e.verificationIssue(verify,viewer,now+6)).toBeUndefined();
     expect(e.recovery(viewer,now+6)).toBeUndefined();
@@ -141,7 +141,7 @@ describe('bounded engineering reads and private circuit checks',()=>{
     read(h,away);
     expect(e.current(viewer,now+3)).toBeUndefined();
     expect(e.stalledCircuit(viewer,now+3)?.reason).toContain('1/2');
-    expect(e.stalledCircuit(viewer,now+180_000)).toBeUndefined();
+    expect(e.stalledCircuit(viewer,now+180_000)).toBeTruthy();
     read(h,{...away,sequence:6,runId:'run-13'});
     expect(e.stalledCircuit(viewer,now+4)).toBeUndefined();
   });
@@ -155,6 +155,36 @@ describe('bounded engineering reads and private circuit checks',()=>{
     expect(e.verificationIssue(verify,viewer,now+1)).toContain('此前 3 路');
     read(h,{...result,sequence:5,ready:true,reason:'verified'});
     expect(e.recovery(viewer,now+2)).toBeUndefined();
+  });
+  it('holds concurrent verify calls before a site is loaded, scoped to the sender',()=>{
+    const e=new Housing().engineering;
+    e.submitted(verify,now,viewer);
+    expect(e.verificationIssue(verify,viewer,now+1)).toContain('不重复发包');
+    expect(e.verificationIssue(verify,{...viewer,connection:93},now+1)).toBeUndefined();
+    expect(e.verificationIssue(verify,viewer,now+12_000)).toBeUndefined();
+  });
+  it('requires a real change across elapsed time, browsing and re-reading the same site',()=>{
+    const h=new Housing(),e=h.engineering;read(h,circuit);read(h,failed);
+    const t=now+1_800_000;
+    expect(e.current(viewer,t)).toBeUndefined();
+    expect(e.verificationIssue(verify,viewer,t)).toContain('1/2');
+    expect(e.verificationIssue(verify+' --verbose --json',viewer,t)).toContain('1/2');
+    e.submitted('/mycli guild claim',t);
+    const update=(row:object,sequence:number)=>e.observe(MARKET_CHANNEL,
+      Buffer.from(JSON.stringify({...row,observedAt:t,sequence})),viewer,t);
+    update({...detail,id:'tm_other',scope:'offer'},3);
+    expect(e.current(viewer,t)).toBeUndefined();
+    update(circuit,4);
+    expect(e.verificationIssue(verify,viewer,t)).toContain('1/2');
+    e.changed([{...press(-5),outcome:'fail'}],viewer,t);
+    expect(e.verificationIssue(verify,viewer,t)).toBeTruthy();
+    expect(e.verificationIssue(verify,{...viewer,connection:2},t)).toBeUndefined();
+    e.changed([press(-5)],viewer,t);
+    expect(e.verificationIssue(verify,viewer,t)).toBeUndefined();
+    update({...failed},5);
+    expect(e.verificationIssue(verify,viewer,t)).toBeTruthy();
+    update({...circuit,construction:{...detail.construction,runId:'new-run'}},6);
+    expect(e.verificationIssue(verify,viewer,t)).toBeUndefined();
   });
   it('tracks complete visible cycles once per layout; a new edge is not a passing grade',()=>{
     const h=new Housing(),e=h.engineering;
@@ -207,7 +237,7 @@ describe('bounded engineering reads and private circuit checks',()=>{
     read(h,result);
     expect(h.engineering.verificationIssue(verify,viewer,now)).toContain('3/4');
     expect(h.engineering.verificationIssue(verify,{...viewer,worldKey:'different'},now)).toBeUndefined();
-    expect(h.engineering.verificationIssue(verify,viewer,now+60_000)).toBeUndefined();
+    expect(h.engineering.verificationIssue(verify,viewer,now+60_000)).toBeTruthy();
     read(h,{...detail,sequence:3});
     expect(h.engineering.brief(viewer,now)).toContain('3/4');
     const use={skill:'use',outcome:'ok',observedEffect:{at:[10,65,7] as [number,number,number],before:{target:{name:'lever'}},changed:{target:true}}};
@@ -318,4 +348,18 @@ describe('read-only engineering reentry from a current personal journal',()=>{
       expect(req.valid(viewer,now+50)).toBe(false);
     }
   });
+});
+
+it('rejects shorthand duplicate work without turning player requests into guild progress',async()=>{
+  const {matchingContractSlot}=await import('../integrations/qiandengji/engine/guild-contracts.ts');
+  const owner={slot:1,text:'完成公会门外自动门示范。',target:'公会委托 tm_demo',evidenceScope:'contract:'+'d'.repeat(64)};
+  const draft={text:'自动门委托调试收尾。先备料',target:'minecraft:overworld'};
+  expect(matchingContractSlot(draft,[owner])).toBe(owner);
+  expect(matchingContractSlot({text:'自动门示范区施工'},[owner])).toBe(owner);
+  expect(matchingContractSlot({text:'自动门调试收尾：核对材料'},[owner])).toBe(owner);
+  expect(matchingContractSlot({...draft,text:'自动门委托调试收尾 tm_demo'},[owner])).toBe(owner);
+  expect(matchingContractSlot({...draft,text:'自动门委托调试收尾 tm_other'},[owner])).toBeUndefined();
+  expect(matchingContractSlot({...draft,text:'玩家委托自动门施工'},[owner])).toBeUndefined();
+  expect(matchingContractSlot({...draft,text:'为自动门采集木料'},[owner])).toBeUndefined();
+  expect(matchingContractSlot(draft,[owner,{...owner,slot:2}])).toBeUndefined();
 });
