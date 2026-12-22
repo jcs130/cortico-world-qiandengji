@@ -85,6 +85,36 @@ describe('bounded engineering reads and private circuit checks',()=>{
     expect(e.verificationIssue(claim,viewer,now+3)).toBeUndefined();
     expect(e.recovery(viewer,now+3)).toBeUndefined();
   });
+  it('checks fractional feet at both inclusive site limits on every axis',()=>{
+    const h=new Housing(),e=h.engineering;
+    read(h,circuit);
+    const gate=(feet:[number,number,number])=>e.verificationIssue(verify+' --json',{...viewer,at:[-7,65,9],feet},now);
+    expect(gate([-22,52,-7])).toBeUndefined();
+    expect(gate([9,84,24])).toBeUndefined();
+    for(let i=0;i<3;i++){
+      const lo:[number,number,number]=[-22,52,-7],hi:[number,number,number]=[9,84,24];
+      lo[i]!-=0.01;
+      hi[i]!+=0.01;
+      expect(gate(lo)).toContain('过远');
+      expect(gate(hi)).toContain('过远');
+    }
+    expect(gate([-5,81,40])).toContain('未发验收');
+  });
+  it('retains only a previous negative result on a correlated sparse out-of-range reply',()=>{
+    for(const mode of ['same','other-run','other-owner','unsolicited','late']){
+      const h=new Housing(),e=h.engineering;
+      read(h,circuit);read(h,failed);
+      if(mode!=='unsolicited')e.submitted(verify,now,viewer);
+      const t=mode==='late'?now+12_000:now+2;
+      const away={...result,sequence:3,observedAt:t,reason:'not_at_site',evidence:{},
+        ...(mode==='other-run'?{runId:'another'}:mode==='other-owner'?{subjectUuid:signal.sessionId}:{})};
+      e.observe(MARKET_CHANNEL,Buffer.from(JSON.stringify(away)),viewer,t);
+      expect(e.current(viewer,t)).toBeUndefined();
+      const held=e.verificationIssue(verify,viewer,t+1);
+      if(mode==='same')expect(held).toContain('未重复验收');
+      else expect(held).toBeUndefined();
+    }
+  });
   it('avoids remote verification of the active circuit only; accepts arrival and expires stale scope',()=>{
     const h=new Housing(),e=h.engineering;
     const far={...viewer,at:[-7,65,82] as const},near={...viewer,at:[-8,65,13] as const};
