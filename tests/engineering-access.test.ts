@@ -476,7 +476,8 @@ describe('bound signal and supplies from the private market receipt',()=>{
     const h=new Housing(),g=h.engineering;
     const near={...viewer,at:[-9,65,9] as const};
     const observe=()=>({fragileDust:[[-7,66,9] as const],wireSites:[[-10,64,5] as const],switches:[],
-      controls:[{ref:[-7,65,9] as const,at:[-6,65,9] as const,face:'east' as const,back:false}]});
+      controls:[{ref:[-7,65,9] as const,at:[-6,65,9] as const,face:'east' as const,back:false}],
+      fixedControls:[{ref:[-7,65,9] as const,support:[-6,65,9] as const,at:[-6,66,9] as const,face:'east' as const,supportName:'stone'}]});
     const sufficient={...response,reason:'signal_not_observed',evidence:{...evidence,
       added:{REDSTONE_WIRE:10,PISTON:2},missingComponents:{}}};
     read(h,site);
@@ -496,7 +497,10 @@ describe('bound signal and supplies from the private market receipt',()=>{
     expect(zero).toContain('缺通电');
     expect(zero).toContain('[-6,65,9]');
     const ready=g.repairHint(near,now,observe,()=>1);
-    expect(ready).toContain('on:[{"at":[-7,65,9],"face":"east"}]');
+    expect(ready).toContain('on:[{"at":[-6,65,9],"face":"up"}]');
+    expect(ready).toContain('use at:[-6,66,9]');
+    expect(ready).not.toContain('"face":"east"');
+    expect(g.repairHint(near,now,()=>({...observe(),fixedControls:undefined}),()=>1)).not.toContain('build material:"stone_button"');
     expect(ready).not.toContain('anchors:');
     g.visibleEdge(near,now+1,[-7,65,8],'piston',false,true);
     g.visibleEdge(near,now+2,[-7,65,8],'piston',true,false);
@@ -505,6 +509,31 @@ describe('bound signal and supplies from the private market receipt',()=>{
     g.visibleEdge(near,now+5,[-7,65,9],'piston',true,false);
     expect(g.repairKit(near,now+6)).toEqual([]);
     expect(g.verificationIssue('/mycli guild verify',near,now+6)).toBeUndefined();
+  });
+  it('rejects only visible strokes and moving mounts, then retests all visible switches after an edit',()=>{
+    const h=new Housing(),g=h.engineering;
+    read(h,site);read(h,response);read(h,{...site,sequence:3});
+    const near={...viewer,at:[-9,65,9] as const};
+    const inspect=()=>({fragileDust:[],wireSites:[],controls:[],strokes:[[-8,65,9] as const],
+      switches:[{ref:[-7,65,9] as const,at:[-7,66,10] as const},
+        {ref:[-7,65,8] as const,at:[-7,66,10] as const},{ref:[-7,65,8] as const,at:[-6,65,8] as const}]});
+    const build=(face:'north'|'east'|'west'|'up'):SkillCall=>({skill:'build',material:'stone_button',on:[{at:[-7,65,9],face}]});
+    const gate=(s:SkillCall,v=near,t=now)=>g.placementConflict([s],v,t,inspect,()=>'west');
+    expect(gate(build('west'))).toContain('伸展位');
+    expect(gate(build('up'))).toContain('失去支撑');
+    expect(gate(build('east'))).toBeUndefined();
+    expect(gate(build('up'),near,now+90_000)).toBeUndefined();
+    expect(gate(build('up'),{...near,connection:2})).toBeUndefined();
+    expect(g.placementConflict([build('up')],near,now,inspect,()=>undefined)).toBeUndefined();
+    expect(gate({skill:'build',material:'stone_button',on:[{at:[-7,65,10],face:'up'}]})).toBeUndefined();
+    g.changed([{skill:'build',outcome:'ok',observedEffect:{at:[-7,66,10],before:{target:{name:'air'}},changed:{target:true}}}],near,now+1);
+    const hint=g.repairHint(near,now+2,inspect);
+    expect(hint).toContain('[-7,66,10]、[-6,65,8]');
+    expect(hint).not.toContain('缺线');
+    g.changed([{skill:'use',outcome:'ok',observedEffect:{at:[-7,66,10],before:{target:{name:'stone_button'}},changed:{target:true}}}],near,now+3);
+    expect(g.repairHint(near,now+4,inspect)).not.toContain('[-7,66,10]');
+    g.reset();
+    expect(g.repairHint(near,now+5,inspect)).toBeUndefined();
   });
   it('never counts toggling an existing wire as a placement or a new verification opportunity',()=>{
     const h=new Housing(),g=h.engineering;read(h,site);read(h,response);

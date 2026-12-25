@@ -144,6 +144,9 @@ function siteGrant(d:Row,viewer:Viewer,now:number):Project|undefined {
 export type CircuitProbe = (area:{min:Point;max:Point;outputs:readonly Point[]})=>{
   wireSites:Point[]; fragileDust:Point[];
   controls:{at:Point;ref:Point;face:'east'|'west'|'south'|'north';back:boolean}[];
+  fixedControls?:{ref:Point;at:Point;support:Point;supportName:string|null;face:'east'|'west'|'south'|'north'|'up'}[];
+  unstableControls?:{ref:Point;at:Point}[];
+  strokes?:Point[];
   switches:{at:Point;ref:Point}[];
 }|undefined;
 const distance2=(a:Point,b:Point)=>a.reduce((s,n,i)=>s+(n-b[i]!)**2,0);
@@ -227,7 +230,7 @@ class EngineeringAccess {
   private submittedAt?:number;
   private sentBy?:Viewer;
   private clearCircuit(){
-    this.check=undefined;this.submittedAt=undefined;this.sentBy=undefined;
+    this.layoutChanged=false;this.check=undefined;this.submittedAt=undefined;this.sentBy=undefined;
     this.transitions.clear();this.attempted.clear();this.buttons.clear();this.powered.clear();this.cycled.clear();
   }
   needsOutput(name:string,x:number,y:number,z:number){
@@ -297,7 +300,10 @@ class EngineeringAccess {
         }
         if(p.outputs.has(id))continue;
         if(kind==='button'&&!this.attempted.has(id)){existing.add(id);hasSwitch=true;}
-        if(!dy&&kind==='floor'&&(!free||(delta&&dx===-delta[0]&&dy===-delta[1]&&dz===-delta[2])))free=id;
+        // The visible support is the floor BELOW this air cell. Never
+        // interpret the free cell as a face on a moving piston.
+        const rear=delta&&dx===-delta[0]&&dy===-delta[1]&&dz===-delta[2];
+        if(!dy&&kind==='floor'&&(!free||rear))free=id;
       }
       const seen=this.transitions.get(key);
       if(!hasSwitch&&free&&!this.cycled.has(key)&&(!seen||now-seen>30_000))candidates.push({from:key,to:free});
@@ -309,7 +315,30 @@ class EngineeringAccess {
     if(!existing.size&&!freeCells.length&&!diagnosis)return;
     return '[调试] '+diagnosis+(diagnosis?'先查侧面或背面供电与伸展空间。仅在有权且确认自建时调整；改动后所有输出须重新通断。':'')
       +(existing.size?'先 use 已见按钮 '+[...existing].slice(0,3).join('、')+'，等复位。':'')
-      +(freeCells.length?'仍有缺路可分路就近触发。输出→邻接按钮候选格（可见实顶）'+freeCells.slice(0,4).map(({from,to})=>from+'→'+to).join('；')+'。仅在授权后补缺，勿向悬空格铺粉或挖场地下方。改动后逐个重测。':'');
+      +(freeCells.length?'仍有缺路可分路就近触发。输出→邻接按钮候选格（装在下方固定支撑顶面，勿挂活塞侧壁）'+freeCells.slice(0,4).map(({from,to})=>from+'→'+to).join('；')+'。仅在授权后补缺，勿向悬空格铺粉或挖场地下方。改动后逐个重测。':'');
+  }
+  // Only the commissioned outputs within this fresh personal grant are
+  // protected. An unknown/occluded device is not evidence of a conflict.
+  placementConflict(steps:readonly SkillCall[],viewer:Viewer|undefined,now:number,read:CircuitProbe,
+      facing:(at:Point)=>string|undefined) {
+    const p=this.current(viewer,now);
+    if(!p?.outputs.size||!viewer?.at||viewer.at.some((v,i)=>v<p.plot.min[i]!-12||v>p.plot.max[i]!+12))return;
+    const outputs=[...p.outputs.keys()].flatMap(k=>{const a=corner(k);return a?[a]:[];});
+    const survey=read({min:p.plot.min,max:p.plot.max,outputs});
+    for(const step of steps) {
+      if(!construction(step)||step.skill!=='build'||!('material' in step)||!explicitPlacement(step,p))continue;
+      const material=step.material.replace(/^minecraft:/,'');
+      for(const cell of cellsOf(step)){
+        if(p.outputs.has(cell.join()))continue;
+        if(survey?.strokes?.some(q=>q.join()===cell.join()))return '活塞伸展位 ['+cell+'] 要留空。';
+      }
+      if('on' in step&&material==='stone_button')for(const {at,face} of step.on){
+        if(!point(at)||!p.outputs.get(at.join())?.endsWith('piston'))continue;
+        const dir=facing(at),delta=dir&&Object.hasOwn(faceDelta,dir)?faceDelta[dir]:undefined;
+        if(delta&&faceDelta[face]?.some((v,i)=>v!==-delta[i]!))
+          return '活塞 ['+at+'] 伸出会使正面、侧面或顶上的按钮失去支撑。请用背面或相邻固定实心方块的顶面。';
+      }
+    }
   }
   // Building underneath a floor-level circuit would leave the reserved volume.
   // Validate the wire destination, not the clicked support. The contract's
@@ -420,28 +449,51 @@ class EngineeringAccess {
         .sort((a,b)=>distance2(a,at)-distance2(b,at)).slice(0,Math.min(3,count));
       if(anchors.length&&available!==0)tips.push('可见稳固空位，可单独 build material:"redstone" anchors:'+JSON.stringify(anchors)+'，勿混入输出格');
     }
+    const stableCell=(c:Point)=>insidePlot(c)&&!p.outputs.has(c.join())&&!survey.strokes?.some(t=>t.join()===c.join());
     if(last?.failures.size&&p.materials.has('stone_button')){
       const needsOn=(key:string)=>last.failures.get(key)==='missing_on'&&!this.cycled.has(key)
         &&!this.powered.has(key);
-      const free=survey.switches.find(s=>needsOn(s.ref.join())&&insidePlot(s.at)&&!this.attempted.has(s.at.join()));
-      const side=survey.controls.find(c=>needsOn(c.ref.join())&&insidePlot(c.at)&&!this.attempted.has(c.at.join()));
+      const free=survey.switches.find(s=>needsOn(s.ref.join())&&stableCell(s.at)&&!this.attempted.has(s.at.join()));
+      const side=survey.controls.find(c=>needsOn(c.ref.join())&&stableCell(c.at)&&!this.attempted.has(c.at.join())&&
+        (!p.outputs.get(c.ref.join())?.endsWith('piston')||c.back));
+      const support=['oak_planks','stone_bricks','cobblestone','stone','redstone_lamp']
+        .find(name=>p.materials.has(name)&&(stock?.(name)??0)>0);
+      const relay=survey.fixedControls?.find(c=>needsOn(c.ref.join())&&stableCell(c.support)&&stableCell(c.at)
+        &&(c.supportName!==null||support)&&!this.attempted.has(c.at.join()));
+      const unstable=survey.unstableControls?.find(s=>needsOn(s.ref.join()));
+      if(unstable)tips.push('活塞侧的按钮 ['+unstable.at+'] 可能掉落，核实支撑，勿反复原位装回');
       if(free)tips.push('['+free.ref+']缺通电，相邻按钮 ['+free.at+'] 可试，连接待证');
-      if(side&&!free){
+      if(relay&&!free){
+        const available=stock?.('stone_button');
+        const mount=relay.supportName!==null?'固定 '+relay.supportName+' ['+relay.support+'] 顶面':
+          '先在 ['+relay.support+'] 单独 build material:"'+support+'" on:'+JSON.stringify([{at:relay.ref,face:relay.face}])+'，核实放好后再用其顶面';
+        tips.unshift('['+relay.ref+']缺通电，可试相邻固定支撑，勿把按钮贴在活塞侧面。'+mount+'。'+
+          (available===0?'先备石按钮×1。'+(supply?.('stone_button')??'查个人箱或用石头合成'):
+            '单独 build material:"stone_button" on:'+JSON.stringify([{at:relay.support,face:'up'}])+'，再 use at:['+relay.at+']'));
+      }else if(side&&!free){
         const available=stock?.('stone_button');
         const source=available===0?supply?.('stone_button'):undefined;
         tips.unshift('['+side.ref+']缺通电，侧位 ['+side.at+']。'+(available===0?'先备石按钮×1。'+(source??'可查个人箱或按配方用石头合成'):
           (available===undefined?'':'背包按钮×'+available+'，')+
           '可单独 build material:"stone_button" on:'+JSON.stringify([{at:side.ref,face:side.face}])+'，装好后 use at:['+side.at+']'));
       }
-      if(!side&&!free&&this.repairKit(viewer,now).length){
+      if(!side&&!relay&&!free&&this.repairKit(viewer,now).length){
         const cell=[...last.failures].find(([ref,reason])=>reason==='missing_on'&&needsOn(ref));
-        if(cell)tips.unshift('['+cell[0]+']缺通电，换位置看该输出侧面/背面，正面留出伸展格');
+        if(cell)tips.unshift('['+cell[0]+']缺通电，换位置看该输出背面和旁边的固定支撑，正面留出伸展格');
       }
+    }
+    // Any layout edit resets the server proof. Never treat a prior 3/4
+    // or a local edge as credit for the modified circuit.
+    if(!x&&this.layoutChanged&&survey.switches.length){
+      const untested=[...new Set(survey.switches.filter(s=>stableCell(s.at)&&!this.attempted.has(s.at.join()))
+        .map(s=>'['+s.at+']'))];
+      if(untested.length)tips.push('布局已改。可见未试开关 '+untested.slice(0,6).join('、')+'，逐个 use，不要再改布局');
     }
     if(tips.length)return '[工地实查] '+tips.join('。')+'。最后一次改动后各路都要重新触发并等复位，以验收为准。';
   }
   expireGrant(){this.site=undefined;}
   private refresh?: {project:Project; at:number};
+  private layoutChanged=false;
   private check?: {sample?:CircuitReading;at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
   reset(){this.invalidate();this.lastDetailRead=undefined;this.stamp=undefined;this.entry=undefined;}
   // Keep negative results across telemetry refreshes. This key cannot issue
@@ -500,6 +552,7 @@ class EngineeringAccess {
       if(!x?.at||!contains(p.plot,x.at))continue;
       if((s.skill==='build'||s.skill==='dig')&&s.outcome==='ok'&&x.changed.target){
         this.clearCircuit();
+        this.layoutChanged=true;
         continue;
       }
       if(s.skill==='use'&&s.outcome==='ok'&&x.changed.target!==false&&/^(?:lever|[a-z_]+_button)$/.test(x.before.target?.name??'')){
@@ -701,6 +754,7 @@ class EngineeringAccess {
         this.clearCircuit();
       }
       if(!allowLegacy&&!detailed)return;
+      this.layoutChanged=false;
       this.check={at:now,count,total,sample:detailed,peak:Math.max(previous?.total===total?previous.peak:0,count),
         stalled:this.check?.count===count&&this.check.total===total&&this.check.sample?.signature===detailed?.signature};
   }

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import * as coreClient from 'agent-mc-world/client';
 import assert from 'node:assert/strict';
 import { presentDecisionRead, travelPoll, ObservationDisclosure, rotatedRead, runningQueueSubscription } from '../src/travel-poll.ts';
 const q = { observedAt: 10000, hold: null, waiting: [], running: { id: 1, stepIndex: 0,
@@ -212,4 +213,18 @@ test('read decisions keep the actual world header, raw receipt and the right to 
   assert.deepEqual(presentDecisionRead(framed,h,'normal',{text:'unchanged',terminalNoRetry:true}),
     {text:h+'\nunchanged',terminalNoRetry:true});
   assert.deepEqual(presentDecisionRead(framed,'[Minecraft · other]','normal',{text:'unchanged'}),{text:framed});
+});
+
+test('uses the installed core projection without falling back on a declined observation',()=>{
+  const sample=(y:number)=>poll({...q,running:{...q.running,pos:{x:1,y,z:0}}});
+  if(!('createTurnPoll' in coreClient)){
+    assert.equal(sample(48),undefined);
+    return;
+  }
+  const a=sample(48),b=sample(52);
+  assert.ok(a && b && b.key===a.key && b.progress>a.progress);
+  assert.equal(sample(69),undefined);
+  assert.equal(poll({...q,running:{...q.running,pos:{x:28,y:NaN,z:0}}}),undefined);
+  const r=travelPoll('r','mc_observe',{}, {data:{changed:false,next_cursor:'keep-reading'}},()=>q,11000);
+  assert.equal(r,undefined);
 });

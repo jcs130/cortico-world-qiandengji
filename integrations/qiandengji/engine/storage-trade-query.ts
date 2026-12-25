@@ -71,7 +71,7 @@ export function stashTakeArrival(command: string): InventoryArrivalMatcher | und
   const request = stashTakeArguments(command);
   if (!request) return;
   const { slot, limit } = request;
-  return line => {
+  const match:InventoryArrivalMatcher = line => {
     if (line === `MC_STASH_TAKE slot=${slot} moved=0 reason=empty`) return { rejected: `个人箱槽 ${slot} 已空，未取出物品。` };
     const receipt = /^MC_STASH_TAKE slot=(\d{1,3}) id=minecraft:([a-z0-9_]+) moved=(\d{1,2})$/.exec(line);
     if (!receipt || Number(receipt[1]) !== slot) return null;
@@ -79,6 +79,7 @@ export function stashTakeArrival(command: string): InventoryArrivalMatcher | und
     if (moved > limit) return null;
     return moved ? { item: receipt[2], moved } : { rejected: `个人箱槽 ${slot} 实际转入 0 件，先检查随身容量。` };
   };
+  return Object.assign(match,{transferKey:'personal-stash:'+slot+':'+limit});
 }
 
 // Sources: AgentFriend DungeonManager.stashCommand, ArenaEconomy.reply and

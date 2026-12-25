@@ -14,6 +14,11 @@ it('redirects mistaken stash reward requests without executing a paid transfer',
 });
 it('matches only the issued stash transfer slot, quantity and exact server reply shape', () => {
   const match = stashTakeArrival('/mycli arena stash take 92 2')!;
+  const key=(s:string)=>(stashTakeArrival(s) as {transferKey?:string}|undefined)?.transferKey;
+  expect(key('/MYCLI arena stash take +0092 02')).toBe('personal-stash:92:2');
+  expect(key('/mycli arena stash take 92 2')).not.toBe(key('/mycli arena stash take 93 2'));
+  expect(key('/mycli arena stash take 92 1')).not.toBe(key('/mycli arena stash take 92 2'));
+  expect(key('/mycli arena stash list 2')).toBeUndefined();
   expect(match('MC_STASH_TAKE slot=92 id=minecraft:iron_helmet moved=1')).toEqual({ item: 'iron_helmet', moved: 1 });
   expect(match('MC_STASH_TAKE slot=92 moved=0 reason=empty')).toHaveProperty('rejected');
   expect(match('MC_STASH_TAKE slot=92 id=minecraft:iron_helmet moved=0')).toHaveProperty('rejected');

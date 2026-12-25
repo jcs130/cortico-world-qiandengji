@@ -140,3 +140,28 @@ it('only reopens a blocked project on a useful page or a carried control, never 
   engine.bridge.invSynced=false;
   expect(parked()).toBe(true);
 });
+
+it('can start one owner-scoped page check on actual resume after the detail arrived while paused',()=>{
+  const task='fixture',run='a',scope=attemptScope(view.worldKey,'contract',task,run);
+  const goal={slot:1,text:'公会委托「测试」',status:'paused',evidenceScope:scope};
+  const item='stone_button';
+  const engine=Object.create(QiandengjiEngine.prototype);
+  const g={repairSupply:()=>({task,run,stage:1,item}),parkedBrief:(_:unknown,f:Function)=>f(task,run)?'parked':undefined};
+  let requests=0;
+  Object.assign(engine,{housingViewer:()=>view,housing:{engineering:g},goalTable:()=>({list:[goal]}),
+    stashMaterials:new StashMaterials(),circuitRepair:()=>undefined,repairStock:()=>{requests++;},
+    bridge:{invSynced:true,bot:{inventory:{items:()=>[]}}}});
+  engine.resumeProjectRead(1,now);
+  expect(engine.extensionProjectDecision()).toBeUndefined();
+  goal.status='blocked';
+  expect(engine.extensionProjectDecision()).toContain('storage.find');
+  engine.resumeProjectRead(1,now);
+  goal.status='active';
+  engine.resumeProjectRead(2,now);
+  expect(requests).toBe(0);
+  engine.resumeProjectRead(1,now);
+  expect(requests).toBe(1);
+  engine.bridge.invSynced=false;
+  engine.resumeProjectRead(1,now);
+  expect(requests).toBe(1);
+});
