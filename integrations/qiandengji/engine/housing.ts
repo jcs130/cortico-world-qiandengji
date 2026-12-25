@@ -1,3 +1,4 @@
+import { describeCircuit, readCircuit, type CircuitReading } from './engineering-progress.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 
 type Point = readonly [number, number, number];
@@ -94,7 +95,7 @@ function inside(step: Build, plot: Plot) {
 export const MARKET_CHANNEL = 'mcagent:market';
 type Project = {
   viewer: Viewer; at: number; observed: number; task: string; stage: number; run: string;
-  plot: Plot; materials: Set<string>; checklist:string; outputs:Map<string,string>;
+  plot: Plot; materials: Set<string>; components:Map<string,number>; checklist:string; outputs:Map<string,string>;
 };
 const name = (v: unknown): v is string => typeof v === 'string' && /^[\w.-]{1,96}$/.test(v);
 function corner(value:unknown):Point|undefined {
@@ -122,8 +123,13 @@ function siteGrant(d:Row,viewer:Viewer,now:number):Project|undefined {
   if(!materials.size)return;
   const parts=Object.entries(area.components).filter(([,n])=>Number.isSafeInteger(n)&&Number(n)>0)
     .slice(0,8).map(([k,n])=>k.toLowerCase()+'×'+n);
+  const components=new Map<string,number>();
+  for(const [k,n] of Object.entries(area.components)){
+    if(!Number.isSafeInteger(n)||Number(n)<1||Number(n)>1024||components.has(k.toLowerCase()))return;
+    components.set(k.toLowerCase(),Number(n));
+  }
   const outputs:string[]=[],outputCells=new Map<string,string>();
-  if(Array.isArray(area.outputs))for(const o of area.outputs.slice(0,5)){
+  if(Array.isArray(area.outputs))for(const o of area.outputs.slice(0,8)){
     const at=corner(o?.at);
     if(at&&name(o.material)&&contains({min,max,plotId:row.site,validUntil:null},at)){
       outputs.push(o.material.toLowerCase()+'@'+at);
@@ -132,7 +138,7 @@ function siteGrant(d:Row,viewer:Viewer,now:number):Project|undefined {
   }
   const checklist=[parts.join('、'),outputs.length?'亲手操作按钮/拉杆验证通断 '+outputs.join('、'):''].filter(Boolean).join('。').slice(0,240);
   return {viewer:{...viewer},at:now,observed:Number(d.observedAt),task:d.id,stage,run:plan.runId,checklist,
-    plot:{plotId:row.site,min,max,validUntil:null},materials,outputs:outputCells};
+    plot:{plotId:row.site,min,max,validUntil:null},materials,components,outputs:outputCells};
 }
 
 class EngineeringAccess {
@@ -213,7 +219,7 @@ class EngineeringAccess {
       this.powered.delete(key);
       if(start!==undefined&&now-start<=30_000&&!this.cycled.has(key)){
         this.cycled.add(key);
-        if(this.check)this.check.changed=true;
+        if(this.check&&!this.check.sample?.missing.length)this.check.changed=true;
       }
     }
   }
@@ -238,6 +244,7 @@ class EngineeringAccess {
     const excluded=new Set<string>();
     for(const [key,name] of p.outputs){
       const at=corner(key);
+      if(this.check?.sample?.failures.size&&!this.check.sample.failures.has(key))continue;
       if(!at||!['piston','sticky_piston','redstone_lamp'].includes(name)
         ||at.some((v,i)=>Math.abs(v-viewer.at![i]!)>12))continue;
       const [x,y,z]=at;
@@ -248,7 +255,7 @@ class EngineeringAccess {
       let hasSwitch=false,free:string|undefined;
       for(const [dx,dy,dz] of [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,1,0],[0,-1,0]] as const){
         const q:Point=[x+dx,y+dy,z+dz], id=q.join(',');
-        if(!contains(p.plot,q)||p.outputs.has(id))continue;
+        if(!contains(p.plot,q))continue;
         // A front-face control is not a direct power source. Don't nominate
         // that same cell via another output, even one visited earlier.
         const front=delta&&dx===delta[0]&&dy===delta[1]&&dz===delta[2];
@@ -256,18 +263,20 @@ class EngineeringAccess {
         const kind=probe(q);
         if(front){
           excluded.add(id);
+          if(p.outputs.has(id))fronts.push(key+' 朝 '+face+'，伸出面是另一指定输出 '+id);
           if(kind==='button'&&!this.cycled.has(key))fronts.push(key+' 朝 '+face+'，伸出面有按钮 '+id);
           continue;
         }
+        if(p.outputs.has(id))continue;
         if(kind==='button'&&!this.attempted.has(id)){existing.add(id);hasSwitch=true;}
-        if(!dy&&kind==='floor'&&!free)free=id;
+        if(!dy&&kind==='floor'&&(!free||(delta&&dx===-delta[0]&&dy===-delta[1]&&dz===-delta[2])))free=id;
       }
       const seen=this.transitions.get(key);
       if(!hasSwitch&&free&&!this.cycled.has(key)&&(!seen||now-seen>30_000))candidates.push({from:key,to:free});
     }
     for(const id of excluded)existing.delete(id);
     const freeCells=candidates.filter(row=>!excluded.has(row.to));
-    const diagnosis=fronts.length?'活塞 '+fronts.slice(0,2).join('；')+'。伸出面不能直接给该活塞供电，尚不确定是哪路未通过。':'';
+    const diagnosis=fronts.length?'活塞 '+fronts.slice(0,2).join('；')+'。伸出面不能直接给该活塞供电，'+(this.check?.sample?.failures.size?'先修上报缺路。':'尚不确定是哪路未通过。'):'';
     if(passive)return diagnosis||undefined;
     if(!existing.size&&!freeCells.length&&!diagnosis)return;
     return '[调试] '+diagnosis+(diagnosis?'先查侧面或背面供电与伸展空间。仅在有权且确认自建时调整；改动后所有输出须重新通断。':'')
@@ -301,10 +310,15 @@ class EngineeringAccess {
   }
   expireGrant(){this.site=undefined;}
   private refresh?: {project:Project; at:number};
-  private check?: {at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
+  private check?: {sample?:CircuitReading;at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
   reset(){this.invalidate();this.stamp=undefined;this.entry=undefined;}
   // Keep negative results across telemetry refreshes. This key cannot issue
   // building rights: current() and all write paths still require a fresh grant.
+  materialNeeds(viewer:Viewer|undefined,now=Date.now()){
+    const x=this.check;
+    if(!this.context(viewer,now)||!x?.sample||now<x.at||now-x.at>600_000)return [];
+    return x.sample.missing.map(line=>({...line}));
+  }
   private evidenceContext(viewer:Viewer|undefined,now:number){
     const p=this.recent;
     return p&&viewer&&same(p.viewer,viewer)&&now>=p.at?p:undefined;
@@ -324,6 +338,22 @@ class EngineeringAccess {
     return {command:'/mycli guild market '+p.task,
       valid:(v:Viewer|undefined,t:number)=>this.refresh===ticket&&t>=now&&t-now<=5000&&this.stale(steps,v,t)===p};
   }
+  // A range or batch-shape mistake at a contract site must not send the
+  // player back to the unrelated residential permit. It also grants nothing.
+  placementIssue(steps:readonly SkillCall[],viewer:Viewer|undefined,now:number){
+    const p=this.context(viewer,now);
+    if(!p)return;
+    const writes=steps.filter(construction);
+    const cells=writes.flatMap(cellsOf);
+    if(!cells.some(at=>at.every((n,i)=>n>=p.plot.min[i]-1&&n<=p.plot.max[i]+1)))return;
+    const where='千灯纪施工未受理。承包工地 ['+p.plot.min+'] 至 ['+p.plot.max+']。';
+    const invalid=cells.find(at=>!contains(p.plot,at));
+    if(invalid)return where+'落格 ['+invalid+'] 越界。按面偏移核算最终落格，改选场内有支撑的格。住宅查询不能扩大工地。';
+    if(writes.length!==steps.length)
+      return where+'施工单只放明确逐格 build。移动、操作开关或验收请分单，勿把整组混投。';
+    if(writes.some(s=>!explicitPlacement(s,p)))
+      return where+'只接受指定材料、绝对落格、非临时的逐格 build。不可整片、搭垫或代拆。清单 '+[...p.materials].slice(0,12).join('、')+'。';
+  }
   expiredHint(steps:readonly SkillCall[],viewer:Viewer|undefined,now:number){
     const p=this.stale(steps,viewer,now);
     if(p)return '千灯纪施工未受理。承包工地 '+p.plot.plotId+' 需核新授权，见 /mycli guild market '+p.task+'。收到本人本阶段凭证前不施工，不要重复下单。';
@@ -342,7 +372,7 @@ class EngineeringAccess {
       }
       if(s.skill==='use'&&s.outcome==='ok'&&x.changed.target!==false&&/^(?:lever|[a-z_]+_button)$/.test(x.before.target?.name??'')){
         const id=x.at.join(',');
-        if(this.check&&!this.attempted.has(id))this.check.changed=true;
+        if(this.check&&!this.check.sample?.missing.length&&!this.attempted.has(id))this.check.changed=true;
         if(this.attempted.size<64)this.attempted.add(id);
         if(x.before.target?.name.endsWith('_button')&&this.attempted.has(id))this.buttons.add(id);
       }
@@ -350,9 +380,9 @@ class EngineeringAccess {
   }
   private advice(){
     const x=this.check;
-    if(x)return '上次实测通断 '+x.count+'/'+x.total+'。'+(x.count<x.peak?'比此前 '+x.peak+' 路少，需重新调试。':'')
+    if(x)return '上次实测通断 '+x.count+'/'+x.total+'。'+describeCircuit(x.sample)+(x.count<x.peak?'比此前 '+x.peak+' 路少，需重新调试。':'')
       +(x.changed?'已有新操作或通断证据，等复位后到场验一次。':'本轮验收已结束，无待回执。')
-      +'每路都要通电再断电，改线会重置记录。'
+      +'先装齐，最后一次改动会重置全部通断。逐路触发并等复位，再到场验一次。'
       +(this.attempted.size?'已试开关 '+[...this.attempted].slice(-3).join('、')+'，不要照按。':'');
   }
   // A read-only scheduling hold, scoped to this connection, plot and attempt.
@@ -372,6 +402,8 @@ class EngineeringAccess {
   recovery(viewer:Viewer|undefined,now=Date.now()){
     const p=this.context(viewer,now), x=this.check;
     if(!p||!x||x.changed||now<x.at||now-x.at>=600_000||this.pending(now))return;
+    if(x.sample?.missing.length||x.sample?.failures.size)
+      return '上次 '+x.count+'/'+x.total+'，没有待回执。'+describeCircuit(x.sample)+'先修缺件或缺路，改动后全部重新触发复位。不要重报同一验收。';
     const todo=[...p.outputs].filter(([key])=>!this.cycled.has(key));
     const inspect=todo.length>0&&todo.length<p.outputs.size
       ?'尚未目视完整通断 '+todo.map(([key,name])=>name+'@'+key).join('、')+'（可能漏看）。':'';
@@ -451,8 +483,10 @@ class EngineeringAccess {
       const next=Math.abs(now-Number(d.observedAt))<=30_000?siteGrant(d,viewer,now):undefined;
       const prior=this.evidenceContext(viewer,now);
       // Browsing other offers revokes permission but cannot undo a failed check.
-      if(!next && prior && this.check && d.id!==prior.task){this.expireGrant();return;}
+      if(!next && prior && d.id!==prior.task){this.expireGrant();return;}
       if(!prior||!next||prior.task!==next.task||prior.run!==next.run||prior.stage!==next.stage||prior.plot.plotId!==next.plot.plotId||
+        prior.plot.min.join()!==next.plot.min.join()||prior.plot.max.join()!==next.plot.max.join()||
+        prior.components.size!==next.components.size||[...prior.components].some(([k,v])=>next.components.get(k)!==v)||
         prior.outputs.size!==next.outputs.size||[...prior.outputs].some(([k,v])=>next.outputs.get(k)!==v)){
         const ticket=this.entry;
         const expected=next&&ticket&&!ticket.cancelled&&same(ticket.viewer,viewer)&&ticket.id===next.task
@@ -479,16 +513,23 @@ class EngineeringAccess {
       }
       if(!p||p.task!==d.task||p.stage!==d.step||p.plot.plotId!==v?.site
         ||(d.runId!==undefined&&d.runId!==p.run)||(d.subjectUuid!==undefined&&d.subjectUuid!==viewer.ownerUuid)
-        ||Math.abs(now-Number(d.observedAt))>30_000||d.ready!==false||d.reason!=='signal_not_observed'
+        ||Math.abs(now-Number(d.observedAt))>30_000||d.ready!==false||!(d.reason==='signal_not_observed'||d.reason==='missing_components')
         ||typeof count!=='number'||typeof total!=='number'||!Number.isSafeInteger(count)||!Number.isSafeInteger(total)
-        ||count<0||total<=count||total>256){this.invalidate();return;}
+        ||count<0||total<count||count===total&&d.reason!=='missing_components'||total>256){this.invalidate();return;}
+      const identified=d.runId===p.run&&d.subjectUuid===viewer.ownerUuid;
+      const detailed=identified && v ? readCircuit(v,p,d.reason,count,total) : undefined;
+      // Legacy servers are aggregate-only. Only an owner+run bound check may
+      // drive reservations, output-specific repair or a component deficit.
+      if((d.reason==='missing_components'||(identified&&v?.signalOutputs!==undefined))&&!detailed){
+        this.submittedAt=undefined; return;
+      }
       this.submittedAt=undefined;
       const previous=this.check;
       if(this.check&&(count<this.check.count||total!==this.check.total)){
         this.clearCircuit();
       }
-      this.check={at:now,count,total,peak:Math.max(previous?.total===total?previous.peak:0,count),
-        stalled:this.check?.count===count&&this.check.total===total};
+      this.check={at:now,count,total,sample:detailed,peak:Math.max(previous?.total===total?previous.peak:0,count),
+        stalled:this.check?.count===count&&this.check.total===total&&this.check.sample?.signature===detailed?.signature};
     }else if(d.type!=='MC_MARKET_BOARD' && d.type!=='MC_MARKET_SURVEY' && d.type!=='MC_MARKET_ASSESSMENT'){
       // A stage transition, claim or ambiguous change requires a new inspection.
       const p=this.site;
@@ -515,6 +556,14 @@ class EngineeringAccess {
   }
 }
 
+function cellsOf(s:Build):Point[]{
+  if('on' in s)return s.on.flatMap(({at,face})=>{
+    const shift=faceDelta[face];
+    if(!point(at)||!shift)return [];
+    return [[at[0]+shift[0],at[1]+shift[1],at[2]+shift[2]] as Point];
+  });
+  return 'anchors' in s ? s.anchors?.filter(point) as Point[] ?? [] : [];
+}
 function explicitPlacement(s:Build,p:Project) {
   if(s.skill!=='build'||!('material' in s)||s.temporary||!inside(s,p.plot))return false;
   // A shaped build, digging, a project chest and whole blueprints are not
@@ -646,6 +695,10 @@ export class Housing {
         && (/^(?:minecraft:)?(?:torch|soul_torch|ladder|crafting_table|scaffolding)$/.test(first.material)
           || first.temporary && /^(?:minecraft:)?(?:dirt|coarse_dirt|netherrack)$/.test(first.material))
         && ('on' in first ? first.on.length===1 : !first.shape && first.anchors.length===1)) return null;
+    if(projectChest===undefined){
+      const problem=this.engineering.placementIssue(steps,viewer,now);
+      if(problem)return problem;
+    }
     const why=site?'当前承包区 ['+site.plot.min+']至['+site.plot.max+']，只按阶段清单逐格安装，落格、材料和所有步骤需同时符合。':projectRefresh;
     const plot=this.current(viewer,now);
     if (!plot) {

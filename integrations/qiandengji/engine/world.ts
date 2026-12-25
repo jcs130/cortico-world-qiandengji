@@ -52,6 +52,8 @@ import { NativeRpgState } from './native-rpg.ts';
 import {GuildEvidence} from './guild-evidence.ts';
 import {duplicateContractAdvice, guildContractGoal, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
 import {ChatPolicyState} from './chat-policy.ts';
+import { isProtectedCatch } from './catch-policy.ts';
+import { ProtectionReads } from './protection-reads.ts';
 import { parseProtectReply, PROTECTION_CHANNEL } from './agentfriend-protection.ts';
 import { CombatSpells, type CombatSpell } from './combat-spells.ts';
 import { CombatTacticBook } from './combat-tactics.ts';
@@ -164,6 +166,7 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly landings = new TravelLandings();
   private coBuild?:CoBuild;
   private readonly housing = new Housing();
+  private readonly checks = new ProtectionReads();
   private readonly contractRelease = new ContractRelease();
   private readonly villageOrders = new VillageCommissions();
   private readonly stations = new StationRecovery();
@@ -929,6 +932,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (isShopOrder(command)) this.pendingPurchases?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command, this.housingViewer());
     this.villageOrders?.submitted(command,this.housingViewer());
+    if(/^\/mycli\s+(?:guild\s+(?:accept|abandon|claim|submit|cancel)|housing\s+(?!status\b))/iu.test(command))this.checks?.clear();
     this.housing?.engineering?.submitted(command,Date.now(),this.housingViewer?.());
     const invited=invitationTarget(command);
     if(invited){
@@ -1134,6 +1138,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const detail=this.circuitReadout(Date.now(),true);
     return detail?issue+' '+detail:issue;
   }
+  protected extensionReadReplay(command:string){
+    return this.checks?.replay(command,this.housingViewer());
+  }
   protected extensionCommandAdmission(command: string) {
     const gate=this.circuitAdmission(command)??this.travelCycleIssue?.(command)??this.villageOrders?.admission(command,this.housingViewer())
       ??this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
@@ -1143,6 +1150,15 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       ?? (isShopOrder(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
     if (!denied) this.stashMaterials?.dispatch(command);
     return denied;
+  }
+  protected extensionMealExcluded(stack:{name:string;count:number}) {
+    return isProtectedCatch(stack);
+  }
+  protected extensionMaterialNeeds() {
+    const viewer=this.housingViewer();
+    const held=viewer&&this.housing?.engineering?.parkedBrief?.(viewer,
+      (task,run)=>this.projectParked(task,run,viewer.worldKey,Date.now()));
+    return !held&&viewer ? this.housing?.engineering?.materialNeeds?.(viewer) ?? [] : [];
   }
   protected extensionMaterialStock() {
     const view=this.housingViewer();
@@ -2823,6 +2839,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       }
       if(packet.channel===PROTECTION_CHANNEL){
         if(generation===this.connectionGeneration){
+          this.checks?.observe(packet.channel,packet.data,this.housingViewer());
           this.publicStructureDenial(packet.data);
           this.coBuildHere()?.observePayload(packet.channel,packet.data);
         }
@@ -2843,6 +2860,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     super.onTaskReport(denied?{...report,text:stationAdvice+'\n'+report.text}:report);
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
       && report.steps){
+      if(report.steps.some(s=>s.outcome==='ok'&&['build','dig','excavate','level','use'].includes(s.skill??'')))this.checks?.clear();
       this.housing?.engineering?.changed(report.steps,this.housingViewer(),Date.now());
       if(report.kind==='done'&&report.steps.some(s=>s.skill==='goto'))this.checkSurveyArrival();
     }
