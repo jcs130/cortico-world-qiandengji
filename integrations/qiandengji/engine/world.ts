@@ -11,6 +11,7 @@ import { stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stas
 import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchases.ts';
 import { TrialEquipment } from './trial-equipment.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
+import { RepairLookup, findHelp, type SupplyRead } from './stash-find.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL, housingLessonIssue, type CircuitProbe } from './housing.ts';
 import { Vec3 } from 'vec3';
@@ -171,6 +172,7 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly villageOrders = new VillageCommissions();
   private readonly stations = new StationRecovery();
   private readonly stashMaterials = new StashMaterials();
+  private readonly repairLookup = new RepairLookup();
   private readonly pendingPurchases = new PendingPurchases();
   private readonly trialEquipment = new TrialEquipment();
   private trialGearCue(command=''){
@@ -673,11 +675,72 @@ protected readonly trialSearch = new TrialSearchState();
   }
   private projectParked(task:string,run:string,world:string,now:number){
     const scope=attemptScope(world,'contract',task,run);
-    return this.goalTable().list.some(goal=>{
-      if(!guildContractGoal(goal)||goal.evidenceScope&&goal.evidenceScope!==scope)return false;
-      if(goal.status!=='paused'&&goal.status!=='blocked'&&!this.housing?.engineering?.stalledCircuit?.(this.housingViewer(),now))return false;
-      return (goal.evidenceScope??this.progressHere()?.contractIdentity(goal,now))===scope;
-    });
+    const matching=this.projectGoals(scope,now);
+    if(!matching.length)return false;
+    if(matching.every(g=>g.status==='paused'))return true;
+    if(matching.some(g=>g.status!=='paused'&&g.status!=='blocked')&&
+        !this.housing?.engineering?.stalledCircuit?.(this.housingViewer(),now))return false;
+    // A blocked goal is still the same attempt. Only fresh material evidence
+    // can reveal a repair option here. Never reopen a deliberately paused goal.
+    return this.repairLead(now)?.scope!==scope;
+  }
+  private projectGoals(scope:string,now:number){
+    return this.goalTable().list.filter(goal=>guildContractGoal(goal)&&
+      (goal.evidenceScope??this.progressHere()?.contractIdentity(goal,now))===scope);
+  }
+  private supplyContext(now:number){
+    const view=this.housingViewer(),bot=this.bridge?.bot;
+    if(!view||!bot||this.shuttingDown||bot.currentWindow||this.bridge?.invSynced!==true)return;
+    const input=this.housing?.engineering?.repairSupply?.(view,now);
+    if(!input)return;
+    const scope=attemptScope(view.worldKey,'contract',input.task,input.run);
+    if(!this.projectGoals(scope,now).some(g=>g.status!=='paused'))return;
+    const carried=bot.inventory?.items?.().some(i=>i.name===input.item&&i.count>0);
+    if(carried===undefined)return;
+    const key=JSON.stringify([view.connection,view.revision,view.ownerUuid,scope,input.stage,input.item]);
+    return {view,scope,bot,carried,key,item:input.item};
+  }
+  private repairLead(now:number){
+    const ctx=this.supplyContext(now);
+    return ctx&&(ctx.carried||this.stashMaterials?.hasCandidate?.(ctx.view,ctx.item,now))?ctx:undefined;
+  }
+  private repairStock(event:'site'|'receipt'|'help',text=''){
+    if(!this.repairLookup||this.shuttingDown)return;
+    const now=Date.now(),ctx=this.supplyContext(now);
+    if(!ctx||ctx.carried||ctx.bot._client?.state!=='play')return;
+    const {key,bot}=ctx;
+    if(event!=='site'&&key!==this.repairLookup.pendingKey())return;
+    const current=()=>{
+      const here=this.supplyContext(Date.now());
+      return here&&!here.carried&&here.key===key&&here.bot===bot&&bot._client?.state==='play'?here:undefined;
+    };
+    const plan=()=>{
+      const h=current();
+      if(h)return this.stashMaterials.lookup(h.view,h.item,Date.now());
+    };
+    const unavailable=()=>this.diag.write({lane:'link',event:'repair-stock-unavailable',
+      msg:'Personal page unconfirmed. No automatic retry or transfer.'});
+    const ports={
+      plan,
+      help:(signal:AbortSignal)=>{
+        if(!this.canReadAtSpawn(findHelp.slice(1)))return;
+        void withCommandPacing(bot,signal,()=>{
+          if(!signal.aborted&&current())bot.chat(findHelp);
+        },5000).catch(unavailable);
+      },
+      send:(read:SupplyRead,signal:AbortSignal)=>{
+        const wire=read.query==='storage.find'?'find minecraft:'+ctx.item+' --json':'list '+read.arguments[0];
+        if(!this.canReadAtSpawn('mycli arena stash '+wire))return;
+        // Let the index reply leave the serial query lane before opening a page.
+        queueMicrotask(()=>{
+          const latest=plan();
+          if(signal.aborted||read.query!==latest?.query||latest.arguments[0]!==read.arguments[0])return;
+          void this.queryServer(read,signal).catch(unavailable);
+        });
+      },
+    };
+    if(event==='site')this.repairLookup.begin(key,now,ports);
+    else this.repairLookup.advance(event==='help'?text:'storage.find',now,ports);
   }
   protected extensionGoalDeferral(goal:ContractGoal,now:number){
     if(!guildContractGoal(goal))return;
@@ -687,7 +750,7 @@ protected readonly trialSearch = new TrialSearchState();
     if(!hold)return;
     const scope=attemptScope(viewer.worldKey,'contract',hold.task,hold.run);
     if(goal.evidenceScope&&goal.evidenceScope!==scope)return;
-    if(this.progressHere()?.contractIdentity(goal,now)===scope)return hold.reason;
+    if(this.progressHere()?.contractIdentity(goal,now)===scope&&this.repairLead(now)?.scope!==scope)return hold.reason;
   }
   protected extensionGoalRefresh(goal:ContractGoal & {slot:number;revision?:number;status?:string;recheckHold?:boolean},now:number):
       {key:string;read:()=>Promise<unknown>}|undefined{
@@ -804,7 +867,20 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       ? this.reservedGoalMaterials() : [];
   }
   private checkStore(command: string) {
-    return storeAdmission(command, () => this.materialReservations(), this.bridge?.bot);
+    return storeAdmission(command, () => {
+      const rows=this.materialReservations();
+      const view=this.housingViewer(),bot=this.bridge?.bot;
+      const tools=this.housing?.engineering?.repairKit?.(view)??[];
+      if(!view||!bot||!tools.length||this.housing.engineering.parkedBrief(view,
+        (task,run)=>this.projectParked(task,run,view.worldKey,Date.now())))return rows;
+      // A possible replacement control is not another missing component.
+      // Protect one only while physically carried during this exact repair.
+      const extra=tools.flatMap(item=>{
+        const carried=bot.inventory?.items?.().reduce((n,i)=>n+(i.name===item?i.count:0),0);
+        return carried&&!rows.some((r:{item:string;reserved:number})=>r.item===item&&r.reserved>0)?[{item,required:1,reserved:1,carried}]:[];
+      });
+      return [...rows,...extra];
+    },this.bridge?.bot);
   }
   private readonly trialRetry=new TrialRetry();
   private retryTargets(){
@@ -1117,14 +1193,20 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         bot.health<=Math.max(8,combatHealthCap(bot)*0.3)) return null;
     return this.landings?.cycleIssue?.(command,this.housingViewer?.()) ?? null;
   }
+  protected extensionProjectDecision(){
+    const now=Date.now(),v=this.housingViewer(),g=this.housing?.engineering;
+    if(!v||!g||g.parkedBrief?.(v,(task,run)=>this.projectParked(task,run,v.worldKey,now),now))return;
+    return this.circuitRepair(now)??g.localInspection?.(v,now);
+  }
   private circuitRepair(now:number){
     const bot=this.bridge?.bot;
     const survey=(extensionApi as {visibleCircuitSurvey?:(bot:Bot,area:Parameters<CircuitProbe>[0])=>ReturnType<CircuitProbe>}).visibleCircuitSurvey;
     if(!bot||typeof survey!=='function')return;
-    return this.housing?.engineering?.repairHint?.(this.housingViewer(),now,area=>survey(bot,area),item=>{
-      if(bot.currentWindow)return;
+    const viewer=this.housingViewer();
+    return this.housing?.engineering?.repairHint?.(viewer,now,area=>survey(bot,area),item=>{
+      if(bot.currentWindow||this.bridge?.invSynced===false)return;
       return bot.inventory?.items?.().reduce((n,i)=>n+(i.name===item?i.count:0),0);
-    });
+    },item=>this.stashMaterials?.retrieval?.(viewer,item,now));
   }
   private circuitReadout(sampledAt:number,passive:boolean){
     const bot=this.bridge?.bot,viewer=this.housingViewer();
@@ -1237,6 +1319,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         return;
       }
       this.stashMaterials?.terminal(receipt, view, bot?.username);
+      if(record(receipt)&&receipt.query==='storage.find'&&receipt.phase==='replied')this.repairStock('receipt');
       const display=record(receipt)&&presentCensus(text,receipt);
       if(display){
         args[1]=display.text;
@@ -2307,6 +2390,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
   }
   protected override extensionServerFeedback(text: string): void {
+    if(text.startsWith('MC_CLI_HELP '))this.repairStock('help',text);
     this.noteRescueCallout?.(text);
     // Only a trusted reply to a recent locate tp may close that route.
     // The server's cooldown does not apply to independent travel or reads.
@@ -2768,6 +2852,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.examPage = undefined;
     this.pendingPurchases?.clear();
     this.trialEquipment?.clear();
+    this.repairLookup?.clear();
     this.stashMaterials?.clear();
     this.contractRelease?.reset();
     this.villageOrders?.reset();
@@ -2779,6 +2864,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.peerPoses?.reset();
     this.pendingPurchases?.clear();
     this.trialEquipment?.clear();
+    this.repairLookup?.clear();
     this.stashMaterials?.clear();
     this.housing?.clear();
     this.voiceBindings?.close();
@@ -2865,7 +2951,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     bot._client.on('custom_payload',(packet:{channel?:unknown;data?:unknown})=>{
       if (this.shuttingDown || this.bridge?.bot !== bot) return;
       if(packet.channel===MARKET_CHANNEL){
-        if(generation===this.connectionGeneration)this.housing.engineering.observe(packet.channel,packet.data,this.housingViewer());
+        if(generation===this.connectionGeneration){
+          const read=this.housing.engineering.observe(packet.channel,packet.data,this.housingViewer());
+          if(read&&this.canReadAtSpawn(read.command.slice(1)))this.scheduleEngineeringRead(bot,read);
+          if(!read)this.repairStock('site');
+        }
         return;
       }
       if(packet.channel===PROTECTION_CHANNEL){

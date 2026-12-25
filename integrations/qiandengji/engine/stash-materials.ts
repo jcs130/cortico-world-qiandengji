@@ -1,3 +1,4 @@
+import { findKey,readFind } from './stash-find.ts';
 import type { MinecraftBot as Bot } from 'agent-mc-world/extension';
 
 type Reservation = { item: string; reserved: number; required: number; carried: number };
@@ -6,7 +7,7 @@ type Stock = { item: string; count: number; source: string; checkedAt: number };
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const store = /^\/(?:agentfriend:)?mycli\s+(?:inventory|背包)\s+store(?:\s|$)/i;
 const put = /^\/(?:agentfriend:)?mycli\s+(?:arena|试炼)\s+(?:stash|储物)\s+(putslot|put)\s+(\S+)\s+(\+?\d+)$/i;
-const stashWrite = /^\/(?:agentfriend:)?mycli\s+(?:(?:arena|试炼)\s+(?:stash|储物)(?!\s+(?:list|summary|inventory)\b)|(?:inventory|背包)\s+tidy\s+stash|(?:arena|trade)\s+recycle\s+sell)(?:\s|$)/i;
+const stashWrite = /^\/(?:agentfriend:)?mycli\s+(?:(?:arena|试炼)\s+(?:stash|储物)(?!\s+(?:list|summary|inventory|find)\b)|(?:inventory|背包)\s+tidy\s+stash|(?:arena|trade)\s+recycle\s+sell)(?:\s|$)/i;
 const read = /(?:^|\s)(?:--dry-run|--help|-h)(?:\s|$)/;
 const plainId = (id: string) => id.replace(/^minecraft:/, '');
 
@@ -60,12 +61,15 @@ export class StashMaterials {
   private viewer?: Viewer;
   private readonly pages = new Map<number, { checkedAt: number; stock: Stock[]; exam?:string }>();
   private readonly deposits = new Map<string, number>();
+  // Only locations. Matching a base ID is not proof the item is usable.
+  private readonly locations=new Map<string,{checkedAt:number;pages:readonly number[]}>();
   private invalidatedAt = -Infinity;
 
   clear() {
     this.viewer = undefined;
     this.pages.clear();
     this.deposits.clear();
+    this.locations.clear();
     this.invalidatedAt = -Infinity;
   }
 
@@ -80,7 +84,7 @@ export class StashMaterials {
   }
 
   private invalidate(now: number) {
-    this.pages.clear();
+    this.pages.clear();this.locations.clear();
     this.invalidatedAt = now;
   }
 
@@ -115,8 +119,27 @@ export class StashMaterials {
   }
 
   terminal(receipt: unknown, view: Viewer | undefined, username?: string, exam?:string) {
-    if (!object(receipt) || receipt.query !== 'storage.stash' || !view || !username || receipt.username !== username
+    if (!object(receipt) || !view || !username || receipt.username !== username
       || !this.bind(view) || !Array.isArray(receipt.arguments)) return;
+    if(receipt.query==='storage.find'){
+      const item=findKey(receipt.arguments);
+      if(!item||receipt.phase!=='replied'||receipt.outcomeUnknown!==false||typeof receipt.sentAtMs!=='number'
+        ||receipt.sentAtMs<=this.invalidatedAt||typeof receipt.endedAt!=='string'||!object(receipt.reply)
+        ||receipt.reply.ok!==true||receipt.reply.dataTruncated)return;
+      const checkedAt=Date.parse(receipt.endedAt);
+      if(!Number.isFinite(checkedAt)||checkedAt<receipt.sentAtMs)return;
+      const d=readFind(receipt.reply.data,view.ownerUuid,item,checkedAt);
+      if(!d||(this.locations.get(item)?.checkedAt??0)>checkedAt)return;
+      // Remove stale page evidence only for the requested item. Never
+      // promote a page index to a quantity or a withdrawable slot.
+      for(const sample of this.pages.values())if(sample.checkedAt<checkedAt)
+        sample.stock=sample.stock.filter(s=>s.item!==item);
+      this.locations.delete(item);
+      this.locations.set(item,{checkedAt,pages:d.pages});
+      if(this.locations.size>32)this.locations.delete(this.locations.keys().next().value!);
+      return;
+    }
+    if(receipt.query!=='storage.stash')return;
     const page = Number(receipt.arguments[0]);
     if (!Number.isInteger(page) || page < 1 || page > 10) return;
     this.pages.delete(page);
@@ -134,6 +157,10 @@ export class StashMaterials {
         || typeof row.slot !== 'number' || !Number.isInteger(row.slot) || Math.ceil(row.slot / 54) !== page || slots.has(row.slot)
         || typeof row.count !== 'number' || !Number.isSafeInteger(row.count) || row.count < 1) return;
       slots.add(row.slot);
+      // Keep named or enchanted items in the original readout, not in the
+      // list of ordinary construction materials offered for withdrawal.
+      if(row.displayName!=null||row.enchantments!=null||row.tier!=null||
+        (this.locations.get(plainId(row.id))?.checkedAt??0)>checkedAt)continue;
       stock.push({ item: plainId(row.id), count: row.count, checkedAt,
         source: `个人箱第${page}页 · /mycli arena stash take ${row.slot} <数量1–${Math.min(row.count, 64)}>` });
     }
@@ -157,11 +184,54 @@ export class StashMaterials {
     return this.pages.has(page);
   }
 
+  private index(view:Viewer|undefined,item:string,now:number){
+    if(!view||!this.bind(view))return;
+    const record=this.locations.get(item);
+    if(record&&now>=record.checkedAt&&now-record.checkedAt<60_000)return record;
+  }
+
+  // Page checks are deduped by actual terminal evidence. Unconfirmed
+  // delivery of a passive lookup is never grounds for an automatic retry.
+  hasCandidate(view:Viewer,item:string,now:number){
+    return this.stock(view,now).some(s=>s.item===item&&s.count>0);
+  }
+  lookup(view:Viewer,item:string,now:number){
+    const index=this.index(view,item,now);
+    if(this.hasCandidate(view,item,now))return;
+    if(index){
+      const page=index.pages.find(p=>(this.pages.get(p)?.checkedAt??0)<index.checkedAt);
+      if(page)return {query:'storage.stash',arguments:[String(page)]};
+      return;
+    }
+    return {query:'storage.find',arguments:[item]};
+  }
+
+  retrieval(view:Viewer|undefined,item:string,now=Date.now()){
+    if(!view)return;
+    const line=this.stock(view,now).find(s=>s.item===item);
+    if(line)return line.source.replace(/<数量1–\d+>/u,'1')+'，候选，核槽及物品组件，取后看随身增量。';
+    const index=this.index(view,item,now);
+    if(!index?.pages.length&&index)return '上次个人箱未找到 '+item+'，可查配方。';
+    if(index){
+      const read=this.lookup(view,item,now);
+      return read?'查 storage.stash '+JSON.stringify(read.arguments)+' 核同 ID 物品和全局槽。'
+        :'同 ID 页已核，未见可直接用的普通材料，勿盲取改名道具。';
+    }
+    const deposited=this.deposits.get(item);
+    const lead=deposited!==undefined&&now>=deposited&&now-deposited<600_000?'曾入个人箱，':'';
+    return lead+'查 storage.find ["'+item+'"] 定位，再查对应 storage.stash 页；老服用 storage.overview。';
+  }
+
   hint(view: Viewer | undefined, goals: readonly Reservation[], now = Date.now()) {
     if (!view || !goals.length) return '';
     const stock = this.stock(view, now);
     const short = goals.filter(g => g.carried < g.required);
     if (!short.length) return '';
+    const located=short.find(row=>{
+      const item=plainId(row.item);
+      return this.index(view,item,now)&&!stock.some(s=>s.item===item);
+    });
+    if(located)return this.retrieval(view,plainId(located.item),now)??'';
     if (this.pages.size) {
       const available = short.flatMap(g => {
         const hits = stock.filter(s => s.item === plainId(g.item));

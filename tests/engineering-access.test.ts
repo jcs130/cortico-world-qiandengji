@@ -422,6 +422,97 @@ describe('bound signal and supplies from the private market receipt',()=>{
       {at:'-7,65,9',material:'PISTON',seenOff:true,seenOn:false,verified:false,reason:'missing_on'}]};
   const response={...signal,sequence:2,type:'MC_MARKET_CHECK',ready:false,reason:'missing_components',
     task:'tm_demo',runId:'run-12',step:1,subjectUuid:viewer.ownerUuid,evidence};
+  const checkFirst=(h:Housing,d:unknown=response,send=true)=>{
+    if(send)h.engineering.submitted('/mycli guild verify',now-100,viewer);
+    return h.engineering.observe(MARKET_CHANNEL,Buffer.from(JSON.stringify(d)),viewer,now);
+  };
+  it('rejoins a fresh self check received before the site detail, without conferring any write authority',()=>{
+    const h=new Housing(),g=h.engineering;
+    const readOnly=checkFirst(h);
+    expect(readOnly?.command).toBe('/mycli guild market tm_demo');
+    expect(readOnly?.valid(viewer,now+1)).toBe(true);
+    expect(readOnly?.valid({...viewer,connection:2},now+1)).toBe(false);
+    expect(readOnly?.valid(viewer,now+5001)).toBe(false);
+    expect(g.current(viewer,now)).toBeUndefined();
+    expect(g.materialNeeds(viewer,now)).toEqual([]);
+    read(h,{...site,sequence:3});
+    expect(readOnly?.valid(viewer,now)).toBe(false);
+    expect(g.current(viewer,now)?.task).toBe('tm_demo');
+    expect(g.materialNeeds(viewer,now)).toEqual([{item:'redstone',need:2}]);
+    expect(g.verificationIssue('/mycli guild verify',viewer,now)).toContain('本次未重复验收');
+    expect(g.recovery(viewer,now)).toContain('1/2');
+    expect(checkFirst(h,{...response,sequence:4})).toBeUndefined();
+    expect(g.current(viewer,now)).toBeUndefined();
+  });
+  it('never auto-fetches on unsolicited, stale, summarized, unrelated or malformed evidence',()=>{
+    for(const bad of [{summaryOnly:true},{subjectUuid:signal.sessionId},{observedAt:now-31000},{step:0},
+      {task:'tm_x claim'},{runId:null},{evidence:{...evidence,signalOutputs:undefined}},{reason:'not_at_site'},{ready:true}]){
+      const h=new Housing();
+      expect(checkFirst(h,{...response,...bad})).toBeUndefined();
+      read(h,{...site,sequence:3});
+      expect(h.engineering.materialNeeds(viewer,now)).toEqual([]);
+    }
+    const h=new Housing();
+    expect(checkFirst(h,response,false)).toBeUndefined();
+    read(h,{...site,sequence:3});
+    expect(h.engineering.materialNeeds(viewer,now)).toEqual([]);
+  });
+  it('cancels pending reads across transitions and rejects stale or wrong-run detail joins',()=>{
+    for(const event of ['change','reset','claim','timeout','bad','action']){
+      const h=new Housing(),g=h.engineering,t=checkFirst(h);
+      expect(t).toBeDefined();
+      if(event==='reset')g.reset();
+      if(event==='claim')g.submitted('/mycli guild claim',now,viewer);
+      if(event==='action')read(h,{...signal,type:'MC_MARKET_ACTION',sequence:3});
+      if(event==='bad')g.observe(MARKET_CHANNEL,Buffer.from('{'),viewer,now);
+      const d=event==='change'?{...site,construction:{...site.construction,runId:'other'}}:site;
+      const at=event==='timeout'?now+31000:now;
+      g.observe(MARKET_CHANNEL,Buffer.from(JSON.stringify({...d,sequence:4,observedAt:at})),viewer,at);
+      expect(t!.valid(viewer,at)).toBe(false);
+      expect(g.materialNeeds(viewer,at)).toEqual([]);
+    }
+  });
+  it('preserves a controller on a stalled output and does not send the actor to lay excess wire',()=>{
+    const h=new Housing(),g=h.engineering;
+    const near={...viewer,at:[-9,65,9] as const};
+    const observe=()=>({fragileDust:[[-7,66,9] as const],wireSites:[[-10,64,5] as const],switches:[],
+      controls:[{ref:[-7,65,9] as const,at:[-6,65,9] as const,face:'east' as const,back:false}]});
+    const sufficient={...response,reason:'signal_not_observed',evidence:{...evidence,
+      added:{REDSTONE_WIRE:10,PISTON:2},missingComponents:{}}};
+    read(h,site);
+    read(h,sufficient);
+    expect(g.repairKit(viewer,now)).toEqual(['stone_button']);
+    expect(g.materialNeeds(viewer,now)).toEqual([]);
+    expect(g.repairKit({...near,connection:12},now)).toEqual([]);
+    expect(g.repairKit(viewer,now+600_001)).toEqual([]);
+    read(h,{...site,sequence:3});
+    expect(g.repairSupply(near,now)).toMatchObject({item:'stone_button',measuredAt:now});
+    expect(g.repairSupply({...near,at:[60,65,13]},now)).toBeUndefined();
+    expect(g.repairSupply({...near,revision:22},now)).toBeUndefined();
+    expect(g.repairSupply(near,now+90_000)).toBeUndefined();
+    const zero=g.repairHint(near,now,observe,()=>0,()=> 'read correct item page');
+    expect(zero).toContain('read correct item page');
+    expect(zero).not.toContain('build material:"redstone"');
+    expect(zero).toContain('缺通电');
+    expect(zero).toContain('[-6,65,9]');
+    const ready=g.repairHint(near,now,observe,()=>1);
+    expect(ready).toContain('on:[{"at":[-7,65,9],"face":"east"}]');
+    expect(ready).not.toContain('anchors:');
+    g.visibleEdge(near,now+1,[-7,65,8],'piston',false,true);
+    g.visibleEdge(near,now+2,[-7,65,8],'piston',true,false);
+    expect(g.verificationIssue('/mycli guild verify',near,now+3)).toContain('本次未重复验收');
+    g.visibleEdge(near,now+4,[-7,65,9],'piston',false,true);
+    g.visibleEdge(near,now+5,[-7,65,9],'piston',true,false);
+    expect(g.repairKit(near,now+6)).toEqual([]);
+    expect(g.verificationIssue('/mycli guild verify',near,now+6)).toBeUndefined();
+  });
+  it('never counts toggling an existing wire as a placement or a new verification opportunity',()=>{
+    const h=new Housing(),g=h.engineering;read(h,site);read(h,response);
+    g.changed([{skill:'use',outcome:'ok',observedEffect:{at:[-8,65,8],before:{target:{name:'redstone_wire'}},
+      changed:{target:true}}}],viewer,now+5);
+    expect(g.recovery(viewer,now+6)).toContain('redstone×2');
+    expect(g.verificationIssue('/mycli guild verify',viewer,now+7)).toContain('本次未重复验收');
+  });
   it('joins a verified site deficit to carried items and safe separate placement candidates, never awarding credit',()=>{
     const h=new Housing(),g=h.engineering; read(h,site);read(h,response);
     const near={...viewer,at:[-9,65,9] as const};

@@ -204,6 +204,26 @@ class EngineeringAccess {
   private buttons=new Set<string>();
   private powered=new Map<string,number>();
   private cycled=new Set<string>();
+  /** One unresolved self-check per connection. Kept only to join an
+   * in-flight DETAIL. Neither a summary nor this cache is a site grant. */
+  private awaiting?:{viewer:Viewer;at:number;packet:Row};
+  private lastDetailRead?:{viewer:Viewer;at:number};
+  private joinRead(d:Row,viewer:Viewer,now:number){
+    const v=d.evidence as Row|undefined;
+    if(d.subjectUuid!==viewer.ownerUuid||!uuid.test(viewer.ownerUuid)||d.summaryOnly===true||d.ready!==false
+      ||(d.reason!=='missing_components'&&d.reason!=='signal_not_observed')
+      ||!name(d.task)||!/^tm_[a-z0-9_]+$/.test(d.task)||!name(d.runId)
+      ||!Number.isSafeInteger(d.step)||Number(d.step)<1||!name(v?.site)
+      ||!Array.isArray(v?.signalOutputs)||!v.signalOutputs.length||v.signalOutputs.length>8
+      ||v.signalOutputs.length!==v.signalOutputsRequired||!Number.isSafeInteger(v.signalOutputsVerified)
+      ||Number(v.signalOutputsVerified)<0||Number(v.signalOutputsVerified)>v.signalOutputs.length)return;
+    const last=this.lastDetailRead;
+    if(last&&same(viewer,last.viewer)&&now-last.at<15_000)return;
+    const ticket=this.awaiting={viewer:{...viewer},at:now,packet:d};
+    this.lastDetailRead={viewer:ticket.viewer,at:now};
+    return {command:'/mycli guild market '+d.task,valid:(current:Viewer|undefined,at:number)=>
+      this.awaiting===ticket&&!!current&&same(current,ticket.viewer)&&at>=now&&at-now<=5000&&!this.current(current,at)};
+  }
   private submittedAt?:number;
   private sentBy?:Viewer;
   private clearCircuit(){
@@ -226,7 +246,8 @@ class EngineeringAccess {
       this.powered.delete(key);
       if(start!==undefined&&now-start<=30_000&&!this.cycled.has(key)){
         this.cycled.add(key);
-        if(this.check&&!this.check.sample?.missing.length)this.check.changed=true;
+        const reading=this.check?.sample;
+        if(this.check&&!reading?.missing.length&&(!reading?.failures.size||reading.failures.has(key)))this.check.changed=true;
       }
     }
   }
@@ -353,7 +374,26 @@ class EngineeringAccess {
   }
   // Only corroborated server readings describe deficits. Sight supplies
   // candidates, never component credit, passage or a new building permit.
-  repairHint(viewer:Viewer|undefined,now:number,read:CircuitProbe,stock?:(item:string)=>number|undefined){
+  // A potential test control is a tool to keep, not a missing component
+  // asserted by the server. Never debit inventory or fabricate a requirement.
+  repairKit(viewer:Viewer|undefined,now=Date.now()){
+    const p=this.context(viewer,now),x=this.check;
+    if(!p||!p.materials.has('stone_button')||!x?.sample||now<x.at||now-x.at>=600_000)return [];
+    for(const [ref,fault] of x.sample.failures)
+      if(fault==='missing_on'&&!this.cycled.has(ref)&&!this.powered.has(ref))return ['stone_button'];
+    return [];
+  }
+  // Never reconstruct a bill from goal prose. The fresh grant and the most
+  // recent compatible site reading must refer to the same attempt.
+  repairSupply(viewer:Viewer|undefined,now:number){
+    const p=this.current(viewer,now),at=viewer?.at,check=this.check;
+    if(!p||!at||!check||check.changed||this.pending(now)||
+      at.some((v,i)=>v<p.plot.min[i]!-12||v>p.plot.max[i]!+12))return;
+    const [item]=this.repairKit(viewer,now);
+    if(item)return {task:p.task,run:p.run,stage:p.stage,item,measuredAt:check.at};
+  }
+  repairHint(viewer:Viewer|undefined,now:number,read:CircuitProbe,stock?:(item:string)=>number|undefined,
+    supply?:(item:string)=>string|undefined){
     const p=this.current(viewer,now),at=viewer?.at,x=this.check;
     if(!p||!at||!p.outputs.size||this.pending(now)||at.some((v,i)=>v<p.plot.min[i]!-12||v>p.plot.max[i]!+12))return;
     const last=x?.sample&&now>=x.at&&now-x.at<600_000?x.sample:undefined;
@@ -365,25 +405,37 @@ class EngineeringAccess {
     const missing=last?.missing.find(m=>m.item==='redstone')?.need??0;
     const wires=p.materials.has('redstone_wire')||p.materials.has('redstone');
     const fragile=wires?survey.fragileDust.filter(insidePlot):[];
-    const count=missing+fragile.length;
+    // An already-counted line over an extending piston is fragile. Existing
+    // surplus on the same check can cover that loss. Do not suggest laying
+    // spare wires indefinitely after all component counts are satisfied.
+    const count=missing+Math.max(0,fragile.length-(last?.wireSurplus??0));
+    if(last?.partsComplete&&last.failures.size&&!count)
+      tips.push('验收材料数量足，缺的是通断，勿重复铺线或按已通过的按钮');
     if(wires&&count){
       const available=stock?.('redstone');
-      if(missing)tips.push('上次工地缺线×'+missing+(available===undefined?'':'，背包红石粉×'+available));
-      if(fragile.length)tips.push('活塞顶线 '+fragile.slice(0,2).map(c=>'['+c+']').join('、')+' 伸出易掉，另备'+fragile.length+'处固定支撑');
+      if(missing)tips.push('上次工地缺线×'+missing+(available===undefined?'':'，背包红石粉×'+available)+'；点已有线不算补线');
+      if(available===0&&supply){const source=supply('redstone');if(source)tips.push(source);}
+      if(fragile.length)tips.push('活塞顶线 '+fragile.slice(0,2).map(c=>'['+c+']').join('、')+' 伸出易掉，另备'+(count-missing)+'处固定支撑');
       const anchors=survey.wireSites.filter(c=>insidePlot(c)&&!p.outputs.has(c.join(','))&&c.join()!==at.join())
         .sort((a,b)=>distance2(a,at)-distance2(b,at)).slice(0,Math.min(3,count));
       if(anchors.length&&available!==0)tips.push('可见稳固空位，可单独 build material:"redstone" anchors:'+JSON.stringify(anchors)+'，勿混入输出格');
     }
     if(last?.failures.size&&p.materials.has('stone_button')){
-      const needsOn=(ref:Point)=>last.failures.get(ref.join())==='missing_on'&&!this.cycled.has(ref.join())
-        &&!this.powered.has(ref.join());
-      const free=survey.switches.find(s=>needsOn(s.ref)&&insidePlot(s.at)&&!this.attempted.has(s.at.join()));
-      const side=survey.controls.find(c=>needsOn(c.ref)&&insidePlot(c.at)&&!this.attempted.has(c.at.join()));
+      const needsOn=(key:string)=>last.failures.get(key)==='missing_on'&&!this.cycled.has(key)
+        &&!this.powered.has(key);
+      const free=survey.switches.find(s=>needsOn(s.ref.join())&&insidePlot(s.at)&&!this.attempted.has(s.at.join()));
+      const side=survey.controls.find(c=>needsOn(c.ref.join())&&insidePlot(c.at)&&!this.attempted.has(c.at.join()));
       if(free)tips.push('['+free.ref+']缺通电，相邻按钮 ['+free.at+'] 可试，连接待证');
-      if(side){
+      if(side&&!free){
         const available=stock?.('stone_button');
-        tips.push('['+side.ref+']缺通电，'+(available===0?'需另备一个控制按钮':(available===undefined?'':'背包按钮×'+available+'，')+
+        const source=available===0?supply?.('stone_button'):undefined;
+        tips.unshift('['+side.ref+']缺通电，侧位 ['+side.at+']。'+(available===0?'先备石按钮×1。'+(source??'可查个人箱或按配方用石头合成'):
+          (available===undefined?'':'背包按钮×'+available+'，')+
           '可单独 build material:"stone_button" on:'+JSON.stringify([{at:side.ref,face:side.face}])+'，装好后 use at:['+side.at+']'));
+      }
+      if(!side&&!free&&this.repairKit(viewer,now).length){
+        const cell=[...last.failures].find(([ref,reason])=>reason==='missing_on'&&needsOn(ref));
+        if(cell)tips.unshift('['+cell[0]+']缺通电，换位置看该输出侧面/背面，正面留出伸展格');
       }
     }
     if(tips.length)return '[工地实查] '+tips.join('。')+'。最后一次改动后各路都要重新触发并等复位，以验收为准。';
@@ -391,7 +443,7 @@ class EngineeringAccess {
   expireGrant(){this.site=undefined;}
   private refresh?: {project:Project; at:number};
   private check?: {sample?:CircuitReading;at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
-  reset(){this.invalidate();this.stamp=undefined;this.entry=undefined;}
+  reset(){this.invalidate();this.lastDetailRead=undefined;this.stamp=undefined;this.entry=undefined;}
   // Keep negative results across telemetry refreshes. This key cannot issue
   // building rights: current() and all write paths still require a fresh grant.
   materialNeeds(viewer:Viewer|undefined,now=Date.now()){
@@ -490,6 +542,14 @@ class EngineeringAccess {
     return '上轮验收已结束 '+x.count+'/'+x.total+'，没有待回执。'+inspect+
       '换侧面查供电和伸展空间，未获施工授权不改线。暂不可解就保留委托，先做另一件能收尾的事，不原地等。';
   }
+  localInspection(viewer:Viewer|undefined,now:number){
+    const project=this.context(viewer,now),at=viewer?.at;
+    if(!project||!project.outputs.size||!at||this.pending(now)||
+      at.some((n,i)=>n<project.plot.min[i]!-12||n>project.plot.max[i]!+12))return;
+    if(!this.current(viewer,now))
+      return '施工授权待刷新：/mycli guild market '+project.task+'。guild status 和 protect place 不能代替工地详情。';
+    return this.recovery(viewer,now);
+  }
   private pending(now:number){
     return this.submittedAt!==undefined&&now>=this.submittedAt&&now-this.submittedAt<12_000;
   }
@@ -533,25 +593,28 @@ class EngineeringAccess {
       return '本次未重复验收。'+this.advice()+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
   }
   submitted(command:string,now=Date.now(),viewer?:Viewer){
-    if(/^\/mycli\s+guild\s+verify\b/iu.test(command)){this.site=undefined;this.submittedAt=now;this.sentBy=viewer;}
+    if(/^\/mycli\s+guild\s+verify\b/iu.test(command)){
+      this.awaiting=undefined;this.site=undefined;this.submittedAt=now;this.sentBy=viewer;
+    }
     else if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|cancel|submit)\b/iu.test(command)){
       if(this.entry)this.entry.cancelled=true;
+      this.awaiting=undefined;this.sentBy=undefined;this.submittedAt=undefined;
       this.refresh=undefined;
       this.expireGrant();
     }
   }
   observe(channel:unknown,bytes:unknown,viewer:Viewer|undefined,now=Date.now()){
     if(channel!==MARKET_CHANNEL)return;
-    if(!viewer||!(bytes instanceof Uint8Array)||bytes.length>32768){this.site=undefined;return;}
+    if(!viewer||!(bytes instanceof Uint8Array)||bytes.length>32768){this.awaiting=undefined;this.site=undefined;return;}
     let d:Row;
-    try{d=JSON.parse(Buffer.from(bytes).toString('utf8'));}catch{this.site=undefined;return;}
+    try{d=JSON.parse(Buffer.from(bytes).toString('utf8'));}catch{this.awaiting=undefined;this.site=undefined;return;}
     if(!d||d.schemaVersion!==1||typeof d.sessionId!=='string'||!uuid.test(d.sessionId)
       ||!Number.isSafeInteger(d.sequence)||Number(d.sequence)<=0||!Number.isSafeInteger(d.observedAt)){
-      this.site=undefined;return;
+      this.awaiting=undefined;this.site=undefined;return;
     }
     const previous=this.stamp;
     if(previous?.connection===viewer.connection){
-      if(previous.session!==d.sessionId){this.site=undefined;return;}
+      if(previous.session!==d.sessionId){this.awaiting=undefined;this.site=undefined;return;}
       if(previous.seq>=Number(d.sequence))return;
     }
     this.stamp={session:d.sessionId,seq:Number(d.sequence),connection:viewer.connection};
@@ -559,6 +622,8 @@ class EngineeringAccess {
       (d.subjectUuid===undefined||d.subjectUuid===viewer.ownerUuid) && Math.abs(now-Number(d.observedAt))<=30_000;
     const correlated=response && this.pending(now);
     if(response)this.sentBy=undefined;
+    const pending=this.awaiting;
+    if(d.type!=='MC_MARKET_BOARD'&&d.type!=='MC_MARKET_SURVEY'&&d.type!=='MC_MARKET_ASSESSMENT')this.awaiting=undefined;
     if(d.type==='MC_MARKET_DETAIL'){
       const next=Math.abs(now-Number(d.observedAt))<=30_000?siteGrant(d,viewer,now):undefined;
       const prior=this.evidenceContext(viewer,now);
@@ -575,9 +640,23 @@ class EngineeringAccess {
         this.clearProject();
       }
       this.recent=this.site=next;
+      if(next&&pending&&same(viewer,pending.viewer)&&now>=pending.at&&now-pending.at<=15_000
+          &&Math.abs(now-Number(pending.packet.observedAt))<=30_000&&next.task===pending.packet.task
+          &&next.run===pending.packet.runId&&next.stage===pending.packet.step){
+        const e=pending.packet.evidence as Row;
+        // Use the original sample time. Re-reading ownership must never
+        // reset the age of a diagnosis or the server's completion state.
+        if(e.site===next.plot.plotId)this.recordCheck(pending.packet,next,pending.at,false);
+      }
     }else if(d.type==='MC_MARKET_CHECK'){
       this.site=undefined;
       const p=this.evidenceContext(viewer,now), v=d.evidence as Row|undefined;
+      if(correlated&&(!p||p.run!==d.runId||p.stage!==d.step||p.task!==d.task)){
+        if(!p||d.runId!==undefined&&d.subjectUuid===viewer.ownerUuid){
+          this.invalidate();
+          return this.joinRead(d,viewer,now);
+        }
+      }
       const count=v?.signalOutputsVerified,total=v?.signalOutputsRequired;
       // A range failure is not a new circuit reading. Always revoke construction
       // access above, and keep the last negative result only with a full match.
@@ -596,7 +675,20 @@ class EngineeringAccess {
         ||Math.abs(now-Number(d.observedAt))>30_000||d.ready!==false||!(d.reason==='signal_not_observed'||d.reason==='missing_components')
         ||typeof count!=='number'||typeof total!=='number'||!Number.isSafeInteger(count)||!Number.isSafeInteger(total)
         ||count<0||total<count||count===total&&d.reason!=='missing_components'||total>256){this.invalidate();return;}
-      const identified=d.runId===p.run&&d.subjectUuid===viewer.ownerUuid;
+      this.recordCheck(d,p,now,true);
+      if(correlated&&this.check?.at===now&&this.check.sample&&!this.check.stalled)
+        return this.joinRead(d,viewer,now);
+    }else if(d.type!=='MC_MARKET_BOARD' && d.type!=='MC_MARKET_SURVEY' && d.type!=='MC_MARKET_ASSESSMENT'){
+      // A stage transition, claim or ambiguous change requires a new inspection.
+      const p=this.site;
+      if(!p||d.type!=='MC_MARKET_ACTION'||d.task!==p.task||d.stage!==p.stage
+        ||d.stepToken!==p.run+':'+(p.stage-1)||!Number.isSafeInteger(d.progress)||!Number.isSafeInteger(d.target)
+        ||Number(d.progress)<0||Number(d.progress)>=Number(d.target))this.site=undefined;
+    }
+  }
+  private recordCheck(d:Row,p:Project,now:number,allowLegacy:boolean){
+      const v=d.evidence as Row,count=Number(v.signalOutputsVerified),total=Number(v.signalOutputsRequired);
+      const identified=d.runId===p.run&&d.subjectUuid===p.viewer.ownerUuid;
       const detailed=identified && v ? readCircuit(v,p,d.reason,count,total) : undefined;
       // Legacy servers are aggregate-only. Only an owner+run bound check may
       // drive reservations, output-specific repair or a component deficit.
@@ -608,17 +700,11 @@ class EngineeringAccess {
       if(this.check&&(count<this.check.count||total!==this.check.total)){
         this.clearCircuit();
       }
+      if(!allowLegacy&&!detailed)return;
       this.check={at:now,count,total,sample:detailed,peak:Math.max(previous?.total===total?previous.peak:0,count),
         stalled:this.check?.count===count&&this.check.total===total&&this.check.sample?.signature===detailed?.signature};
-    }else if(d.type!=='MC_MARKET_BOARD' && d.type!=='MC_MARKET_SURVEY' && d.type!=='MC_MARKET_ASSESSMENT'){
-      // A stage transition, claim or ambiguous change requires a new inspection.
-      const p=this.site;
-      if(!p||d.type!=='MC_MARKET_ACTION'||d.task!==p.task||d.stage!==p.stage
-        ||d.stepToken!==p.run+':'+(p.stage-1)||!Number.isSafeInteger(d.progress)||!Number.isSafeInteger(d.target)
-        ||Number(d.progress)<0||Number(d.progress)>=Number(d.target))this.site=undefined;
-    }
   }
-  invalidate(){if(this.entry)this.entry.cancelled=true;this.clearProject();}
+  invalidate(){if(this.entry)this.entry.cancelled=true;this.awaiting=undefined;this.clearProject();}
   private clearProject(){this.clearCircuit();this.site=undefined;this.recent=undefined;this.refresh=undefined;}
   current(viewer:Viewer|undefined,now:number){
     const p=this.site;
