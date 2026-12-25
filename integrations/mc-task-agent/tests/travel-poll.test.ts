@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { travelPoll, ObservationDisclosure, rotatedRead, runningQueueSubscription } from '../src/travel-poll.ts';
+import { presentDecisionRead, travelPoll, ObservationDisclosure, rotatedRead, runningQueueSubscription } from '../src/travel-poll.ts';
 const q = { observedAt: 10000, hold: null, waiting: [], running: { id: 1, stepIndex: 0,
   pos: { x: 40, z: 0 }, travel: { dimension: 'custom', destination: [0,70,0] } } };
 function poll(current: unknown, args = {}) {
@@ -199,4 +199,17 @@ test('rotating the menu offers an idle alternative only on explicit SDK evidence
   const failed=rotatedRead(modern,2,'scope',{},'packet',f,{...read,failed:true});
   assert.ok(failed && 'terminalNoRetry' in failed && failed.terminalNoRetry);
   assert.equal(legacy,1);
+});
+
+test('read decisions keep the actual world header, raw receipt and the right to act',()=>{
+  const h='[Minecraft · test · world:new]',payload='{"world":"world:new","count":2}',framed=h+'\n'+payload;
+  const cue=presentDecisionRead(framed,h,'decide');
+  assert.ok(cue.text.startsWith(h+'\n多轮只读'));
+  assert.ok(cue.text.endsWith('\n'+payload));
+  assert.equal(cue.terminalNoRetry,undefined);
+  assert.deepEqual(presentDecisionRead(payload,undefined,'decide'),{text:payload});
+  assert.deepEqual(presentDecisionRead(framed,h,'yield'),{text:framed,terminalNoRetry:true});
+  assert.deepEqual(presentDecisionRead(framed,h,'normal',{text:'unchanged',terminalNoRetry:true}),
+    {text:h+'\nunchanged',terminalNoRetry:true});
+  assert.deepEqual(presentDecisionRead(framed,'[Minecraft · other]','normal',{text:'unchanged'}),{text:framed});
 });

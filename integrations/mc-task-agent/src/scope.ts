@@ -116,3 +116,18 @@ export function terminalChatNoop(tool: string, data: unknown): boolean {
   return d.sent === false && d.terminal === true && d.retryable === false && d.status === 'noop'
     && typeof d.code === 'string' && ['PUBLIC_CHAT_SUPPRESSED','CHAT_DUPLICATE','CHAT_RATE_LIMITED'].includes(d.code);
 }
+
+/** The current tool set belongs to the source connection until the next
+ * turn. A return attempt is not confirmation that rollback connected. */
+export function switchReceipt(previous:string,previousId:string|undefined,
+  target:{id:string;label:string;publicServerAddress?:string|null},activeId:string|undefined,ready:boolean,error:unknown) {
+  const terminalNoRetry=true as const;
+  if(error!=null || activeId!==target.id) {
+    const returned=!!previousId && previousId===activeId && ready;
+    return {failed:true as const,terminalNoRetry,text:'切换到「'+target.label+'」未成功。'+(returned
+      ?'已重新连上「'+previous+'」。':'尚未确认恢复旧连接。')+'本轮结束，等新连接与现场，不重发旧操作。'};
+  }
+  const addr=target.publicServerAddress?'，公开地址：'+target.publicServerAddress:'';
+  return {terminalNoRetry,text:'从「'+previous+'」切换至「'+target.label+'」（'+target.id+addr+'），'
+    +(ready?'新连接已就绪。':'等待登录确认。')+'旧服任务单独保留。本轮结束，等新服现场和工具加载后接续本服目标。'};
+}

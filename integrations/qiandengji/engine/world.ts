@@ -12,7 +12,7 @@ import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchase
 import { TrialEquipment } from './trial-equipment.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
-import { Housing, MARKET_CHANNEL, housingLessonIssue } from './housing.ts';
+import { Housing, MARKET_CHANNEL, housingLessonIssue, type CircuitProbe } from './housing.ts';
 import { Vec3 } from 'vec3';
 import { ContractRelease } from './contract-release.ts';
 import { VillageCommissions } from './village-commissions.ts';
@@ -437,12 +437,18 @@ protected readonly trialSearch = new TrialSearchState();
     const viewer=this.housingViewer(), now=Date.now();
     const issue=this.housing.admit(steps,viewer,key=>this.housingDesign(key),now,projectChest);
     const bot=this.bridge?.bot;
-    if(!issue&&bot)return this.housing.engineering?.outsideSupport?.(steps,viewer,now,at=>{
-      try {
-        const cell=bot.blockAt(new Vec3(...at));
-        return !!cell&&['air','cave_air'].includes(cell.name);
-      }catch{return false;}
-    })??null;
+    if(!issue&&bot){
+      const conflict=this.housing.engineering?.outsideSupport?.(steps,viewer,now,at=>{
+        try {
+          const cell=bot.blockAt(new Vec3(...at));
+          return !!cell&&['air','cave_air'].includes(cell.name);
+        }catch{return false;}
+      });
+      if(!conflict)return null;
+      const held=viewer&&this.housing.engineering?.parkedBrief?.(viewer,
+        (task,run)=>this.projectParked(task,run,viewer.worldKey,now),now);
+      return conflict+'本单整体未执行，格位冲突，未撤销承包。'+(held??this.circuitRepair(now)??'只提交有支撑的合法格。');
+    }
     const read=issue&&bot&&projectChest===undefined&&this.housing.engineering?.refreshFor(steps,viewer,now);
     if(!read||!bot)return issue;
     this.scheduleEngineeringRead(bot,read);
@@ -1111,6 +1117,15 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         bot.health<=Math.max(8,combatHealthCap(bot)*0.3)) return null;
     return this.landings?.cycleIssue?.(command,this.housingViewer?.()) ?? null;
   }
+  private circuitRepair(now:number){
+    const bot=this.bridge?.bot;
+    const survey=(extensionApi as {visibleCircuitSurvey?:(bot:Bot,area:Parameters<CircuitProbe>[0])=>ReturnType<CircuitProbe>}).visibleCircuitSurvey;
+    if(!bot||typeof survey!=='function')return;
+    return this.housing?.engineering?.repairHint?.(this.housingViewer(),now,area=>survey(bot,area),item=>{
+      if(bot.currentWindow)return;
+      return bot.inventory?.items?.().reduce((n,i)=>n+(i.name===item?i.count:0),0);
+    });
+  }
   private circuitReadout(sampledAt:number,passive:boolean){
     const bot=this.bridge?.bot,viewer=this.housingViewer();
     return bot&&this.housing?.engineering?.circuitHint?.(viewer,([x,y,z])=>{
@@ -1139,7 +1154,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return detail?issue+' '+detail:issue;
   }
   protected extensionReadReplay(command:string){
-    return this.checks?.replay(command,this.housingViewer());
+    const viewer=this.housingViewer();
+    return this.checks?.replay(command,viewer)??this.housing?.engineering?.recentInspection?.(command,viewer);
   }
   protected extensionCommandAdmission(command: string) {
     const gate=this.circuitAdmission(command)??this.travelCycleIssue?.(command)??this.villageOrders?.admission(command,this.housingViewer())
@@ -2460,9 +2476,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const sampledAt=Date.now();
     const parked=viewer&&this.housing?.engineering?.parkedBrief?.(viewer,
       (task,run)=>this.projectParked(task,run,viewer.worldKey,sampledAt),sampledAt);
-    const circuit=!parked&&bot&&this.circuitReadout(sampledAt,false);
+    const repair=!parked&&bot&&this.circuitRepair(sampledAt);
+    const circuit=!parked&&!repair&&bot&&this.circuitReadout(sampledAt,false);
     const recovery=parked?undefined:this.housing?.engineering?.recovery?.(viewer,sampledAt);
-    const home=[recovery&&circuit,parked??this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
+    const home=[repair,recovery&&circuit,parked??this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
     const preparedSkillWithoutRule=this.preparedRuleGap();

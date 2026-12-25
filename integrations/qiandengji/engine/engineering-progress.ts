@@ -8,6 +8,7 @@ export interface CircuitReading {
   missing: {item:string;need:number}[];
   failures: Map<string,CellFault>;
   signature:string;
+  partsComplete?:true;
 }
 function record(v:unknown):v is Row {return v!==null&&typeof v==='object'&&!Array.isArray(v);}
 export function readCircuit(e:Row,project:{components:ReadonlyMap<string,number>;outputs:ReadonlyMap<string,string>},
@@ -40,11 +41,14 @@ export function readCircuit(e:Row,project:{components:ReadonlyMap<string,number>
     }
     if(total-failures.size!==verified)return;
   }
-  return {missing,failures,signature:JSON.stringify([missing,[...failures].sort()])};
+  const added=e.added;
+  const complete=reason==='signal_not_observed'&&record(added)&&project.components.size>0
+    &&[...project.components].every(([k,n])=>{const found=added[k.toUpperCase()];return typeof found==='number'&&Number.isSafeInteger(found)&&found>=n;});
+  return {missing,failures,...(complete?{partsComplete:true as const}:{}),signature:JSON.stringify([missing,[...failures].sort()])};
 }
 export function describeCircuit(sample?:CircuitReading) {
   if(!sample)return '';
   const rows=[...sample.failures].map(([key,s])=>key+' '+stateText[s]);
-  return (sample.missing.length?'先补 '+sample.missing.map(x=>x.item+'×'+x.need).join('、')+'。':'')+
+  return (sample.missing.length?'先补 '+sample.missing.map(x=>x.item+'×'+x.need).join('、')+'。':sample.partsComplete?'上次验收部件数量已够。':'')+
     (rows.length?'本次缺路 '+rows.join('；')+'。':'');
 }

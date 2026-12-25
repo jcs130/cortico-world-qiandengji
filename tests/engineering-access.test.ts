@@ -422,6 +422,57 @@ describe('bound signal and supplies from the private market receipt',()=>{
       {at:'-7,65,9',material:'PISTON',seenOff:true,seenOn:false,verified:false,reason:'missing_on'}]};
   const response={...signal,sequence:2,type:'MC_MARKET_CHECK',ready:false,reason:'missing_components',
     task:'tm_demo',runId:'run-12',step:1,subjectUuid:viewer.ownerUuid,evidence};
+  it('joins a verified site deficit to carried items and safe separate placement candidates, never awarding credit',()=>{
+    const h=new Housing(),g=h.engineering; read(h,site);read(h,response);
+    const near={...viewer,at:[-9,65,9] as const};
+    let sampled=0;
+    const look=()=>{
+      sampled++;
+      return {wireSites:[[-10,64,5] as const,[-7,65,9] as const,[-40,64,6] as const],
+        fragileDust:[[-7,66,9] as const],
+        controls:[{ref:[-7,65,9] as const,at:[-6,65,9] as const,face:'east' as const,back:true}],
+        switches:[]};
+    };
+    expect(g.repairHint(near,now,look)).toBeUndefined();
+    read(h,{...site,sequence:3});
+    for(const v of [{...near,worldKey:'elsewhere'},{...near,revision:2},{...near,at:[-64,64,64] as const},
+      {...near,connection:2},{...near,ownerUuid:signal.sessionId}])expect(g.repairHint(v,now,look)).toBeUndefined();
+    expect(g.repairHint(near,now+90_000,look)).toBeUndefined();
+    expect(sampled).toBe(0);
+    const hint=g.repairHint(near,now,look,k=>k==='redstone'?16:1);
+    expect(hint).toContain('上次工地缺线×2，背包红石粉×16');
+    expect(hint).toContain('活塞顶线');
+    expect(hint).toContain('anchors:[[-10,64,5]]');
+    expect(hint).toContain('on:[{"at":[-7,65,9],"face":"east"}]');
+    expect(hint).toContain('use at:[-6,65,9]');
+    expect(g.repairHint(near,now,look,()=>0)).not.toContain('build');
+    expect(g.brief(viewer,now)).toContain('总要求（非缺口）');
+    expect(g.verificationIssue('/mycli guild verify',viewer,now)).toContain('redstone×2');
+    expect(g.materialNeeds(viewer,now)).toEqual([{item:'redstone',need:2}]);
+    g.visibleEdge(near,now+10,[-7,65,9],'piston',false,true);
+    g.visibleEdge(near,now+100,[-7,65,9],'piston',true,false);
+    expect(g.repairHint(near,now+111,look)).not.toContain('stone_button');
+  });
+  it('reuses only exact short-lived owner detail, never changes the grant or suppresses a check',()=>{
+    const h=new Housing(),g=h.engineering;read(h,site);
+    const command='/mycli guild market tm_demo';
+    for(const raw of [command+' accept',command+'2','/mycli guild verify',command+' --force'])
+      expect(g.recentInspection(raw,viewer,now)).toBeUndefined();
+    expect(g.recentInspection(command,{...viewer,revision:2},now)).toBeUndefined();
+    expect(g.recentInspection(command,viewer,now+1)?.data).toMatchObject({sent:false,task:'tm_demo'});
+    expect(g.recentInspection(command,viewer,now+11_999)?.feedback.terminalNoRetry).toBe(true);
+    expect(g.recentInspection(command,viewer,now+12_000)).toBeUndefined();
+    expect(g.current(viewer,now+90_000)).toBeUndefined();
+    read(h,response);
+    expect(g.recentInspection(command,viewer,now)).toBeUndefined();
+  });
+  it('only states the last bill was satisfied if every server-reported part count supports it',()=>{
+    for(const n of [7,8]){
+      const h=new Housing();read(h,site);
+      read(h,{...response,reason:'signal_not_observed',evidence:{...evidence,added:{PISTON:2,REDSTONE_WIRE:n},missingComponents:{}}});
+      expect(h.engineering.brief(viewer,now)?.includes('上次验收部件数量已够')).toBe(n===8);
+    }
+  });
   it('only reserves the remaining items, revokes writing, names the failed output and invalidates on edits',()=>{
     const h=new Housing(),g=h.engineering;read(h,site);read(h,response);
     expect(admit(h)).toBeTruthy();

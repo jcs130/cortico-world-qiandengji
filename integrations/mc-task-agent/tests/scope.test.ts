@@ -55,3 +55,18 @@ test('withScopePrefix avoids duplicating a leading [Minecraft] tag', () => {
     '[Minecraft · TIG 小鱼服 · minecraft:overworld] 普通文本保留',
   );
 });
+
+import { switchReceipt } from '../src/scope.ts';
+test('switches end dispatch on the old tool set; a failed reconnect never confirms rollback',()=>{
+  const arrival={id:'to',label:'Next'};
+  for(const ready of [true,false]){
+    const out=switchReceipt('First','from',arrival,'to',ready,null);
+    assert.equal(out.terminalNoRetry,true);
+    assert.match(out.text,ready?/已就绪/:/等待登录/);
+    assert.ok(!out.text.includes('mc_memory'));
+    const rb=switchReceipt('First','from',arrival,'from',ready,Error('test'));
+    assert.equal(rb.failed,true);
+    assert.equal(rb.text.includes('已重新连上'),ready);
+    assert.ok(!switchReceipt('First','from',arrival,undefined,ready,Error('test')).text.includes('已重新连上'));
+  }
+});
