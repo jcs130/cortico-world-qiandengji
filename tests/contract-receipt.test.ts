@@ -102,8 +102,33 @@ it.each([past,live])('distinguishes the frozen claim label from a physical rewar
     const action='guild claim 交单领奖';
     return r.rejection(goal,'milestone',trial,action+' '+claim,scope,9200,{do:action,judgment,claim});
   };
+  // Round-trip the exact evidence offered to the model by both kinds of receipt.
+  const offered=r.settlementHint([goal],9200)?.split('。')[1];
+  expect(offered).toContain('待入箱');
+  expect(check(offered!+'。')).toBeNull();
+  const correction=check('奖励已取出');
+  expect(correction).toContain('待入箱');
+  expect(check(correction!)).toBeNull();
   expect(check('本人原单交付，奖励已记账，待入箱')).toBeNull();
   expect(check('交单已完成')).toBeTruthy();
+  for(const c of [
+    '工程四路已核验。奖励已记账待入箱，未核实箱格或取出。',
+    '原单回执 completed，已验收。奖励已记账待入箱，未核实箱格或提取。',
+    '已记账待入箱，尚未确认具体槽位、实际领取。',
+    '仅记入本人待入箱队列。没有取出。',
+    '奖励已记账；未确认实际箱格或本人取出。',
+    '奖励仅记账待入箱，未核实箱格或取出。'
+  ]) expect(check(c),c).toBeNull();
+  for(const c of [
+    '奖励已记账待入箱，未核实箱格，已取出。',
+    '奖励已记账待入箱，未核实箱格或取出。实收11个。',
+    '奖励已记账，已入箱，未核实箱格或提取。',
+    '奖励已记账，未核实箱格但领到了。',
+    '奖励已记账，未核实箱格或提取后已经领到。',
+    '奖励已记账，未取出；随后取走了。','奖励已记账，箱子里的奖励我拿到了。',
+    '未核实箱格或取出。','并非未取出，奖励已记账。'
+  ]) expect(check(c),c).toBeTruthy();
+  expect(check('奖励已记账待入箱，未确认实际取出。','必须从个人箱取出奖励')).toBeTruthy();
   expect(check('奖励已记账','奖励已取出装进背包')).toBeTruthy();
   for(const c of ['奖励已记账，已入箱','奖励已记账，全部拿到','奖励已记账，已进箱','已记账并取出绿宝石','奖励已领','已到账'])
     expect(check(c)).toBeTruthy();
