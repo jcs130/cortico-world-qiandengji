@@ -318,6 +318,29 @@ class EngineeringAccess {
   // Facts come from the same owner-bound detail as the admission gate. The
   // brief is a read-only projection: replay never refreshes a permit or check.
   private lastReplay?: {project:Project; count:number};
+  private lastMiss?: {project:Project; command:string; at:number};
+  // Tab completion is advisory, not a way to submit a protection or progress
+  // check. Keep the original unconfirmed result tied to this exact prompt.
+  completionFallback(command:string,viewer:Viewer|undefined,now:number,miss=false){
+    const p=this.context(viewer,now);
+    if(!p||this.pending(now)||command.length>256||/[\p{Cc}\p{Zl}\p{Zp}]/u.test(command))return;
+    const prefix=command.trimEnd();
+    const market=prefix==='/mycli guild market'||prefix==='/mycli guild market '+p.task;
+    const protect=/^\/mycli protect place(?: (-?\d+) (-?\d+) (-?\d+))?$/u.exec(prefix);
+    if(!market&&!protect)return;
+    if(protect?.[1]&&!contains(p.plot,[Number(protect[1]),Number(protect[2]),Number(protect[3])]))return;
+    const last=this.lastMiss;
+    if(miss)this.lastMiss={project:p,command,at:now};
+    else if(last?.project!==p||last.command!==command||now<last.at||now-last.at>=45_000)return;
+    const active=this.current(viewer,now);
+    const next=(active?'本人当前承包 '+p.task+'，工地 ['+p.plot.min+']至['+p.plot.max+']。'
+      :'需要施工时用 action:"run" 单独查 /mycli guild market '+p.task+'，等本人承包详情。')+
+      (market?'不要用 suggest 刷新许可。':'protect place <x> <y> <z> 只预检，不会施工或授权。');
+    return {failed:true as const,text:(miss?'命令补全未返回。':'相同补全刚未返回，本次未重发。')+
+      '没有执行命令。'+next,data:{status:'unconfirmed',code:'completion_unconfirmed',executed:false,reused:!miss},
+      feedback:{outcomeKind:'fail_precondition' as const,code:'completion_unconfirmed',
+        ...(!miss?{redundantPoll:true as const,terminalNoRetry:true as const}:{})}};
+  }
   recentInspection(command:string,viewer:Viewer|undefined,now=Date.now()){
     const p=this.current(viewer,now);
     if(!p||this.pending(now)||now-p.at>=12_000||now-p.observed>=12_000

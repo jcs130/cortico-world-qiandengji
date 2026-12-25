@@ -1465,6 +1465,20 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       }};
       if(tool.name==='mc_command')return {...tool,handler:async(args,ctx)=>{
         const command=args.command;
+        if(args.action==='suggest'&&typeof command==='string'&&command.startsWith('/mycli ')
+          &&Object.keys(args).every(k=>k==='action'||k==='command')){
+          ctx.signal?.throwIfAborted();
+          const access=this.housing?.engineering, viewer=this.housingViewer();
+          const known=access?.completionFallback?.(command,viewer,Date.now());
+          if(known)return known;
+          const result=await tool.handler(args,ctx);
+          if(typeof result==='string'||!result.failed||result.data?.code!=='completion_unconfirmed'
+            ||result.data?.executed!==false||ctx.signal?.aborted||!viewer)return result;
+          const current=this.housingViewer();
+          if(!current||current.connection!==viewer.connection||current.worldKey!==viewer.worldKey
+            ||current.revision!==viewer.revision||current.ownerUuid!==viewer.ownerUuid)return result;
+          return access?.completionFallback?.(command,current,Date.now(),true)??result;
+        }
         if(args.action==='run'&&typeof command==='string'&&command.length<=256&&
            !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(command)&&Object.keys(args).every(k=>k==='action'||k==='command')){
           ctx.signal?.throwIfAborted();
@@ -2902,7 +2916,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         if(this.isCompanionTarget?.(step.name)) return companionMovementHint(index,step.skill);
       }
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
-      const denied = command && (this.circuitAdmission(command)
+      const held=command?this.circuitAdmission(command):undefined;
+      if(held&&index>0&&steps.slice(0,index).some(s=>s.skill==='build'||s.skill==='use'))
+        return '第 '+(index+1)+' 步验收或交付受阻，整单未执行，前面的施工和操作也未发生。先单独提交合法 build，待成功后再分开操作开关，全部复位后另单验收。'+held;
+      const denied = command && (held
         ??(index===0?this.travelCycleIssue?.(command):null)??this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
         ??this.villageOrders?.admission(command,this.housingViewer())
         ??this.contractRelease?.admission(command,this.housingViewer())

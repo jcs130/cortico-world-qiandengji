@@ -221,3 +221,11 @@ describe('residential cultivation preflight',()=>{
     expect(e.extensionAdmission(steps)).toBeNull();
   });
 });
+
+it('a held final verification never presents earlier steps of the refused batch as progress',()=>{
+  const e=new QiandengjiEngine({cfg:structuredClone(MINECRAFT_DEFAULTS)}) as any;
+  e.circuitAdmission=(command:string)=>command==='/mycli guild verify'?'上次通断没有变化。':null;
+  const check={skill:'chat',text:'/mycli guild verify'};
+  expect(e.extensionAdmission([{skill:'use',at:[8,65,9]},check])).toContain('整单未执行');
+  expect(e.extensionAdmission([check])).not.toContain('前面的施工');
+});

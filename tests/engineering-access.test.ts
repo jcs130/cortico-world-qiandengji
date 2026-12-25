@@ -466,6 +466,24 @@ describe('bound signal and supplies from the private market receipt',()=>{
     read(h,response);
     expect(g.recentInspection(command,viewer,now)).toBeUndefined();
   });
+  it('uses real detail after a failed completion without simulating a query, granting access or hiding command changes',()=>{
+    const h=new Housing(),g=h.engineering;read(h,site);
+    const cmd='/mycli guild market tm_demo';
+    expect(g.completionFallback(cmd,viewer,now)).toBeUndefined();
+    expect(g.completionFallback(cmd,viewer,now,true)).toMatchObject({failed:true,data:{executed:false,reused:false}});
+    expect(g.completionFallback(cmd,viewer,now+1)?.feedback.terminalNoRetry).toBe(true);
+    expect(g.completionFallback(cmd+' ',viewer,now+1)).toBeUndefined();
+    expect(g.completionFallback(cmd,{...viewer,connection:2},now+1)).toBeUndefined();
+    expect(g.completionFallback(cmd,viewer,now+45_000)).toBeUndefined();
+    expect(g.completionFallback('/mycli protect place -7 65 9',viewer,now,true)?.text).toContain('只预检');
+    expect(g.completionFallback('/mycli protect place -7 65 25',viewer,now,true)).toBeUndefined();
+    expect(g.completionFallback(cmd+' accept',viewer,now,true)).toBeUndefined();
+    read(h,response);
+    expect(g.completionFallback(cmd,viewer,now,true)?.text).toContain('需要施工时');
+    expect(admit(h)).toBeTruthy();
+    read(h,{...site,sequence:3});
+    expect(g.completionFallback(cmd,viewer,now)).toBeUndefined();
+  });
   it('only states the last bill was satisfied if every server-reported part count supports it',()=>{
     for(const n of [7,8]){
       const h=new Housing();read(h,site);
