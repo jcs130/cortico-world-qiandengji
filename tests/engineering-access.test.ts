@@ -411,3 +411,63 @@ it('rejects shorthand duplicate work without turning player requests into guild 
   expect(matchingContractSlot({...draft,text:'为自动门采集木料'},[owner])).toBeUndefined();
   expect(matchingContractSlot(draft,[owner,{...owner,slot:2}])).toBeUndefined();
 });
+
+describe('bound signal and supplies from the private market receipt',()=>{
+  const site={...detail,steps:[{...stage,area:{...stage.area,
+    materials:['PISTON','STONE_BUTTON'],components:{PISTON:2,REDSTONE_WIRE:8},
+    outputs:[{at:'-7,65,8',material:'PISTON'},{at:'-7,65,9',material:'PISTON'}]}}]};
+  const evidence={site:'demo',signalOutputsRequired:2,signalOutputsVerified:1,
+    added:{REDSTONE_WIRE:6,PISTON:2},missingComponents:{REDSTONE_WIRE:2},signalOutputs:[
+      {at:'-7,65,8',material:'PISTON',seenOff:true,seenOn:true,verified:true,reason:'verified'},
+      {at:'-7,65,9',material:'PISTON',seenOff:true,seenOn:false,verified:false,reason:'missing_on'}]};
+  const response={...signal,sequence:2,type:'MC_MARKET_CHECK',ready:false,reason:'missing_components',
+    task:'tm_demo',runId:'run-12',step:1,subjectUuid:viewer.ownerUuid,evidence};
+  it('only reserves the remaining items, revokes writing, names the failed output and invalidates on edits',()=>{
+    const h=new Housing(),g=h.engineering;read(h,site);read(h,response);
+    expect(admit(h)).toBeTruthy();
+    expect(g.materialNeeds(viewer,now)).toEqual([{item:'redstone',need:2}]);
+    expect(g.brief(viewer,now)).toContain('-7,65,9 缺通电');
+    expect(g.brief(viewer,now)).not.toContain('-7,65,8 缺');
+    expect(g.verificationIssue('/mycli guild verify',viewer,now)).toContain('redstone×2');
+    expect(g.verificationIssue('/mycli guild claim',viewer,now)).toBeTruthy();
+    expect(g.materialNeeds({...viewer,revision:5},now)).toEqual([]);
+    expect(g.materialNeeds(viewer,now+610000)).toEqual([]);
+    read(h,{...site,sequence:3});
+    expect(admit(h)).toBeNull();
+    expect(g.materialNeeds(viewer,now)).toEqual([{item:'redstone',need:2}]);
+    g.changed([{skill:'build',outcome:'ok',observedEffect:{at:[-8,65,9],before:{target:null},changed:{target:true}}}],viewer,now);
+    expect(g.materialNeeds(viewer,now)).toEqual([]);
+    expect(g.verificationIssue('/mycli guild verify',viewer,now)).toBeUndefined();
+  });
+  it('does not trust a different run, player, revision, bad counts, duplicate outputs or inconsistent edges',()=>{
+    for(const change of [{runId:'other'},{subjectUuid:signal.sessionId},{runId:undefined},{step:3},
+      {evidence:{...evidence,added:{REDSTONE_WIRE:1}}},{evidence:{...evidence,missingComponents:{DIRT:1}}},
+      {evidence:{...evidence,signalOutputs:[evidence.signalOutputs[0],evidence.signalOutputs[0]]}},
+      {evidence:{...evidence,signalOutputs:[evidence.signalOutputs[0],{...evidence.signalOutputs[1],seenOn:true}]}}]){
+      const h=new Housing();read(h,site);read(h,{...response,...change});
+      expect(h.engineering.materialNeeds(viewer,now)).toEqual([]);
+      expect(h.engineering.brief(viewer,now)??'').not.toContain('缺通电');
+      expect(admit(h)).toBeTruthy();
+    }
+  });
+  it('keeps the operator on the contract when landing outside by one or mixing movement, interaction and building',()=>{
+    const h=new Housing();read(h,site);
+    const walk={skill:'goto',at:[-8,65,9]} as SkillCall;
+    expect(admit(h,[walk,b])).toContain('分单');
+    expect(admit(h,[walk,b],viewer,now+91_000)).toContain('分单');
+    expect(admit(h,[{skill:'build',material:'redstone',anchors:[[-11,65,9]]}])).toContain('越界');
+    expect(admit(h,[{...b,temporary:true}])).toContain('非临时');
+    expect(admit(h,[b],viewer,now+91_000)).toContain('/mycli guild market');
+    expect(admit(h,[b],{...viewer,revision:2})).not.toContain('分单');
+  });
+  it('excludes already proven outputs, flags an obstructed piston face and prefers a supported rear control',()=>{
+    const h=new Housing();read(h,site);read(h,response);
+    const note=h.engineering.circuitHint({...viewer,at:[-7,65,7]},p=>{
+      if(p.join()==='-7,65,9')return {pistonFacing:'north'};
+      if(p[1]===65)return 'floor';
+    },now);
+    expect(note).toContain('另一指定输出');
+    expect(note).toContain('-7,65,9→-7,65,10');
+    expect(note).not.toContain('-7,65,8→');
+  });
+});

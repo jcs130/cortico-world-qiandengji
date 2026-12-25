@@ -11,26 +11,26 @@ type Row = Record<string, unknown>;
 type Feedback = { outcomeKind:string; code?:string; redundantPoll?:boolean; terminalNoRetry?:boolean };
 const hooks = client as {
   actionFeedback?(r:Reply): Feedback;
-  actionStateText?(q:unknown, readiness:unknown, at?:number, prefix?:string, active?:{stepCount:number}, menu?:{observationPaused?:boolean}): string|null;
+  actionStateText?(q:unknown, readiness:unknown, at?:number, prefix?:string, active?:{stepCount:number}, menu?:{observationPaused?:boolean;continuingChoice?:string}): string|null;
   unavailableVoiceChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
   unavailableNoteChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
 };
 export const { plannerAttribution } = decisions as {
   plannerAttribution?(args:{callId:string; sessionId:string; model:string; revision:string}): OperationAttribution;
 };
-export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown} | null, pauseRead=false, active?:{stepCount:number}) {
+export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown} | null, pauseRead=false, active?:{stepCount:number}, continuingChoice?:string) {
   // Every clause uses the SDK's shared budget, including presentation hints.
   return hooks.actionStateText?.(facts?.liveQueue, facts?.readiness, undefined, undefined, active,
-    pauseRead ? {observationPaused:true} : undefined) ?? null;
+    pauseRead || continuingChoice ? {observationPaused:pauseRead,continuingChoice} : undefined) ?? null;
 }
 /** An attached body can temporarily lose its location after respawn.
  * Never reuse the previous world's queue, or describe missing telemetry as idle. */
 export function requestBodyState(
   status:{connection?:{ready?:boolean}|null; facts?:{liveQueue?:unknown;readiness?:unknown}|null}|undefined,
-  pauseRead=false, active?:{stepCount:number},
+  pauseRead=false, active?:{stepCount:number}, continuingChoice?:string,
 ) {
   if(status?.connection?.ready!==true)return '[STATE] busy_task=?\n连接或位置待同步，旧坐标和窗口不可用，等现场更新。';
-  return requestStateText(status.facts,pauseRead,active) ?? '[STATE] busy_task=?\n任务队列待同步，不能据此判断空闲。';
+  return requestStateText(status.facts,pauseRead,active,continuingChoice) ?? '[STATE] busy_task=?\n任务队列待同步，不能据此判断空闲。';
 }
 /** Pause new playback only. Keep request-ID reads available while speaking. */
 export function voiceRestriction(facts: unknown, now=Date.now()) {

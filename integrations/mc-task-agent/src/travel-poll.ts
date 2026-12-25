@@ -185,6 +185,9 @@ class LegacyObservationDisclosure {
 // Prefer the engine's fresh-evidence and repeat policy. The fallback keeps
 // old installations working until their next SDK upgrade.
 export type ObservationDisclosure = Pick<LegacyObservationDisclosure,'record'|'reset'|'available'|'epoch'> & {
+  finishEvidence?():void;
+  reviewRead?(epoch:number, scope:string|undefined, round:number|undefined, name:string, args:Dict,
+    reply:{data?:unknown;failed?:boolean;execution?:unknown}, facts:unknown, reused?:boolean):'normal'|'decide'|'yield';
   recordForTurn?(epoch:number, scope:string, args:Dict, result:unknown, facts:unknown): 'normal'|'yield'|'alternative';
 };
 export const ObservationDisclosure: new () => ObservationDisclosure =

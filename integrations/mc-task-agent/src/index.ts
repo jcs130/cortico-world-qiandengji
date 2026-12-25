@@ -242,6 +242,7 @@ const definition = (hostBody?: HostBody) => ({
       activityTimer?: NodeJS.Timeout;
       noteBodyActivity?: (terminalAtMs?: number, acceptedId?: string) => void;
       holdIdleWake?: () => void;
+      continuingChoice?: (facts: unknown) => string|undefined;
       turnId?: string;
       closingTurn?: Promise<void>;
       publicQuietUntil?: number;
@@ -746,6 +747,11 @@ const definition = (hostBody?: HostBody) => ({
       }) : undefined;
       const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, activeServerId, configPath, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
         combatDriver, worker, foreground, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake, practice: Boolean(practice), recovery,
+        continuingChoice(facts) {
+          if (hostBody || idleHeld || worker?.activeTask() || instance !== active) return;
+          return (idleWake as {continuingChoice?(facts:unknown,now:number):string|undefined})
+            .continuingChoice?.(facts,Date.now());
+        },
         noteRefusal(at) {
           refusedAt = at;
           refusalPolicy.noteRefusal?.(at);
@@ -874,10 +880,17 @@ const definition = (hostBody?: HostBody) => ({
         const activeStep = !hostBody && !busy && !meal && !boat && !cursor && !block ? work?.goal : undefined;
         // Optional scoped advice from the selected pack, never an instruction
         // from chat. Reuse the SDK wake budget; don't run a second scheduler.
-        const readiness=status.facts?.readiness, queue=status.facts?.liveQueue;
+        // Public SDKs predating the optional readiness and solo-work fields
+        // may still load this adapter. Missing fields supply no positive evidence.
+        const readiness=(status.facts as (typeof status.facts & {readiness?:{
+          pausedGoalsOnly?:boolean;engaging?:boolean;escaping?:boolean;submerged?:boolean;
+          collaboration?:unknown;commandBusy?:boolean;windowId?:number|null;
+        }}))?.readiness, queue=status.facts?.liveQueue;
+        const ownerBusy=work && (('collaborationWait' in work && work.collaborationWait)
+          || work.furnace || ('parked' in work && work.parked) || ('bodyReady' in work && work.bodyReady)
+          || ('intention' in work && work.intention));
         const recovery = !hostBody && !busy && !meal && !boat && !cursor && !block && !help &&
-          !activeStep && !work?.collaborationWait && !work?.furnace && !work?.parked &&
-          !work?.bodyReady && !work?.intention && !readiness?.pausedGoalsOnly &&
+          !activeStep && !ownerBusy && !readiness?.pausedGoalsOnly &&
           !readiness?.engaging && !readiness?.escaping && !readiness?.submerged &&
           !readiness?.collaboration && !readiness?.commandBusy && readiness?.windowId==null &&
           !queue?.running && !queue?.hold && !queue?.waiting?.length
@@ -906,8 +919,8 @@ const definition = (hostBody?: HostBody) => ({
         const fallback = !normalCue && !hostBody && !busy && !workerActive && !cursor && !boat &&
           !meal && work && !idleHeld && !preparation
           ? (idleWake as IdleReadinessWakePolicy & {
-              takeIdleRecovery?(facts:typeof status.facts,now:number,explore:boolean):{attempt:number;note:string}|undefined;
-            }).takeIdleRecovery?.(status.facts, now, !!decisions) : undefined;
+              takeIdleRecovery?(facts:typeof status.facts,now:number,explore:boolean,continuous:boolean):{attempt:number;note:string}|undefined;
+            }).takeIdleRecovery?.(status.facts, now, !!decisions, true) : undefined;
         const cue = normalCue ?? (fallback ? 'recheck' : null);
         if (cue) {
           if (verified) pendingReview = undefined;
@@ -968,7 +981,7 @@ const definition = (hostBody?: HostBody) => ({
               ...(preparation ? { inventoryPreparation: true } : {}),
               ...(follow ? { progressRecheck:{slot:follow.slot,revision:follow.revision,observations:follow.observations} } : {}),
               ...(alternative && cue !== 'initial' ? { independentChoice: true } : {}), serverPack, bodyRun: body.journal.run },
-          }, { trigger: 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
+          }, { trigger: fallback && fallback.attempt>3 ? 'piggyback' : 'flush' }).catch(error => log.warn('Minecraft idle readiness delivery failed', { error: String(error) }));
         }
       };
       try {
@@ -1064,7 +1077,8 @@ const definition = (hostBody?: HostBody) => ({
         // Never expose a ticket name, untrusted text or another world's owner.
         const plan=origin && summary && summary.id===origin.id && summary.run===origin.run
           ? {stepCount:summary.stepCount} : undefined;
-        return requestBodyState(status, active.observations.available() === false, plan);
+        return requestBodyState(status, active.observations.available() === false, plan,
+          plan ? undefined : active.continuingChoice?.(status.facts));
       },
       traceIdentity() {
         const status = active?.body.status();
@@ -1372,6 +1386,14 @@ const definition = (hostBody?: HostBody) => ({
             // Older hosts ignore this optional receipt field. Never start another
             // RPC or hold the body to determine whether polling can yield.
             if (ctx.role !== 'main') return outcome;
+            const pollScope=receivedScope?.world && statusAfter?.connection?.ready && !owner && !instance.workerOrigin
+              && startingEpoch===instance.chatEpoch && instance===active
+              ? JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]) : undefined;
+            const reading=instance.observations.reviewRead?.(readEpoch,pollScope,ctx.round,tool.name,args,
+              reply,facts,feedback?.outcomeKind==='ok_reused');
+            if (reading==='yield') return { ...outcome, terminalNoRetry:true as const };
+            if (reading==='decide' && outcome.text && !/^[\s]*[\[{]/u.test(outcome.text))
+              outcome.text+='\n已连续多轮只读。证据够就推进下一步；在执行则等结果，缺证据只补关键一项。';
             if (tool.name === 'mc_observe' && receivedScope?.world) {
               const scope=JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]);
               const idleEvidence=!reply.failed && feedback?.outcomeKind==='ok_reused'
@@ -1670,9 +1692,11 @@ const definition = (hostBody?: HostBody) => ({
       },
 
       onTurnEnded() {
+        active?.observations.finishEvidence?.();
         if (active) void closeDecisionTurn(active);
       },
       onHandoffEnded() {
+        active?.observations.finishEvidence?.();
         helpWindow = new ToolHelpWindow();
         active?.reanchorScene();
       },
