@@ -75,3 +75,36 @@ it('requires the session and sequence to remain continuous with a validated self
   feed('MC_JOURNAL '+JSON.stringify({...page,subjectUuid:other,sequence:7,observedAt:9300}),9300,other);
   expect(r.settlementHint([goal],9500)).toBeUndefined();
 });
+
+it('keeps a settled attempt out of acquisition and points to the next evidence without altering progress',()=>{
+  const {r,feed,reason}=fixture();
+  feed(wire(past));
+  const pending={...goal,plan:{steps:[{state:'judged'},{state:'pending',judgment:'现场通断记录'}]}};
+  const saved=JSON.stringify(pending);
+  expect(r.contractAdmission(pending,9200)).toContain('交单已结束');
+  expect(r.contractAdmission({...pending,evidenceScope:undefined},9200)).not.toContain('交单已结束');
+  expect(r.settlementHint([pending],9200)).toContain('step=2');
+  expect(r.enrollmentHold([pending],9200)).toContain('勿返工');
+  expect(r.enrollmentHold([{...pending,status:'paused'}],9200)).toBeUndefined();
+  expect(r.enrollmentHold([pending],129000)).toBeUndefined();
+  expect(reason(129000)).toContain('journal.receipt');
+  expect(reason(129000)).toContain(run);
+  expect(r.settlementHint([pending],609000)).toBeUndefined();
+  expect(r.settlementHint([{...pending,evidenceScope:attemptScope(world,'contract',id,other)}],129000)).toBeUndefined();
+  expect(JSON.stringify(pending)).toBe(saved);
+  feed(wire(past,{sequence:3,state:'cancelled',observedAt:130000}),130100);
+  expect(r.settlementHint([pending],131000)).toBeUndefined();
+});
+it.each([past,live])('distinguishes the frozen claim label from a physical reward assertion ($type)',data=>{
+  const {r,feed}=fixture();
+  feed(wire(data));
+  const check=(claim:string,judgment='领奖回执到账后再宣告完成')=>{
+    const action='guild claim 交单领奖';
+    return r.rejection(goal,'milestone',trial,action+' '+claim,scope,9200,{do:action,judgment,claim});
+  };
+  expect(check('本人原单交付，奖励已记账，待入箱')).toBeNull();
+  expect(check('交单已完成')).toBeTruthy();
+  expect(check('奖励已记账','奖励已取出装进背包')).toBeTruthy();
+  for(const c of ['奖励已记账，已入箱','奖励已记账，全部拿到','奖励已记账，已进箱','已记账并取出绿宝石','奖励已领','已到账'])
+    expect(check(c)).toBeTruthy();
+});

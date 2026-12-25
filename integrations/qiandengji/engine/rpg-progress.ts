@@ -10,7 +10,7 @@ type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:
 type Goal={kind?:string|null;text:string;target?:string|null;at?:number;restartAttempt?:boolean;
   evidenceScope?:string;plan?:{steps:readonly TrialChecklistStep[]}};
 type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null;evidenceScope?:string})[]};
-type ContractSlot=ContractGoal & {slot:number;revision?:number;status?:string;blockerReason?:string|null;recheckHold?:boolean};
+type ContractSlot=ContractGoal & {plan?:{steps:readonly {state?:string;judgment?:string|null;blocker?:unknown;dependsOn?:unknown}[]};slot:number;revision?:number;status?:string;blockerReason?:string|null;recheckHold?:boolean};
 const blockedSlot=(g:ContractSlot)=>g.status==='blocked'&&!g.recheckHold&&!g.restartAttempt&&!checkPortalBlock(g)&&
   /^contract:[a-f0-9]{64}$/u.test(g.evidenceScope??'')&&guildContractGoal(g);
 // After a cross-world death the sole revised slot may coexist with other
@@ -26,6 +26,20 @@ function portalReview(goals:readonly ContractSlot[]){
   return g;
 }
 export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
+// A receipt records a credit to the personal delivery queue. The registered
+// action may say "claim"; it is not itself a claim of physical possession.
+function requiresPhysicalReward(text:string,checkpoint?:GoalCheckpoint):boolean {
+  const physical=/(?:入包|入背包|入库|到账背包|已入箱|已进箱|已落箱|已到手|已取|已领|领到|领出|领取|取出|提取|拿到|拿走|实收|背包新增|槽位|箱格|已发放|已到账)/u;
+  const reward=/(?:领奖|领赏|奖励|奖品|报酬|绿宝石|酬劳)/u;
+  const claim=checkpoint?.claim??text;
+  const criterion=checkpoint?.judgment??'';
+  if (!reward.test([text,criterion,claim].join(' '))) return false;
+  if (physical.test(claim)||/(?:领奖|领赏|到账)/u.test(claim)||
+      physical.test(criterion.replace(/领奖回执到账/gu,''))||
+      (checkpoint&&physical.test(checkpoint.do))) return true;
+  if (!/(?:领奖|领赏|到账)/u.test(text+' '+criterion))return false;
+  return !checkpoint||!/(?:已记账|记入.{0,8}(?:待入箱|队列)|待入箱队列)/u.test(claim);
+}
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
@@ -551,13 +565,40 @@ export class RpgProgress {
   private settlement(goal:ContractGoal,scope:string|undefined,now:number){
     return this.receipts.find(goal,scope,now,(key,run)=>attemptScope(this.world,'contract',key,run));
   }
+  private recheckReceipt(goal:ContractGoal,scope:string|undefined,now:number){
+    const r=this.receipts.reference(goal,scope,now,(id,run)=>attemptScope(this.world,'contract',id,run));
+    if(r&&now-r.at>120_000)return '原单结算旁证过期，仅复核 mc_query '+JSON.stringify({
+      query:'journal.receipt',arguments:[r.id,r.run]})+'，不要重交或用新单替代。';
+  }
   settlementHint(goals:readonly ContractSlot[],now:number){
+    let stale:string|undefined;
     for(const goal of goals){
       if(goal.status==='paused')continue;
       const proof=this.settlement(goal,goal.evidenceScope,now);
-      if(proof)return '[原单核对] #'+goal.slot+' v'+(goal.revision??1)+' '+proof.id+'@'+proof.run.slice(0,8)+
+      const ref='[原单核对] #'+goal.slot+' v'+(goal.revision??1)+' ';
+      if(!proof){
+        const recheck=this.recheckReceipt(goal,goal.evidenceScope,now);
+        if(recheck&&!stale)stale=ref+recheck;
+        continue;
+      }
+      const steps=goal.plan?.steps;
+      const index=steps?.findIndex(s=>s.state==='pending')??-1;
+      const step=steps?.[index];
+      const next=step?.judgment&&!step.blocker&&!steps?.some(s=>s.dependsOn)
+        ? '按本人实证逐项登记 mc_goal milestone(slot='+goal.slot+',step='+(index+1)+',judgment)，本项：'+step.judgment.slice(0,58)
+        : '核对原槽各项证据';
+      return ref+proof.id+'@'+proof.run.slice(0,8)+
         (proof.source==='commit'?' 本人已交单。':' 本人原场次历史已完成。')+
-        '不要返工、重交或另接。留在本服按已有证据核对原槽未登记的步骤，再 done。奖励入箱不等于取出。';
+        '已验收，奖励已记账待入箱，未核实箱格或取出。'+next+'；齐后 done。勿返工、重交或另接。';
+    }
+    return stale;
+  }
+  /** Only defer immediate re-enrollment while this exact completed goal is
+   * waiting for its local progress checks. */
+  enrollmentHold(goals:readonly ContractSlot[],now:number){
+    for(const goal of goals){
+      if((goal.status??'active')!=='active'||!this.settlement(goal,goal.evidenceScope,now))continue;
+      return this.settlementHint([goal],now);
     }
   }
   private recordDelivery(row:{id:string;run:string;local?:string},now:number){
@@ -660,6 +701,10 @@ export class RpgProgress {
       if(active&&goal.target==='contract:'+active.id)return null;
       return '须用本人当前委托的完整 target（contract:加日志 sourceId）重新绑定原槽位。先查 journal ["mine"]，不能沿用旧场次或旧成绩。';
     }
+    if(this.settlement(goal,goal.evidenceScope,now))
+      return '本单施工和交单已结束。仅核对原槽里程碑，勿重做或改绑新单。';
+    const pending=this.recheckReceipt(goal,goal.evidenceScope,now);
+    if(pending)return pending;
     const candidate=this.boundContractGoal(goal,goal.evidenceScope);
     const live=this.contracts.match(candidate,now);
     if(live&&(!goal.evidenceScope||this.belongs(live,goal.evidenceScope)))return null;
@@ -894,17 +939,20 @@ export class RpgProgress {
     const claim=kind==='trial'?trialOrdinals(checkpoint?[text,checkpoint.judgment].join(' '):text):text;
     const floorClaim=kind==='trial'&&/清场|过关|清怪|清空|通关|清完|清第|打通|已过第|击败|击杀|亲手|领奖|奖励|\bfloorCleared\s*[:=]+\s*true\b/iu.test(claim);
     const requested=kind==='trial'?Array.from(claim.matchAll(/(?:第|到|至|清)\s*(\d+)\s*层|\bfloor\s*[:=]+\s*(\d+)/giu),m=>Number(m[1]??m[2])):[];
+    // Check reward assertions before the ordinary non-terminal milestone path.
+    if(kind==='contract'&&this.settlement(goal,binding,now)){
+      if(requiresPhysicalReward(text,checkpoint))
+        return '原单已验收交付，奖励已记账待入箱；不能据此确认箱格或提取。按记账事实登记，不得声称已领取。';
+      return null;
+    }
     if(!delivery&&action==='milestone'&&!floorClaim&&!requested.length&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
       &&!(kind==='contract'&&/交付|委托完成|guild claim|life claim|整单完成/u.test(text)))return null;
     if(kind==='contract'){
-      if(this.settlement(goal,binding,now)){
-        if(/领奖|领取奖励|取出.{0,6}(?:奖励|绿宝石)|奖励.{0,6}(?:已领|到账)/u.test(text))
-          return '只能核实原委托完成，未核实从个人箱提取奖励。';
-        return null;
-      }
+      const recheck=this.recheckReceipt(goal,binding,now);
+      if(recheck)return recheck;
       const closed=this.contracts.delivery(this.boundContractGoal(goal,binding),now);
       if(closed&&binding&&this.belongs(closed,binding)){
-        if(/领奖|领取奖励/.test(text))return '公会奖励已入箱，尚未确认本人取出。';
+        if(requiresPhysicalReward(text,checkpoint))return '公会奖励已记账，尚未确认实际箱格或本人取出。';
         return null;
       }
     }

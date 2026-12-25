@@ -1382,6 +1382,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return lead?{...replay,text:replay.text+' '+lead}:replay;
   }
   protected extensionCommandAdmission(command: string) {
+    if(/^\/mycli\s+guild\s+accept(?:\s|$)/iu.test(command.trim())){
+      const rpg=this.progressHere();
+      const hold=rpg?.enrollmentHold?.(this.goalTable().list,Date.now());
+      if(hold)return hold;
+    }
     const gate=this.circuitAdmission(command)??this.travelCycleIssue?.(command)??this.villageOrders?.admission(command,this.housingViewer())
       ??this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
