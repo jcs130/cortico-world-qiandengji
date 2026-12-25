@@ -196,6 +196,17 @@ it('links only live empty ration edges to a verified personal provision slot, on
   engine.bridge.invSynced=true;
   expect(engine.rationLead(now+74)).toContain('stash take 327 1');
   expect(engine.rationLead(now+75)).toBeUndefined();
+  for(const t of [1000,21000,55000])expect(engine.rationCarry(now+t)).toContain('stash take 327 1');
+  expect(engine.rationCarry(now+60001)).toBeUndefined();
+  bot.food=20;
+  expect(engine.rationCarry(now+8500)).toBeUndefined();
+  bot.food=16;
+  v.revision++;
+  expect(engine.rationCarry(now+8600)).toBeUndefined();
+  v.revision--;
+  items.push({name:'bread',count:1});
+  expect(engine.rationCarry(now+9000)).toBeUndefined();
+  expect(engine.rationLead(now+9000)).toBeUndefined();
   expect(observed).toEqual(['site/ration']);
 });
 

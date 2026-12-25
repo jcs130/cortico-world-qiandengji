@@ -1,3 +1,4 @@
+import { contractReceipt, receiptRequest } from './contract-receipt.ts';
 import type { ServerQueryDefinition } from 'agent-mc-world/extension';
 import { surveyReference } from './survey-reference.ts';
 import { censusReplyView } from './companion-view.ts';
@@ -322,6 +323,18 @@ function routeRead(query:ServerQueryDefinition){
 
 const sharedQueries: readonly ServerQueryDefinition[] = [
   journalDefinition('journal'), journalDefinition('tasks.overview'), guildRead('status'), guildRead('board'),
+  {
+    id:'journal.receipt',
+    description:'本人市场委托精确对账。参数依次为 tm_ 委托 ID、原场次完整小写 UUID。仅历史，不是新交单或物品到账。unknown 不代表未完成，勿重复交单。',
+    argumentsSchema:{type:'array',minItems:2,maxItems:2,items:{type:'string',maxLength:63,
+      pattern:'^(?:tm_[a-z0-9_]{1,60}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$'}},
+    command:args=>receiptRequest(args)?'/mycli journal receipt '+args.join(' ')+' --json':null,
+    matchReply(text,args,username){
+      if(!username||!receiptRequest(args))return null;
+      const v=payload(text,'MC_JOURNAL_RECEIPT'),r=v&&contractReceipt(v);
+      return v&&r&&r.source==='history'&&r.id===args[0]&&r.run===args[1]?{ok:true,data:v}:null;
+    },
+  },
   guildExam('promotion'), guildExam('status'), guildExam('info'),
   {
     id: 'trial.status',
