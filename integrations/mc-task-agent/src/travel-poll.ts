@@ -186,6 +186,9 @@ class LegacyObservationDisclosure {
 // old installations working until their next SDK upgrade.
 export type ObservationDisclosure = Pick<LegacyObservationDisclosure,'record'|'reset'|'available'|'epoch'> & {
   finishEvidence?():void;
+  goalReadback?(epoch:number, scope:string|undefined, round:number|undefined, args:Dict,
+    reply:{text?:string;data?:unknown;failed?:boolean;execution?:unknown}, facts:unknown,
+    digest:(payload:string)=>string):{text:string;terminalNoRetry?:true}|undefined;
   reviewRead?(epoch:number, scope:string|undefined, round:number|undefined, name:string, args:Dict,
     reply:{data?:unknown;failed?:boolean;execution?:unknown}, facts:unknown, reused?:boolean):'normal'|'decide'|'yield';
   recordForTurn?(epoch:number, scope:string, args:Dict, result:unknown, facts:unknown): 'normal'|'yield'|'alternative';
@@ -224,4 +227,16 @@ export function rotatedRead<T extends {text:string; failed?:boolean; terminalNoR
   }
   return {...outcome,terminalNoRetry:true as const,text:outcome.text+
     '\n[现场] 同地重复采样，观察暂收起最多 25 秒。按证据行动或结束本轮，新任务或新消息可提前恢复。'};
+}
+
+
+/** Preserve the server/world and any raw JSON on the final line. Never
+ * decorate unframed machine-readable receipts for independent consumers. */
+export function presentDecisionRead(text:string,header:string|undefined,decision:'normal'|'decide'|'yield'|undefined,
+  projection?:{text:string;terminalNoRetry?:true}) {
+  const lead=header&&text.startsWith(header+'\n') ? header+'\n' : '';
+  if(projection && lead)return {...projection,text:lead+projection.text};
+  if(decision==='yield')return {text,terminalNoRetry:true as const};
+  if(decision!=='decide'||!text||(!lead&&/^\s*[\[{]/u.test(text)))return {text};
+  return {text:lead+'多轮只读。用已有证据推进一步。确需补查时只查缺项；若已在执行则等回执。\n'+text.slice(lead.length)};
 }

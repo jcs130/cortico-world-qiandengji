@@ -141,6 +141,13 @@ function siteGrant(d:Row,viewer:Viewer,now:number):Project|undefined {
     plot:{plotId:row.site,min,max,validUntil:null},materials,components,outputs:outputCells};
 }
 
+export type CircuitProbe = (area:{min:Point;max:Point;outputs:readonly Point[]})=>{
+  wireSites:Point[]; fragileDust:Point[];
+  controls:{at:Point;ref:Point;face:'east'|'west'|'south'|'north';back:boolean}[];
+  switches:{at:Point;ref:Point}[];
+}|undefined;
+const distance2=(a:Point,b:Point)=>a.reduce((s,n,i)=>s+(n-b[i]!)**2,0);
+
 class EngineeringAccess {
   private site?:Project;
   private stamp?:{session:string;seq:number;connection:number};
@@ -307,6 +314,79 @@ class EngineeringAccess {
         if(empty(at)&&empty(below))return '未派工。['+at+'] 下方空气，支撑格 ['+below+'] 在承包区外。不要在这个空格补线、点空气或重复查权限。先试现有按钮；仍缺路时在输出旁找场内有支撑的按钮位，改动后各路重测。';
       }
     }
+  }
+  // Facts come from the same owner-bound detail as the admission gate. The
+  // brief is a read-only projection: replay never refreshes a permit or check.
+  private lastReplay?: {project:Project; count:number};
+  private lastMiss?: {project:Project; command:string; at:number};
+  // Tab completion is advisory, not a way to submit a protection or progress
+  // check. Keep the original unconfirmed result tied to this exact prompt.
+  completionFallback(command:string,viewer:Viewer|undefined,now:number,miss=false){
+    const p=this.context(viewer,now);
+    if(!p||this.pending(now)||command.length>256||/[\p{Cc}\p{Zl}\p{Zp}]/u.test(command))return;
+    const prefix=command.trimEnd();
+    const market=prefix==='/mycli guild market'||prefix==='/mycli guild market '+p.task;
+    const protect=/^\/mycli protect place(?: (-?\d+) (-?\d+) (-?\d+))?$/u.exec(prefix);
+    if(!market&&!protect)return;
+    if(protect?.[1]&&!contains(p.plot,[Number(protect[1]),Number(protect[2]),Number(protect[3])]))return;
+    const last=this.lastMiss;
+    if(miss)this.lastMiss={project:p,command,at:now};
+    else if(last?.project!==p||last.command!==command||now<last.at||now-last.at>=45_000)return;
+    const active=this.current(viewer,now);
+    const next=(active?'本人当前承包 '+p.task+'，工地 ['+p.plot.min+']至['+p.plot.max+']。'
+      :'需要施工时用 action:"run" 单独查 /mycli guild market '+p.task+'，等本人承包详情。')+
+      (market?'不要用 suggest 刷新许可。':'protect place <x> <y> <z> 只预检，不会施工或授权。');
+    return {failed:true as const,text:(miss?'命令补全未返回。':'相同补全刚未返回，本次未重发。')+
+      '没有执行命令。'+next,data:{status:'unconfirmed',code:'completion_unconfirmed',executed:false,reused:!miss},
+      feedback:{outcomeKind:'fail_precondition' as const,code:'completion_unconfirmed',
+        ...(!miss?{redundantPoll:true as const,terminalNoRetry:true as const}:{})}};
+  }
+  recentInspection(command:string,viewer:Viewer|undefined,now=Date.now()){
+    const p=this.current(viewer,now);
+    if(!p||this.pending(now)||now-p.at>=12_000||now-p.observed>=12_000
+      ||command.trim()!=='/mycli guild market '+p.task)return;
+    if(this.lastReplay?.project!==p)this.lastReplay={project:p,count:0};
+    return {text:'刚查过本人承包详情，未重发，不延长授权。'+this.brief(viewer,now),
+      data:{status:'recent_read',task:p.task,stage:p.stage,observedAt:p.observed,sent:false},
+      feedback:{outcomeKind:'ok_reused' as const,code:'recent_contract_detail',redundantPoll:true as const,
+        ...( ++this.lastReplay.count>=2 ? {terminalNoRetry:true as const} : {})}};
+  }
+  // Only corroborated server readings describe deficits. Sight supplies
+  // candidates, never component credit, passage or a new building permit.
+  repairHint(viewer:Viewer|undefined,now:number,read:CircuitProbe,stock?:(item:string)=>number|undefined){
+    const p=this.current(viewer,now),at=viewer?.at,x=this.check;
+    if(!p||!at||!p.outputs.size||this.pending(now)||at.some((v,i)=>v<p.plot.min[i]!-12||v>p.plot.max[i]!+12))return;
+    const last=x?.sample&&now>=x.at&&now-x.at<600_000?x.sample:undefined;
+    const outputs=[...p.outputs.keys()].flatMap(k=>{const a=corner(k);return a?[a]:[];});
+    const survey=read({min:p.plot.min,max:p.plot.max,outputs});
+    if(!survey)return;
+    const insidePlot=(cell:Point)=>contains(p.plot,cell);
+    const tips:string[]=[];
+    const missing=last?.missing.find(m=>m.item==='redstone')?.need??0;
+    const wires=p.materials.has('redstone_wire')||p.materials.has('redstone');
+    const fragile=wires?survey.fragileDust.filter(insidePlot):[];
+    const count=missing+fragile.length;
+    if(wires&&count){
+      const available=stock?.('redstone');
+      if(missing)tips.push('上次工地缺线×'+missing+(available===undefined?'':'，背包红石粉×'+available));
+      if(fragile.length)tips.push('活塞顶线 '+fragile.slice(0,2).map(c=>'['+c+']').join('、')+' 伸出易掉，另备'+fragile.length+'处固定支撑');
+      const anchors=survey.wireSites.filter(c=>insidePlot(c)&&!p.outputs.has(c.join(','))&&c.join()!==at.join())
+        .sort((a,b)=>distance2(a,at)-distance2(b,at)).slice(0,Math.min(3,count));
+      if(anchors.length&&available!==0)tips.push('可见稳固空位，可单独 build material:"redstone" anchors:'+JSON.stringify(anchors)+'，勿混入输出格');
+    }
+    if(last?.failures.size&&p.materials.has('stone_button')){
+      const needsOn=(ref:Point)=>last.failures.get(ref.join())==='missing_on'&&!this.cycled.has(ref.join())
+        &&!this.powered.has(ref.join());
+      const free=survey.switches.find(s=>needsOn(s.ref)&&insidePlot(s.at)&&!this.attempted.has(s.at.join()));
+      const side=survey.controls.find(c=>needsOn(c.ref)&&insidePlot(c.at)&&!this.attempted.has(c.at.join()));
+      if(free)tips.push('['+free.ref+']缺通电，相邻按钮 ['+free.at+'] 可试，连接待证');
+      if(side){
+        const available=stock?.('stone_button');
+        tips.push('['+side.ref+']缺通电，'+(available===0?'需另备一个控制按钮':(available===undefined?'':'背包按钮×'+available+'，')+
+          '可单独 build material:"stone_button" on:'+JSON.stringify([{at:side.ref,face:side.face}])+'，装好后 use at:['+side.at+']'));
+      }
+    }
+    if(tips.length)return '[工地实查] '+tips.join('。')+'。最后一次改动后各路都要重新触发并等复位，以验收为准。';
   }
   expireGrant(){this.site=undefined;}
   private refresh?: {project:Project; at:number};
@@ -552,7 +632,7 @@ class EngineeringAccess {
     // Keep fresh evidence ahead of the static bill of materials when the
     // consumer has a smaller scene budget than this server's checklist.
     if(p)return '[本人承包] '+p.task+' 第'+p.stage+'阶段 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+']，仅场内指定材料逐格安装。'+
-      (advice??'施工后到场 /mycli guild verify。')+(p.checklist?p.checklist+'。':'')+'过期重查 /mycli guild market '+p.task+'。';
+      (advice??'施工后到场 /mycli guild verify。')+(p.checklist?'总要求（非缺口）'+p.checklist+'。':'')+'过期重查 /mycli guild market '+p.task+'。';
   }
 }
 

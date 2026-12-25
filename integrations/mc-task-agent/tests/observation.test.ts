@@ -480,3 +480,19 @@ test('visualSight passes through currentSceneParts and formatSceneUpdate within 
   const full = formatSceneUpdate('minecraft:overworld', parts, undefined, 4_000)!;
   assert.match(full.text, /视觉视野.*mc_review_view/u);
 });
+
+test('companion device clocks and distance jitter deduplicate without hiding LOS, identity or proximity changes', () => {
+  const sample = (d:number,changes:Record<string,unknown>={}) => ({companions:
+    '[伙伴当前观察；旧服务端采样不覆盖此项]\n队友 当前 '+JSON.stringify({
+      uuid:'u1',entityId:30,source:'entity-snapshot',distance:d,sampledAt:'2026-01-01T10:04:01Z',
+      direction:'west',dy:0,lineOfSight:true,...changes})});
+  const before = formatSceneUpdate('w',sample(5.12),undefined,1000)!;
+  assert.match(before.text,/5\.12/u);
+  const changed=(d:number,o:Record<string,unknown>={})=>
+    formatSceneUpdate('w',sample(d,{sampledAt:'2026-01-01T10:04:11Z',...o}),before.next,2000);
+  assert.equal(changed(5.98),null);
+  assert.ok(changed(4));
+  for (const x of [{lineOfSight:false},{dy:1},{uuid:'u2'},{entityId:31},{direction:'north'},{source:'chat'},{danger:true}])
+    assert.ok(changed(5.98,x));
+  assert.ok(formatSceneUpdate('w2',sample(5.98),before.next,2000));
+});

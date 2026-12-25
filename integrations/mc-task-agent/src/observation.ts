@@ -404,6 +404,7 @@ export function currentScene(facts: WorldRequestFacts | null, after: number): st
 /** Preserve the original measurement. Suppress timestamps and bounded jitter, never a phase,
  * identity, coordinate, proximity threshold, quantity or threat change. */
 function sameSceneReading(key: string, a: string | undefined, b: string): boolean {
+  const band = (n:number) => [2,4,6,8,12,16,24,32,48,64].find(x => n <= x) ?? Math.ceil(n/16)*16;
   if (!a || !['nativeRpg','guildState','companions','place','worker','queue','rpgProgress','coBuild'].includes(key)) return false;
   function stable(text: string): string {
     if (key === 'nativeRpg' || key === 'guildState' || key === 'companions') {
@@ -412,10 +413,23 @@ function sameSceneReading(key: string, a: string | undefined, b: string): boolea
     if (key === 'queue') text = text.replace(/(已跑|耗时)\s*\d+(?:\.\d+)?s/gu,'$1…');
     // Worker counters already exclude reads. Never suppress a real action increment.
     if ((key === 'companions' || key === 'place') && !/危险|受伤|敌对|濒死|爆炸|苦力怕|岩浆|攻击/u.test(text)) {
+      if (key === 'companions' && text.startsWith('[伙伴当前观察；旧服务端采样不覆盖此项]\n')) {
+        // A timestamp inside a quoted message is never an observation clock.
+        // Only compare complete native observation records, keep the original
+        // bytes for delivery and propagate any identity/LOS/vertical change.
+        text = text.replace(/ 当前 (\{[^\r\n]*\})$/gmu, (line, json) => {
+          try {
+            const o=JSON.parse(json);
+            if (o.source!=='entity-snapshot' || !Number.isSafeInteger(o.entityId)
+              || typeof o.uuid!=='string' || typeof o.sampledAt!=='string'
+              || !Number.isFinite(Date.parse(o.sampledAt)) || !Number.isFinite(o.distance) || o.distance<0) return line;
+            return ' 当前 '+JSON.stringify({...o,sampledAt:'[采样]',distance:'≤'+band(o.distance)});
+          } catch { return line; }
+        });
+      }
       text = text.replace(/(?<![-\d.])(\d+(?:\.\d+)?) 格(?=有|[，。；）])/gu, (_, n) => {
         const value = Number(n);
-        const band = [2,4,6,8,12,16,24,32,48,64].find(x => value <= x) ?? Math.ceil(value/16)*16;
-        return '≤' + band + '格';
+        return '≤' + band(value) + '格';
       });
     }
     return text;

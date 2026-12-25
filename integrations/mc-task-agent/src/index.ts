@@ -1,5 +1,5 @@
 import { personalActivity, personalStart, splitGameSpeech } from './personal-activity.ts';
-import { runningQueueSubscription, ObservationDisclosure, rotatedRead, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
+import { presentDecisionRead, runningQueueSubscription, ObservationDisclosure, rotatedRead, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { blockedWorkProjection } from './blocked-work.ts';
 import { blockedIdleDecision, type RecentBlock } from './idle-readiness.ts';
@@ -16,7 +16,7 @@ import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, 
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
-import { contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
+import { switchReceipt, contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, isPassiveHudTimer, passiveAmbient, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { windowActionError, outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createRecovery } from './recovery.ts';
@@ -1391,9 +1391,12 @@ const definition = (hostBody?: HostBody) => ({
               ? JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]) : undefined;
             const reading=instance.observations.reviewRead?.(readEpoch,pollScope,ctx.round,tool.name,args,
               reply,facts,feedback?.outcomeKind==='ok_reused');
-            if (reading==='yield') return { ...outcome, terminalNoRetry:true as const };
-            if (reading==='decide' && outcome.text && !/^[\s]*[\[{]/u.test(outcome.text))
-              outcome.text+='\n已连续多轮只读。证据够就推进下一步；在执行则等结果，缺证据只补关键一项。';
+            const projection=tool.name==='mc_goal' && reading!=='yield'
+              ? instance.observations.goalReadback?.(readEpoch,pollScope,ctx.round,args,
+                reply,facts,raw=>createHash('sha256').update(raw).digest('hex')) : undefined;
+            const readView=presentDecisionRead(outcome.text,receivedScope?scopePrefix(receivedScope):undefined,reading,projection);
+            if (readView.terminalNoRetry || projection) return { ...outcome,...readView };
+            outcome.text=readView.text;
             if (tool.name === 'mc_observe' && receivedScope?.world) {
               const scope=JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]);
               const idleEvidence=!reply.failed && feedback?.outcomeKind==='ok_reused'
@@ -1623,7 +1626,7 @@ const definition = (hostBody?: HostBody) => ({
               return { text: `你当前已经连在「${target.label}」（${target.id}），无需重复切换。` };
             }
             if (switching) {
-              return { failed: true, text: '正在切换服务器，请等待当前切换完成。' };
+              return { failed: true, terminalNoRetry:true as const, text: '正在切换服务器，请等待当前切换完成。' };
             }
             const elapsed = Date.now() - lastAgentSwitchAtMs;
             if (lastAgentSwitchAtMs > 0 && elapsed < AGENT_SWITCH_COOLDOWN_MS) {
@@ -1672,17 +1675,8 @@ const definition = (hostBody?: HostBody) => ({
             } finally {
               switching = null;
             }
-            if (switchError) {
-              const msg = switchError instanceof Error ? switchError.message : String(switchError);
-              return {
-                failed: true,
-                text: `切换到「${target.label}」失败（${msg.slice(0, 160)}），已自动切回「${prevLabel}」。`,
-              };
-            }
-            const addr = target.publicServerAddress ? `，公开地址：${target.publicServerAddress}` : '';
-            return {
-              text: `已成功从「${prevLabel}」切换到「${target.label}」（${target.id}，Minecraft ${target.version}${addr}）。旧服建筑/背包/蓝图已独立保留；系统前缀与本服专属工具将在本轮结束自动刷新。你可以先用 avatar_voice 自然地告诉观众换服啦，并主动查查本服指南/记忆/进服公告/随身书与菜单（或请教在线玩家），摸清本服传送与特色玩法后记入 mc_memory！`,
-            };
+            return switchReceipt(prevLabel,prevServerId,target,active?.activeServerId,
+              active?.body.status().connection?.ready===true,switchError);
           },
         });
         if (instance?.desktopStore) {
