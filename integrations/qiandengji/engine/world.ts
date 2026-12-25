@@ -177,9 +177,11 @@ protected readonly trialSearch = new TrialSearchState();
   private rationTicket?:{at:number; scope:string; key:string; item:string; announced:boolean};
   // Hunger, inventory eligibility and eating all belong to the SDK. This
   // pack only knows how to locate ordinary provisions on the personal pages.
-  private rationContext(now:number){
+  private rationContext(now:number,carry=false){
     const ticket=this.rationTicket;
-    if(!ticket||ticket.announced||now<ticket.at||now-ticket.at>20_000||this.shuttingDown)return;
+    // One short lookup window, a separate read-only handoff view. Reading
+    // the latter must never refresh validity, start a lookup or emit events.
+    if(!ticket||ticket.announced!==carry||now<ticket.at||now-ticket.at>(carry?60_000:20_000)||this.shuttingDown)return;
     const view=this.housingViewer(),bot=this.bridge?.bot;
     if(!view||!bot||this.bridge?.invSynced!==true||bot.currentWindow||!(bot.health>0&&bot.food>=0&&bot.food<=17))return;
     const key=JSON.stringify([view.connection,view.revision,view.ownerUuid,view.worldKey,ticket.scope,ticket.item]);
@@ -188,6 +190,12 @@ protected readonly trialSearch = new TrialSearchState();
       &&/^(?:bread|baked_potato|cooked_[a-z_]+)$/u.test(s.name));
     if(carried===undefined)return;
     return {key,scope:ticket.scope,item:ticket.item,view,bot,carried};
+  }
+  private rationCarry(now:number){
+    const ctx=this.rationContext(now,true);
+    if(!ctx||ctx.carried||ctx.bot._client?.state!=='play'||!this.stashMaterials?.hasCandidate(ctx.view,ctx.item,now))return;
+    const source=this.stashMaterials.retrieval(ctx.view,ctx.item,now);
+    if(source)return '[本人补给] '+ctx.item+' '+source+' 远程取物耗魔力，到账后等自动进食。';
   }
   private rationLead(now:number){
     const ctx=this.rationContext(now);
@@ -1313,7 +1321,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const ctx=this.repairLead(now);
     if(!ctx||ctx.carried||!this.repairLookup?.confirmedPage(ctx.key,receipt.arguments[0],receipt.sentAtMs,now))return;
     const hint=this.circuitRepair(now);
-    if(hint)super.emit('minecraft.event','[工地实查] '+hint,false,{trigger:'debounce'});
+    if(hint)super.emit('minecraft.event',hint.startsWith('[工地实查]')?hint:'[工地实查] '+hint,false,{trigger:'debounce'});
   }
   private probeCircuit(area:Parameters<CircuitProbe>[0]){
     const bot=this.bridge?.bot;
@@ -1327,15 +1335,16 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const ctx=this.supplyContext(now);
     if(ctx&&this.awaitingRepair(ctx.scope,now))
       return '[工地实查] 正核对个人箱 '+ctx.item+'，未确认缺货。可先看缺通电的输出及固定支撑，不必重查或切换委托。';
+    let existingControl=false;
     const suggestion=this.housing?.engineering?.repairHint?.(viewer,now,area=>this.probeCircuit(area),item=>{
       if(bot.currentWindow||this.bridge?.invSynced!==true)return;
       return bot.inventory?.items?.().reduce((n,i)=>n+(i.name===item?i.count:0),0);
-    },item=>this.stashMaterials?.retrieval?.(viewer,item,now));
+    },item=>this.stashMaterials?.retrieval?.(viewer,item,now),()=>{existingControl=true;});
     // A valid page can arrive while the output is behind the camera. Keep
     // its location separate from the visual deduction and from the bag.
     const source=ctx&&!ctx.carried&&this.stashMaterials?.hasCandidate?.(ctx.view,ctx.item,now)
       ?this.stashMaterials.retrieval(ctx.view,ctx.item,now):undefined;
-    if(!source||suggestion?.includes(source))return suggestion;
+    if(!source||existingControl||suggestion?.includes(source))return suggestion;
     return [suggestion,ctx!.item+' '+source].filter(Boolean).join(' ');
   }
   private circuitReadout(sampledAt:number,passive:boolean){
@@ -2747,8 +2756,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     });
     const history=rosterHistoryHint(facts.parts?.find(p=>p.key==='goals')?.text??'');
     const activePlans=rpg?this.goalTable().list:[];
+    const physical='readiness' in facts&&record(facts.readiness)?facts.readiness:undefined;
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
+      parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),
+        !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
@@ -3130,7 +3141,14 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
       && report.steps){
       if(report.steps.some(s=>s.outcome==='ok'&&['build','dig','excavate','level','use'].includes(s.skill??'')))this.checks?.clear();
-      this.housing?.engineering?.changed(report.steps,this.housingViewer(),Date.now());
+      const check=this.housing?.engineering?.changed(report.steps,this.housingViewer(),Date.now());
+      const bot=this.bridge?.bot;
+      if(check&&bot&&this.canReadAtSpawn(check.command.slice(1))){
+        setTimeout(()=>{
+          if(!this.shuttingDown&&this.bridge?.bot===bot&&this.canReadAtSpawn(check.command.slice(1)))
+            this.scheduleEngineeringRead(bot,check);
+        },1250).unref();
+      }
       if(report.kind==='done'&&report.steps.some(s=>s.skill==='goto'))this.checkSurveyArrival();
     }
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps

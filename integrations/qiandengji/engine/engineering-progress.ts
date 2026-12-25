@@ -57,3 +57,31 @@ export function describeCircuit(sample?:CircuitReading) {
   return (sample.missing.length?'先补 '+sample.missing.map(x=>x.item+'×'+x.need).join('、')+'。':sample.partsComplete?'上次验收部件数量已够。':'')+
     (rows.length?'本次缺路 '+rows.join('；')+'。':'');
 }
+
+/** Site details are observations, never claim/verification receipts. Both
+ * parts of a reading must identify the exact frozen step. Never supplement
+ * an unavailable current sample with blocks from a historical check. */
+export function readEngineeringDetail(d:Row,p:{task:string;run:string;stage:number;plot:{plotId:string};
+  components:ReadonlyMap<string,number>;outputs:ReadonlyMap<string,string>},now:number) {
+  const e=d.engineeringEvidence;
+  if(!record(e)||d.runId!==p.run||d.id!==p.task||d.currentStep!==p.stage||e.schemaVersion!==1||e.readOnly!==true||
+     e.scope!=='current_step'||e.step!==p.stage||e.task!==p.task||e.runId!==p.run||e.site!==p.plot.plotId)return;
+  const c=e.current;
+  if(!record(c)||c.status!=='observed'||!record(c.evidence)||!Number.isSafeInteger(c.observedAt)||
+     !Number.isSafeInteger(d.observedAt)||Number(c.observedAt)>Number(d.observedAt)||
+     Number(c.observedAt)>now+5000||now-Number(c.observedAt)>30_000)return;
+  const value=c.evidence;
+  if(value.site!==p.plot.plotId||!record(value.missingComponents)||!record(value.added)||
+      !p.outputs.size||!Array.isArray(value.signalOutputs)||value.signalOutputsRequired!==p.outputs.size||
+      !Number.isSafeInteger(value.signalOutputsVerified))return;
+  const count=Number(value.signalOutputsVerified),total=p.outputs.size;
+  for(const [material,required] of p.components){
+    const key=material.toUpperCase(),made=value.added[key]??0;
+    if(!Number.isSafeInteger(made)||Number(made)<0||
+      (value.missingComponents[key]??0)!==Math.max(0,required-Number(made)))return;
+  }
+  const reason=Object.keys(value.missingComponents).length?'missing_components':'signal_not_observed';
+  const sample=readCircuit(value,p,reason,count,total);
+  if(!sample)return;
+  return {sample,count,total,at:Math.min(now,Number(c.observedAt))};
+}

@@ -426,6 +426,73 @@ describe('bound signal and supplies from the private market receipt',()=>{
     if(send)h.engineering.submitted('/mycli guild verify',now-100,viewer);
     return h.engineering.observe(MARKET_CHANNEL,Buffer.from(JSON.stringify(d)),viewer,now);
   };
+  const currentCircuit=(e:typeof evidence,extra:Record<string,unknown>={})=>({...site,runId:'run-12',sequence:3,
+    engineeringEvidence:{schemaVersion:1,scope:'current_step',readOnly:true,task:'tm_demo',runId:'run-12',step:1,site:'demo',
+      lastCheck:{checkedAt:now-1,reason:'missing_components',evidence},
+      current:{status:'observed',observedAt:now,evidence:e},...extra}});
+  const wired={...evidence,added:{PISTON:2,REDSTONE_WIRE:8},missingComponents:{}} as typeof evidence;
+  it('distinguishes current wiring from a failed formal inspection and does not grant a claim',()=>{
+    const h=new Housing(),g=h.engineering;
+    read(h,site);read(h,response);
+    expect(g.materialNeeds(viewer,now)).toEqual([{item:'redstone',need:2}]);
+    read(h,currentCircuit(wired));
+    expect(g.materialNeeds(viewer,now)).toEqual([]);
+    expect(g.brief(viewer,now)).toContain('现场通断 1/2');
+    const probe=()=>({fragileDust:[[-7,66,9] as const],wireSites:[[-10,64,5] as const],
+      switches:[{ref:[-7,65,9] as const,at:[-8,65,9] as const}],controls:[]});
+    const hint=g.repairHint({...viewer,at:[-8,65,8]},now,probe,()=>0);
+    expect(hint).toContain('相邻按钮');
+    expect(hint).not.toMatch(/备石按钮|先备|上次工地缺线|另备|anchors/u);
+    expect(g.recovery(viewer,now)).toContain('-7,65,9');
+    expect(g.verificationIssue('/mycli guild claim',viewer,now)).toContain('未交付');
+    expect(g.verificationIssue('/mycli guild verify',viewer,now)).toBeUndefined();
+    expect(g.recovery(viewer,now+30001)).toContain('待核');
+    expect(g.materialNeeds(viewer,now+30001)).toEqual([]);
+    expect(g.recovery({...viewer,revision:3},now)).toBeUndefined();
+  });
+  it('coalesces real switches to a single delayed read in the same grant and respects verification',()=>{
+    const h=new Housing(),g=h.engineering;
+    const pressAt=(z:number)=>({skill:'use',outcome:'ok',observedEffect:{at:[-9,65,z] as [number,number,number],
+      before:{target:{name:'stone_button'}},changed:{target:true}}});
+    read(h,currentCircuit(wired));
+    const first=g.changed([pressAt(7)],viewer,now);
+    expect(first?.command).toBe('/mycli guild market tm_demo');
+    expect(first?.valid(viewer,now+50)).toBe(false);
+    const next=g.changed([pressAt(8)],viewer,now+150);
+    expect(first?.valid(viewer,now+1500)).toBe(false);
+    expect(next?.valid({...viewer,revision:3},now+1550)).toBe(false);
+    expect(next?.valid(viewer,now+1550)).toBe(true);
+    expect(next?.valid(viewer,now+1551)).toBe(false);
+    expect(g.changed([pressAt(8)],viewer,now+2000)).toBeUndefined();
+    const last=g.changed([pressAt(9)],viewer,now+7000);
+    g.submitted('/mycli guild verify',now+7100,viewer);
+    expect(last?.valid(viewer,now+8500)).toBe(false);
+    const legacy=new Housing();
+    read(legacy,site);
+    expect(legacy.engineering.changed([pressAt(7)],viewer,now)).toBeUndefined();
+  });
+  it('cannot use an observed all-green detail as a terminal or ignore the following official check',()=>{
+    const h=new Housing(),g=h.engineering;
+    const done={...wired,signalOutputsVerified:2,signalOutputs:wired.signalOutputs.map(o=>({...o,seenOn:true,verified:true,reason:'verified'}))};
+    read(h,currentCircuit(done));
+    expect(g.recovery(viewer,now)).toContain('现场通断 2/2');
+    expect(g.verificationIssue('/mycli guild claim',viewer,now)).toContain('未交付');
+    expect(g.verificationIssue('/mycli guild verify',viewer,now)).toBeUndefined();
+    expect(g.repairKit(viewer,now)).toEqual([]);
+    read(h,{...response,sequence:4});
+    expect(g.materialNeeds(viewer,now)).toEqual([{item:'redstone',need:2}]);
+  });
+  it.each([{step:2},{runId:'different'},{site:'other'},{scope:'board'},{readOnly:false},
+    {current:{status:'unknown',reason:'scan_busy'}},{current:{status:'observed',observedAt:now-31000,evidence}},
+    {current:{status:'observed',observedAt:now,evidence:{...evidence,missingComponents:{}}}},
+    {current:{status:'observed',observedAt:now,evidence:{...evidence,signalOutputsVerified:2}}}])
+    ('never fills an absent live scan with old stock or failures %o',patch=>{
+      const h=new Housing(),g=h.engineering;
+      read(h,site);read(h,response);read(h,currentCircuit(evidence,patch));
+      expect(g.recovery(viewer,now)).toContain('待核');
+      expect(g.repairKit(viewer,now)).toEqual([]);
+      expect(g.materialNeeds(viewer,now)).toEqual([]);
+    });
   it('rejoins a fresh self check received before the site detail, without conferring any write authority',()=>{
     const h=new Housing(),g=h.engineering;
     const readOnly=checkFirst(h);

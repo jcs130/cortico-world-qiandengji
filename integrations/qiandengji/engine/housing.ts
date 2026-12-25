@@ -1,4 +1,4 @@
-import { describeCircuit, readCircuit, type CircuitReading } from './engineering-progress.ts';
+import { describeCircuit, readCircuit, readEngineeringDetail, type CircuitReading } from './engineering-progress.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 
 type Point = readonly [number, number, number];
@@ -153,6 +153,10 @@ const distance2=(a:Point,b:Point)=>a.reduce((s,n,i)=>s+(n-b[i]!)**2,0);
 
 class EngineeringAccess {
   private site?:Project;
+  private refreshable?:Project;
+  private lastSwitchRead?:number;
+  private switchReadBudget=0;
+  private switchRevision=0;
   private stamp?:{session:string;seq:number;connection:number};
   // Historical scope is only a key for a read. It can never authorize a write.
   private recent?: Project;
@@ -230,7 +234,8 @@ class EngineeringAccess {
   private submittedAt?:number;
   private sentBy?:Viewer;
   private clearCircuit(){
-    this.layoutChanged=false;this.check=undefined;this.submittedAt=undefined;this.sentBy=undefined;
+    this.switchRevision++;
+    this.layoutChanged=false;this.survey=undefined;this.check=undefined;this.submittedAt=undefined;this.sentBy=undefined;
     this.transitions.clear();this.attempted.clear();this.buttons.clear();this.powered.clear();this.cycled.clear();
   }
   needsOutput(name:string,x:number,y:number,z:number){
@@ -272,10 +277,12 @@ class EngineeringAccess {
     const p=this.context(viewer,now);
     if(!p||!viewer?.at||!p.outputs.size||!p.materials.has('stone_button'))return;
     const existing=new Set<string>(), candidates:{from:string;to:string}[]=[], fronts:string[]=[];
+    const filter=this.diagnosis(now)?.sample;
+    if(this.survey!==undefined&&(!filter||!filter.failures.size))return;
     const excluded=new Set<string>();
     for(const [key,name] of p.outputs){
       const at=corner(key);
-      if(this.check?.sample?.failures.size&&!this.check.sample.failures.has(key))continue;
+      if(filter?.failures.size&&!filter.failures.has(key))continue;
       if(!at||!['piston','sticky_piston','redstone_lamp'].includes(name)
         ||at.some((v,i)=>Math.abs(v-viewer.at![i]!)>12))continue;
       const [x,y,z]=at;
@@ -310,7 +317,7 @@ class EngineeringAccess {
     }
     for(const id of excluded)existing.delete(id);
     const freeCells=candidates.filter(row=>!excluded.has(row.to));
-    const diagnosis=fronts.length?'活塞 '+fronts.slice(0,2).join('；')+'。伸出面不能直接给该活塞供电，'+(this.check?.sample?.failures.size?'先修上报缺路。':'尚不确定是哪路未通过。'):'';
+    const diagnosis=fronts.length?'活塞 '+fronts.slice(0,2).join('；')+'。伸出面不能直接给该活塞供电，'+(filter?.failures.size?'先修上报缺路。':'尚不确定是哪路未通过。'):'';
     if(passive)return diagnosis||undefined;
     if(!existing.size&&!freeCells.length&&!diagnosis)return;
     return '[调试] '+diagnosis+(diagnosis?'先查侧面或背面供电与伸展空间。仅在有权且确认自建时调整；改动后所有输出须重新通断。':'')
@@ -419,7 +426,7 @@ class EngineeringAccess {
   // A potential test control is a tool to keep, not a missing component
   // asserted by the server. Never debit inventory or fabricate a requirement.
   repairKit(viewer:Viewer|undefined,now=Date.now()){
-    const p=this.context(viewer,now),x=this.check;
+    const p=this.context(viewer,now),x=this.diagnosis(now);
     if(!p||!p.materials.has('stone_button')||!x?.sample||now<x.at||now-x.at>=600_000)return [];
     for(const [ref,fault] of x.sample.failures)
       if(fault==='missing_on'&&!this.cycled.has(ref)&&!this.powered.has(ref))return ['stone_button'];
@@ -428,16 +435,17 @@ class EngineeringAccess {
   // Never reconstruct a bill from goal prose. The fresh grant and the most
   // recent compatible site reading must refer to the same attempt.
   repairSupply(viewer:Viewer|undefined,now:number){
-    const p=this.current(viewer,now),at=viewer?.at,check=this.check;
-    if(!p||!at||!check||check.changed||this.pending(now)||
+    const p=this.current(viewer,now),at=viewer?.at,check=this.diagnosis(now);
+    if(!p||!at||!check||('changed' in check&&check.changed)||this.pending(now)||
       at.some((v,i)=>v<p.plot.min[i]!-12||v>p.plot.max[i]!+12))return;
     const [item]=this.repairKit(viewer,now);
     if(item)return {task:p.task,run:p.run,stage:p.stage,item,measuredAt:check.at};
   }
   repairHint(viewer:Viewer|undefined,now:number,read:CircuitProbe,stock?:(item:string)=>number|undefined,
-    supply?:(item:string)=>string|undefined){
-    const p=this.current(viewer,now),at=viewer?.at,x=this.check;
+    supply?:(item:string)=>string|undefined,onExistingControl?:()=>void){
+    const p=this.current(viewer,now),at=viewer?.at,x=this.diagnosis(now);
     if(!p||!at||!p.outputs.size||this.pending(now)||at.some((v,i)=>v<p.plot.min[i]!-12||v>p.plot.max[i]!+12))return;
+    if(this.survey!==undefined&&(!x||x.count===x.total&&!x.sample?.missing.length))return;
     const last=x?.sample&&now>=x.at&&now-x.at<600_000?x.sample:undefined;
     const outputs=[...p.outputs.keys()].flatMap(k=>{const a=corner(k);return a?[a]:[];});
     const survey=read({min:p.plot.min,max:p.plot.max,outputs});
@@ -450,7 +458,8 @@ class EngineeringAccess {
     // An already-counted line over an extending piston is fragile. Existing
     // surplus on the same check can cover that loss. Do not suggest laying
     // spare wires indefinitely after all component counts are satisfied.
-    const count=missing+Math.max(0,fragile.length-(last?.wireSurplus??0));
+    const testedLayout=!!this.survey&&last?.partsComplete;
+    const count=missing+(testedLayout||!last&&this.layoutChanged?0:Math.max(0,fragile.length-(last?.wireSurplus??0)));
     if(last?.partsComplete&&last.failures.size&&!count)
       tips.push('验收材料数量足，缺的是通断，勿重复铺线或按已通过的按钮');
     if(wires&&count){
@@ -475,7 +484,10 @@ class EngineeringAccess {
         &&(c.supportName!==null||support)&&!this.attempted.has(c.at.join()));
       const unstable=survey.unstableControls?.find(s=>needsOn(s.ref.join()));
       if(unstable)tips.push('活塞侧的按钮 ['+unstable.at+'] 可能掉落，核实支撑，勿反复原位装回');
-      if(free)tips.push('['+free.ref+']缺通电，相邻按钮 ['+free.at+'] 可试，连接待证');
+      if(free){
+        onExistingControl?.();
+        tips.push('['+free.ref+']缺通电，相邻按钮 ['+free.at+'] 可试，连接待证');
+      }
       if(relay&&!free){
         const available=stock?.('stone_button');
         const mount=relay.supportName!==null?'固定 '+relay.supportName+' ['+relay.support+'] 顶面':
@@ -507,12 +519,26 @@ class EngineeringAccess {
   expireGrant(){this.site=undefined;}
   private refresh?: {project:Project; at:number};
   private layoutChanged=false;
+  // undefined = legacy server / no detail; null = newer evidence unavailable.
+  private survey?:ReturnType<typeof readEngineeringDetail>|null;
+  private diagnosis(now:number){
+    if(this.survey===undefined)return this.check;
+    if(this.survey&&now>=this.survey.at&&now-this.survey.at<30_000)return this.survey;
+  }
+  private fieldNote(now:number){
+    if(this.survey===undefined)return;
+    const r=this.diagnosis(now);
+    if(!r)return '现场通断待核，旧验收不能代替当前读数。到场后查本人本阶段详情。';
+    return '现场通断 '+r.count+'/'+r.total+'（只读，未验收）。'+
+      (r.count===r.total&&!r.sample?.missing.length?'现有线路已测齐，勿改线，复位后到场验一次。':
+       describeCircuit(r.sample)+'已通过的不用重做。最后一次施工会重置全部通断。');
+  }
   private check?: {sample?:CircuitReading;at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
   reset(){this.invalidate();this.lastDetailRead=undefined;this.stamp=undefined;this.entry=undefined;}
   // Keep negative results across telemetry refreshes. This key cannot issue
   // building rights: current() and all write paths still require a fresh grant.
   materialNeeds(viewer:Viewer|undefined,now=Date.now()){
-    const x=this.check;
+    const x=this.diagnosis(now);
     if(!this.context(viewer,now)||!x?.sample||now<x.at||now-x.at>600_000)return [];
     return x.sample.missing.map(line=>({...line}));
   }
@@ -560,24 +586,43 @@ class EngineeringAccess {
   }}[],viewer:Viewer|undefined,now:number){
     const p=this.evidenceContext(viewer,now);
     if(!p)return;
+    let newlyTested=false;
     for(const s of steps){
       const x=s.observedEffect;
       if(!x?.at||!contains(p.plot,x.at))continue;
       if((s.skill==='build'||s.skill==='dig')&&s.outcome==='ok'&&x.changed.target){
         this.clearCircuit();
         this.layoutChanged=true;
+        newlyTested=false;
         continue;
       }
       if(s.skill==='use'&&s.outcome==='ok'&&x.changed.target!==false&&/^(?:lever|[a-z_]+_button)$/.test(x.before.target?.name??'')){
         const id=x.at.join(',');
+        if(!this.attempted.has(id)&&this.attempted.size<64)newlyTested=true;
         if(this.check&&!this.check.sample?.missing.length&&!this.attempted.has(id))this.check.changed=true;
         if(this.attempted.size<64)this.attempted.add(id);
         if(x.before.target?.name.endsWith('_button')&&this.attempted.has(id))this.buttons.add(id);
       }
     }
+    if(!newlyTested||!viewer||this.current(viewer,now)!==p||this.refreshable!==p||
+       !p.outputs.size||!/^tm_[a-z0-9_]{1,60}$/u.test(p.task)||this.pending(now)||this.awaiting||
+       this.switchReadBudget>=Math.min(8,p.outputs.size+1))return;
+    const revision=++this.switchRevision;
+    // Debounce bursts at the last distinct control. No per-tick reads,
+    // no recovery loop, no verification/claim and no delayed construction.
+    return {command:'/mycli guild market '+p.task,valid:(who:Viewer|undefined,t:number)=>{
+      if(this.switchRevision!==revision||this.current(who,t)!==p||this.refreshable!==p||
+         t<now+1100||t-now>7000||this.pending(t)||this.awaiting||
+         this.lastSwitchRead!==undefined&&t-this.lastSwitchRead<5000)return false;
+      this.lastSwitchRead=t;
+      this.switchReadBudget++;
+      this.switchRevision++;
+      return true;
+    }};
   }
-  private advice(){
+  private advice(now:number){
     const x=this.check;
+    if(this.survey!==undefined)return this.fieldNote(now);
     if(x)return '上次实测通断 '+x.count+'/'+x.total+'。'+describeCircuit(x.sample)+(x.count<x.peak?'比此前 '+x.peak+' 路少，需重新调试。':'')
       +(x.changed?'已有新操作或通断证据，等复位后到场验一次。':'本轮验收已结束，无待回执。')
       +'先装齐，最后一次改动会重置全部通断。逐路触发并等复位，再到场验一次。'
@@ -587,7 +632,7 @@ class EngineeringAccess {
   // Re-reading the job or trying a known button never extends the window.
   stalledCircuit(viewer:Viewer|undefined,now:number){
     const x=this.check,p=this.evidenceContext(viewer,now);
-    if(!p||!x?.stalled||x.changed||now<x.at||this.pending(now))return;
+    if(!p||!x?.stalled||x.changed||now<x.at||this.pending(now)||this.survey!==undefined&&!this.diagnosis(now))return;
     return {task:p.task,run:p.run,reason:'通断连续停在 '+x.count+'/'+x.total+'，保留委托。先做其他目标或独立补给，有新通断、未试开关或修复后再验。'};
   }
   parkedBrief(viewer:Viewer|undefined,parked:(task:string,run:string)=>boolean,now=Date.now()){
@@ -599,6 +644,7 @@ class EngineeringAccess {
   }
   recovery(viewer:Viewer|undefined,now=Date.now()){
     const p=this.context(viewer,now), x=this.check;
+    if(p&&this.survey!==undefined&&!this.pending(now))return this.fieldNote(now);
     if(!p||!x||x.changed||now<x.at||now-x.at>=600_000||this.pending(now))return;
     if(x.sample?.missing.length||x.sample?.failures.size)
       return '上次 '+x.count+'/'+x.total+'，没有待回执。'+describeCircuit(x.sample)+'先修缺件或缺路，改动后全部重新触发复位。不要重报同一验收。';
@@ -642,9 +688,11 @@ class EngineeringAccess {
     if(!p)return;
     const x=this.check;
     if(op==='claim'){
+      if(this.survey!==undefined&&!this.pending(now))
+        return '尚未取得正式验收，未交付。'+this.fieldNote(now);
       if(this.pending(now))return '验收已发起，尚未收到结果。本次未交付，先等原验收结果。';
       if(x&&now>=x.at)
-        return '上次验收未通过，未交付。'+this.advice()+(x.changed?'已有新操作，到场复验通过后再交付。':'换未试开关或修复缺路；先做别的也可保留进度。');
+        return '上次验收未通过，未交付。'+this.advice(now)+(x.changed?'已有新操作，到场复验通过后再交付。':'换未试开关或修复缺路；先做别的也可保留进度。');
       return;
     }
     if(this.pending(now))
@@ -656,9 +704,10 @@ class EngineeringAccess {
        &&pos.some((v,i)=>v<p.plot.min[i]-12||v>p.plot.max[i]+(i===1?14:13)))
       return '距离当前工程过远，未发验收。工地 ['+p.plot.min+']至['+p.plot.max+']。继续施工时先实际到场核对；正在做别的事就先做完，不要远程重交。';
     if(x&&!x.changed&&now>=x.at)
-      return '本次未重复验收。'+this.advice()+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
+      return '本次未重复验收。'+this.advice(now)+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
   }
   submitted(command:string,now=Date.now(),viewer?:Viewer){
+    if(/^\/mycli\s+guild\s+(?:market|engineering|verify|claim|accept|cancel|submit|abandon)\b/iu.test(command))this.switchRevision++;
     const project=this.context(viewer,now);
     if(project&&command==='/mycli guild engineering '+project.task)
       this.routeRead={project,at:now,repeats:0};
@@ -709,6 +758,7 @@ class EngineeringAccess {
         if(!expected&&ticket)ticket.cancelled=true;
         this.clearProject();
       }
+      this.refreshable=undefined;
       this.recent=this.site=next;
       if(next&&pending&&same(viewer,pending.viewer)&&now>=pending.at&&now-pending.at<=15_000
           &&Math.abs(now-Number(pending.packet.observedAt))<=30_000&&next.task===pending.packet.task
@@ -718,6 +768,13 @@ class EngineeringAccess {
         // reset the age of a diagnosis or the server's completion state.
         if(e.site===next.plot.plotId)this.recordCheck(pending.packet,next,pending.at,false);
       }
+      if(next&&next.outputs.size&&'engineeringEvidence' in d){
+        const sample=readEngineeringDetail(d,next,now);
+        this.survey=sample??null;
+        if(sample)this.refreshable=next;
+        if(sample&&this.check&&(this.check.sample?.signature!==sample.sample.signature||
+            this.check.count!==sample.count||this.check.total!==sample.total))this.check.changed=true;
+      }else if(this.survey!==undefined)this.survey=null;
     }else if(d.type==='MC_MARKET_CHECK'){
       this.site=undefined;
       const p=this.evidenceContext(viewer,now), v=d.evidence as Row|undefined;
@@ -771,12 +828,12 @@ class EngineeringAccess {
         this.clearCircuit();
       }
       if(!allowLegacy&&!detailed)return;
-      this.layoutChanged=false;
+      this.layoutChanged=false;this.survey=undefined;
       this.check={at:now,count,total,sample:detailed,peak:Math.max(previous?.total===total?previous.peak:0,count),
         stalled:this.check?.count===count&&this.check.total===total&&this.check.sample?.signature===detailed?.signature};
   }
   invalidate(){if(this.entry)this.entry.cancelled=true;this.awaiting=undefined;this.clearProject();}
-  private clearProject(){this.routeRead=undefined;this.clearCircuit();this.site=undefined;this.recent=undefined;this.refresh=undefined;}
+  private clearProject(){this.refreshable=undefined;this.lastSwitchRead=undefined;this.switchReadBudget=0;this.routeRead=undefined;this.clearCircuit();this.site=undefined;this.recent=undefined;this.refresh=undefined;}
   current(viewer:Viewer|undefined,now:number){
     const p=this.site;
     if(p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<90_000&&now-p.observed<90_000)return p;
@@ -784,7 +841,7 @@ class EngineeringAccess {
   brief(viewer:Viewer|undefined,now=Date.now()){
     const p=this.current(viewer,now);
     const project=this.context(viewer,now);
-    const advice=project&&(this.pending(now)?'验收已发送，等待原结果。':(this.advice()??"")+this.edgeHint(project,now)+this.entryHint(project)||undefined);
+    const advice=project&&(this.pending(now)?'验收已发送，等待原结果。':(this.advice(now)??"")+this.edgeHint(project,now)+this.entryHint(project)||undefined);
     if(!p&&project)return '[工程验收] '+project.task+' 工地 ['+project.plot.min+']至['+project.plot.max+']。'+(advice??'仅定位。')+'施工前重查 /mycli guild market '+project.task+'。';
     // Keep fresh evidence ahead of the static bill of materials when the
     // consumer has a smaller scene budget than this server's checklist.

@@ -284,6 +284,15 @@ export class GuildContracts {
       this.latest=at;this.clearActive(at);
     }
   }
+  // The server has a dedicated terminal now. Only retire the exact
+  // in-flight contract. Reading a prior run must not affect its successor.
+  settleReceipt(id:string,run:string,session:string,at:number,now:number){
+    const row=this.active;
+    if(row?.id!==id||row.run!==run||row.session&&row.session!==session||at<row.seen)return;
+    this.latest=Math.max(this.latest,now);
+    this.clearActive(now);
+    return true;
+  }
   notice(text:string,now:number,uuid:string,world:string){
     if(now<this.latest||text.length>4096)return;
     if(guildContractReleased(text)){

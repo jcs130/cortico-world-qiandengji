@@ -1,3 +1,4 @@
+import { ContractReceipts } from './contract-receipt.ts';
 import {approachPortal,checkPortalBlock,returnPortal,surveyReference} from './survey-reference.ts';
 import {createHash} from 'node:crypto';
 import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedShelterStatus } from './server-query.ts';
@@ -350,12 +351,13 @@ export class RpgProgress {
     return {attempt:row.runId,expiresAt:row.expiresAt,stale:now-row.observedAt>120000,
       ...(row.companionWitness===undefined?{}:{companionWitness:row.companionWitness})};
   }
+  private receipts=new ContractReceipts();
   private sequence=new Map<string,number>();
   private visits=new Map<string,{run:string;seen:number}>();
   private world='';
   private site?:{checkedAt:number;at:number[];allowed:boolean;reason:string|null};
   private supply?:{at:number;category:string;materials:string[]};
-  reset(){this.survey=undefined;this.trialProof=undefined;this.contracts=new GuildContracts();this.subject=undefined;this.records.clear();this.journalPage=undefined;this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
+  reset(){this.survey=undefined;this.trialProof=undefined;this.contracts=new GuildContracts();this.receipts=new ContractReceipts();this.subject=undefined;this.records.clear();this.journalPage=undefined;this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
   bind(world:string){
     if(world!==this.world){this.reset();this.world=world;}
   }
@@ -382,6 +384,23 @@ export class RpgProgress {
     if(!this.world||!uuid||!username||text.length>65536)return;
     if(this.subject&&this.subject!==uuid){const world=this.world;this.reset();this.bind(world);}
     this.subject=uuid;
+    const receipt=/^MC_(GUILD|JOURNAL)_RECEIPT (\{[^\r\n]*\})$/u.exec(text);
+    if(receipt){
+      let row:unknown;
+      try {row=JSON.parse(receipt[2]);} catch {return;}
+      if(!obj(row)||row.type!=='MC_'+receipt[1]+'_RECEIPT')return;
+      const proof=this.receipts.observe(row,uuid,this.world,now);
+      if(proof?.state==='completed'){
+        // Close only the exact admission entry. An old accepted row cannot
+        // later supersede this proof or reactivate this slot as live work.
+        const retired=this.contracts.settleReceipt(proof.id,proof.run,proof.session,proof.at,now);
+        const key='contract:'+proof.id;
+        if(this.records.get(key)?.runId===proof.run)this.records.delete(key);
+        if(this.journalPage?.rows.get(key)?.runId===proof.run)this.journalPage.rows.delete(key);
+        if(retired&&this.journalPage)this.journalPage.counts=undefined;
+      }
+      return;
+    }
     if(text.startsWith('MC_TRIAL_RESULT '))this.settleTrial(text,username,now);
     if(text.startsWith('MC_DUNGEON_START ')&&text.split(/\s+/u).includes('recipient='+username))this.trialProof=undefined;
     if(!text.startsWith('MC_')||text.startsWith('MC_GUILD_DELIVERY ')){
@@ -472,6 +491,7 @@ export class RpgProgress {
         !Number.isSafeInteger(v.sequence)||Number(v.sequence)<=(this.sequence.get(session)??-1))return;
       if(!this.sequence.has(session)&&this.sequence.size>=8)this.sequence.delete(this.sequence.keys().next().value!);
       this.sequence.set(session,Number(v.sequence));
+      this.receipts.noteSession(v);
       if(kind==='contract'){
         const delivered=this.contracts.transition(v,at,now);
         if(delivered){this.recordDelivery(delivered,now);return;}
@@ -487,6 +507,7 @@ export class RpgProgress {
       if(!QIANDENGJI_SERVER_QUERIES.find(q=>q.id==='journal')!.matchReply(text,args,username))return;
       const at=v.observedAt===undefined?now:time(v.observedAt);
       if(!at||at>now+5000||now-at>120000||at<(this.journalPage?.at??0))return;
+      this.receipts.noteSession(v);
       this.contracts.journal(v,this.world,at);
       const page=new Map<string,Progress>();
       for(const item of v.items as Row[]){
@@ -525,6 +546,18 @@ export class RpgProgress {
       const mineAll=!newer&&(v.filter==='mine'||v.filter==='all');
       this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun,offers:newer?undefined:offers,mineAll};
       if(!newer)return {journal:v,at};
+    }
+  }
+  private settlement(goal:ContractGoal,scope:string|undefined,now:number){
+    return this.receipts.find(goal,scope,now,(key,run)=>attemptScope(this.world,'contract',key,run));
+  }
+  settlementHint(goals:readonly ContractSlot[],now:number){
+    for(const goal of goals){
+      if(goal.status==='paused')continue;
+      const proof=this.settlement(goal,goal.evidenceScope,now);
+      if(proof)return '[原单核对] #'+goal.slot+' v'+(goal.revision??1)+' '+proof.id+'@'+proof.run.slice(0,8)+
+        (proof.source==='commit'?' 本人已交单。':' 本人原场次历史已完成。')+
+        '不要返工、重交或另接。留在本服按已有证据核对原槽未登记的步骤，再 done。奖励入箱不等于取出。';
     }
   }
   private recordDelivery(row:{id:string;run:string;local?:string},now:number){
@@ -864,6 +897,11 @@ export class RpgProgress {
     if(!delivery&&action==='milestone'&&!floorClaim&&!requested.length&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
       &&!(kind==='contract'&&/交付|委托完成|guild claim|life claim|整单完成/u.test(text)))return null;
     if(kind==='contract'){
+      if(this.settlement(goal,binding,now)){
+        if(/领奖|领取奖励|取出.{0,6}(?:奖励|绿宝石)|奖励.{0,6}(?:已领|到账)/u.test(text))
+          return '只能核实原委托完成，未核实从个人箱提取奖励。';
+        return null;
+      }
       const closed=this.contracts.delivery(this.boundContractGoal(goal,binding),now);
       if(closed&&binding&&this.belongs(closed,binding)){
         if(/领奖|领取奖励/.test(text))return '公会奖励已入箱，尚未确认本人取出。';
