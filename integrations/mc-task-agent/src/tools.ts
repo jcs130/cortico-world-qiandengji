@@ -198,6 +198,19 @@ for (const tool of SERVER_TOOLS) {
   const name = tool.name.replace(/^mc_/u, 'mymc_');
   if (!nativeDeclarations.some(declaration => declaration.name === name)) nativeDeclarations.push({ ...tool, name });
 }
+// Budget the duplicated prose, never the closed query enum or per-query
+// argument constraints. The full server pack remains available in tool help.
+function readSummary(name: string, parameters: unknown): string | undefined {
+  if (name === 'mc_query') {
+    const ids = (parameters as { properties?: { query?: { enum?: unknown } } })?.properties?.query?.enum;
+    const history = Array.isArray(ids) && ids.includes('journal.receipt')
+      ? ' journal.receipt [tm_id, full lowercase run UUID] reads own history, never a new claim.' : '';
+    return 'Read-only, usable in motion. {} lists IDs + args. journal [mine|ready|available|story|history] reads tasks. Count open by counts.accepted, not total. Check itemId and runId before mc_task_action.' + history;
+  }
+  if (name === 'mc_query_receipt') return 'Read only by original requestId. Follow next_safe_read offset. Unknown ID means unknown outcome. Never sends.';
+  if (name === 'mc_railway') return 'Inspect loaded rails and reciprocal joins in absolute inclusive bounds (4096 cells, 128/axis, 256 rails). Optional start/end test a path in sample. Narrow bounds for omitted rails. No activation or movement.';
+  if (name === 'mc_flight_plan') return 'Preview before casting. subdivide:true splits long routes into dependent legs, each relative to the prior endpoint. Check collisions, duration, budget and landing. Loaded geometry only. Rechecked at execution. Unknown time is limited.';
+}
 const richQiandengjiDescriptions = new Set([
   'mc_query', 'mc_task_action', 'mc_cast', 'mc_combat_tactic', 'mc_companions', 'mc_skills', 'mc_guide', 'mc_flight_plan', 'mc_railway',
 ]);
@@ -205,7 +218,7 @@ export const qiandengjiTools = nativeDeclarations.filter(tool => qiandengjiNames
   const name = publicPackName(tool.name);
   const describe = (text: string) => text.replace(/\bmymc_([a-z][a-z0-9_]*)\b/gu, 'mc_$1');
   const descriptionChars = richQiandengjiDescriptions.has(name) ? 480 : 240;
-  const projected = projectTool(name, describe(tool.description), tool.parameters, { descriptionChars, parameterChars: 0 });
+  const projected = projectTool(name, readSummary(name, tool.parameters) ?? describe(tool.description), tool.parameters, { descriptionChars, parameterChars: 0 });
   const { tags, barrierAfter, interruptible, endsTurn } = tool;
   return { name, description: projected.description, parameters: projected.schema as typeof tool.parameters,
     tags, barrierAfter, interruptible, endsTurn };
