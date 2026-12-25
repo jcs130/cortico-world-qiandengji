@@ -4,6 +4,7 @@ import { censusReplyView } from './companion-view.ts';
 import { cleanPartyLine,partyStatusBrief } from './party-status.ts';
 import { housingReply } from './housing.ts';
 import { nativeRpgMessage, readNativeRpgStatus, readNativeSkills, readNativeTalentTree } from './native-rpg.ts';
+import { stashFind } from './stash-find.ts';
 import { inventoryBatchPreviews, STORAGE_TRADE_QUERIES } from './storage-trade-query.ts';
 import { TRIAL_ARENA_TRAVEL } from './travel-points.ts';
 
@@ -310,7 +311,7 @@ function guildRead(kind:'status'|'board'):ServerQueryDefinition {
 // --dry-run flag or assume that a command merely ending in "status" is safe.
 const optionalFormat=new Set(['journal','guild.exam.promotion','guild.exam.status','guild.exam.info',
   'trial.status','status','skills.status','profession.list','profession.info','profession.status','skills.tree','skills.info',
-  'dungeon.status','dungeon.info','dungeon.list','storage.overview','party.status','housing.status',
+  'dungeon.status','dungeon.info','dungeon.list','storage.overview','storage.find','party.status','housing.status',
   'trade.shop.list','trade.recycle.list','trade.recycle.status']);
 function routeRead(query:ServerQueryDefinition){
   if(query.id==='tasks.overview')return {...query,commandRoute:false as const};
@@ -450,7 +451,7 @@ export function qiandengjiServerQueriesForPlayer(uuid?: string,world?:{key?:stri
       return match&&object(match.data)&&match.data.subjectUuid===uuid?match:null;
     }};
   }),
-    ...inventoryBatchPreviews(uuid), housingStatus(uuid), partyStatus(uuid,world)]
+    stashFind(uuid), ...inventoryBatchPreviews(uuid), housingStatus(uuid), partyStatus(uuid,world)]
     .map(routeRead)
     .map(query=>['trial.status','dungeon.status','party.status'].includes(query.id)
       ? {...query,presentReply:censusReplyView,foldProjectedEcho:true} : query);

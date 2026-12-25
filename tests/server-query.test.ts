@@ -165,7 +165,7 @@ describe('explicit Qiandengji read-only server query definitions', () => {
     expect(QIANDENGJI_SERVER_QUERIES.map(item => item.id)).toEqual(['journal', 'tasks.overview', 'guild.status', 'guild.board', 'guild.exam.promotion', 'guild.exam.status', 'guild.exam.info', 'trial.status', 'status', 'skills.status',
       'profession.list', 'skills.tree', 'profession.status', 'profession.info', 'skills.info', 'dungeon.list', 'dungeon.status', 'dungeon.info',
       'storage.inventory', 'storage.tidy.preview', 'storage.overview', 'storage.stash', 'trial.rewards', 'trade.shop.list', 'trade.recycle.list', 'trade.wallet',
-      'trade.recycle.status', 'trade.auction.list', 'trade.auction.mine', 'trade.auction.info', 'storage.clean.preview', 'storage.store.preview', 'housing.status', 'party.status']);
+      'trade.recycle.status', 'trade.auction.list', 'trade.auction.mine', 'trade.auction.info', 'storage.find', 'storage.clean.preview', 'storage.store.preview', 'housing.status', 'party.status']);
     const engine = Object.create(QiandengjiEngine.prototype) as any;
     expect(engine.serverQueryDefinitions()).toBe(QIANDENGJI_SERVER_QUERIES);
     expect(query('status').command([])).toBe('/mycli status --json');
@@ -338,7 +338,7 @@ describe('query display before text pagination',()=>{
   const projector=(id:string)=>(query(id) as {presentReply?:Project}).presentReply;
   it('keeps the three census projections separate from the typed stash page projection',()=>{
     expect(QIANDENGJI_SERVER_QUERIES.filter(q=>'presentReply' in q).map(q=>q.id).sort())
-      .toEqual(['dungeon.status','party.status','storage.stash','trial.status']);
+      .toEqual(['dungeon.status','party.status','storage.find','storage.stash','trial.status']);
     expect(projector('storage.stash')).not.toBe(projector('trial.status'));
     for(const id of ['dungeon.status','party.status'])expect(projector(id)).toBe(projector('trial.status'));
     const d={schemaVersion:1,active:true,recipient:'alice',activityType:'site_dungeon',commandRoot:'/mycli dungeon',

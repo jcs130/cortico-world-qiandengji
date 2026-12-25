@@ -139,7 +139,7 @@ it('retains all 54 attested slots in mc_query terminal metadata even when model 
   const receive = (line: string, seq: number) => engine.serverQueries.receive(line, engine.queryGeneration(), 'Agent', seq);
   const chat = vi.fn(() => {
     for (let slot = 1; slot <= 54; slot++) {
-      receive(`MC_STASH slot=${slot} id=minecraft:spruce_log count=6 name=${'marker_'.repeat(14)} enchants=-`, slot);
+      receive(`MC_STASH slot=${slot} id=minecraft:spruce_log count=6 name=${slot===54?'-':'marker_'.repeat(14)} enchants=-`, slot);
     }
     receive('MC_STASH_SUMMARY occupied=54/54 page=1 pages=10 capacity=540', 55);
   });
@@ -157,7 +157,10 @@ it('retains all 54 attested slots in mc_query terminal metadata even when model 
     expect(terminal.meta.serverQuery).toMatchObject({ phase: 'replied', requestId: outcome.data.requestId,
       reply: { ok: true, data: { source: 'personal_stash', complete: true, page: 1, occupiedOnPage: 54 } } });
     expect(terminal.meta.serverQuery.reply.data.items).toHaveLength(54);
-    expect(engine.extensionMaterialStock()).toHaveLength(54);
+    // All 54 slots stay readable; only the plain, unnamed log is an
+    // ordinary material candidate. Never suggest spending the other 53.
+    expect(terminal.meta.serverQuery.reply.data.items[0].displayName).toContain('marker_');
+    expect(engine.extensionMaterialStock()).toMatchObject([{item:'spruce_log',count:6}]);
   } finally { emit.mockRestore(); engine.serverQueries.reset('done'); }
 });
 

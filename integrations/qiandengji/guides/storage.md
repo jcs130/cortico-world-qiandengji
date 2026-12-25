@@ -38,7 +38,7 @@ Minepacks 大背包有 54 格，用背包里的“大背包”道具或 `/minepa
 ## 按需查询十页，直接远程整理
 
 1. `mymc_bag {}` 看随身与穿戴。精确服务端槽号用 `mymc_query {"query":"storage.inventory"}`；再用 `mymc_query {"requestId":"返回的原ID"}` 读取完整回执。随身槽号为 **0–35**，不是 Mineflayer 窗口槽号。
-2. `mymc_query {"query":"storage.overview"}` 一次查看十页总余量、各类物品所在页和待入箱数。需要具体堆时，`mymc_query {"query":"storage.stash","arguments":["1"]}` 中的页码换成对应的 1 至 10。`partialReply` 或超时表示库存尚未核实。等完整清单回执再使用全局箱槽。存入时服务器自动选页。
+2. `mymc_query {"query":"storage.overview"}` 一次查看十页总余量、各类物品所在页和待入箱数。支持按物品查找时，可先用 `mymc_query {"query":"storage.find","arguments":["stone_button"]}` 定位同 ID 的页。命中含改名物，不算随身，也不能推断隐藏属性。旧服或无明确结果仍按页查。需要具体堆时，`mymc_query {"query":"storage.stash","arguments":["1"]}` 中的页码换成对应的 1 至 10。`partialReply` 或超时表示库存尚未核实。等完整清单回执再使用全局箱槽。存入时服务器自动选页。
 3. 存入某一随身堆：`mymc_do {"steps":[{"skill":"chat","text":"/mycli arena stash putslot <随身槽0–35> <数量1–64>"}]}`。服务端跨十页分配空位，保留附魔、名称等属性。普通同质材料也可 `stash put <物品ID> <数量>`；同名不同附魔装备优先按槽选择。
 4. 取出某一堆：`/mycli arena stash take <全局箱槽1–540> <数量1–64>`。第2页从55开始，第10页为487–540；用真实清单的全局槽，不把页面内索引当全局槽。取之前确认随身有空间或能合并。
    在同一身体任务里取物后穿戴，可以让穿戴步骤 `needs:[1]` 依赖取物步骤。取物步骤核对来源槽的服务端回执和随身同物品净增。装备耐久、附魔与是否穿上仍以物品和穿戴槽回读为准。

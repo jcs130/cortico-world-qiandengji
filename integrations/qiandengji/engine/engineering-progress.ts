@@ -9,6 +9,8 @@ export interface CircuitReading {
   failures: Map<string,CellFault>;
   signature:string;
   partsComplete?:true;
+  /** Surplus is valid only for this complete, identified check. */
+  wireSurplus?:number;
 }
 function record(v:unknown):v is Row {return v!==null&&typeof v==='object'&&!Array.isArray(v);}
 export function readCircuit(e:Row,project:{components:ReadonlyMap<string,number>;outputs:ReadonlyMap<string,string>},
@@ -44,7 +46,10 @@ export function readCircuit(e:Row,project:{components:ReadonlyMap<string,number>
   const added=e.added;
   const complete=reason==='signal_not_observed'&&record(added)&&project.components.size>0
     &&[...project.components].every(([k,n])=>{const found=added[k.toUpperCase()];return typeof found==='number'&&Number.isSafeInteger(found)&&found>=n;});
-  return {missing,failures,...(complete?{partsComplete:true as const}:{}),signature:JSON.stringify([missing,[...failures].sort()])};
+  const goal=project.components.get('redstone_wire');
+  const wire=complete&&record(added)&&goal?Number(added.REDSTONE_WIRE)-goal:0;
+  return {missing,failures,...(complete?{partsComplete:true as const}:{}),
+    ...(Number.isSafeInteger(wire)&&wire>0?{wireSurplus:wire}:{}),signature:JSON.stringify([missing,[...failures].sort()])};
 }
 export function describeCircuit(sample?:CircuitReading) {
   if(!sample)return '';
