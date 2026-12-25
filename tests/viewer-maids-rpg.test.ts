@@ -159,7 +159,10 @@ describe('Qiandengji Web Viewer maid bridge & RPG skills state', () => {
       const emitted: Array<[string, any]> = [];
       const socket = { emit: (name: string, payload: unknown) => emitted.push([name, payload]) };
       const unsub = bridge.subscribeSocket(socket as never);
-      await new Promise(r => setTimeout(r, 30));
+      // A placeholder may arrive before the verified bundle on a cold disk.
+      await vi.waitFor(() => expect(emitted.some(([name, value]) =>
+        name === 'maidAppearanceState' && (!hasCatalog || value.asset?.available === true))).toBe(true),
+        {timeout:3000,interval:20});
       const states = emitted.filter(([n]) => n === 'maidAppearanceState').map(([, p]) => p);
       expect(states.length).toBeGreaterThanOrEqual(1);
       const latest = states.at(-1);
@@ -366,7 +369,8 @@ describe('Qiandengji Web Viewer maid bridge & RPG skills state', () => {
           modelId: 'authors_and_credits:wine_fox_maid',
         },
       });
-      await new Promise(r => setTimeout(r, 20));
+      await vi.waitFor(() => expect(emitted.some(([name, value]) =>
+        name === 'maidAppearanceState' && value.uuid === npcUuid)).toBe(true),{timeout:3000,interval:20});
       const mounted = emitted.filter(([n]) => n === 'maidAppearanceState').map(([, p]) => p);
       expect(mounted.length).toBeGreaterThanOrEqual(1);
       expect(mounted.at(-1)).toMatchObject({ uuid: npcUuid, modelId: 'authors_and_credits:wine_fox_maid' });

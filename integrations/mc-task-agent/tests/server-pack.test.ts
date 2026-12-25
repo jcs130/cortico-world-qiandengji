@@ -231,3 +231,18 @@ test('project a trusted long roster before truncation, leaving the original evid
   assert.equal(event.text,text);
   assert.strictEqual(packHostEvent(event,'none'),event);
 });
+
+test('a foreign pack command cannot follow an account across profile switches', t => {
+  const host='127.0.0.1', safety={privateMessages:false, commands:{mode:'all',block:['other'],minIntervalMs:2134}};
+  const path=setupFile(t, {server:'rpg',servers:{
+    rpg:{host,serverPack:'qiandengji'}, plain:{host,safety,serverPack:'none'},
+    explicit:{host,safety:{commands:{allow:['mycli']}}}
+  }});
+  const cfg=(name:string)=>loadConnectionFile(path,name).cfg;
+  assert.deepEqual(cfg('plain').serverSafety?.commands,{...safety.commands,block:['other','mycli']});
+  assert.equal(cfg('plain').serverSafety?.privateMessages,false);
+  assert.ok(!cfg('rpg').serverSafety?.commands?.block?.includes('mycli'));
+  assert.ok(!cfg('explicit').serverSafety?.commands?.block?.includes('mycli'));
+  const standalone=loadConnectionFile(setupFile(t,{server:'plain',servers:{plain:{host,safety}}}),'plain');
+  assert.deepEqual(standalone.cfg.serverSafety?.commands,safety.commands);
+});

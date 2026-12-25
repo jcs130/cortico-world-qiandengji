@@ -368,6 +368,7 @@ class EngineeringAccess {
   // Facts come from the same owner-bound detail as the admission gate. The
   // brief is a read-only projection: replay never refreshes a permit or check.
   private lastReplay?: {project:Project; count:number};
+  private routeRead?: {project:Project; at:number; repeats:number};
   private lastMiss?: {project:Project; command:string; at:number};
   // Tab completion is advisory, not a way to submit a protection or progress
   // check. Keep the original unconfirmed result tied to this exact prompt.
@@ -392,6 +393,18 @@ class EngineeringAccess {
         ...(!miss?{redundantPoll:true as const,terminalNoRetry:true as const}:{})}};
   }
   recentInspection(command:string,viewer:Viewer|undefined,now=Date.now()){
+    const route=this.routeRead;
+    // An actual detail packet ties this route to its owner, attempt and
+    // plot. Don't suppress the first engineering read or refresh authority.
+    if(route&&now>=route.at&&now-route.at<12_000&&!this.pending(now)&&
+      command==='/mycli guild engineering '+route.project.task&&this.context(viewer,now)===route.project){
+      const {task,plot,observed}=route.project;
+      return {text:'刚已请求该工程，未重发。本人承包工地 '+plot.plotId+' ['+plot.min+']至['+plot.max+
+        ']。仅作定位，施工前核对当前阶段及授权 /mycli guild market '+task+'。',
+        data:{status:'recent_read',task,stage:route.project.stage,observedAt:observed,sent:false},
+        feedback:{outcomeKind:'ok_reused' as const,code:'recent_engineering_route',redundantPoll:true as const,
+          ...( ++route.repeats>=2 ? {terminalNoRetry:true as const} : {})}};
+    }
     const p=this.current(viewer,now);
     if(!p||this.pending(now)||now-p.at>=12_000||now-p.observed>=12_000
       ||command.trim()!=='/mycli guild market '+p.task)return;
@@ -646,11 +659,15 @@ class EngineeringAccess {
       return '本次未重复验收。'+this.advice()+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
   }
   submitted(command:string,now=Date.now(),viewer?:Viewer){
+    const project=this.context(viewer,now);
+    if(project&&command==='/mycli guild engineering '+project.task)
+      this.routeRead={project,at:now,repeats:0};
     if(/^\/mycli\s+guild\s+verify\b/iu.test(command)){
       this.awaiting=undefined;this.site=undefined;this.submittedAt=now;this.sentBy=viewer;
     }
     else if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|cancel|submit)\b/iu.test(command)){
       if(this.entry)this.entry.cancelled=true;
+      this.routeRead=undefined;
       this.awaiting=undefined;this.sentBy=undefined;this.submittedAt=undefined;
       this.refresh=undefined;
       this.expireGrant();
@@ -759,7 +776,7 @@ class EngineeringAccess {
         stalled:this.check?.count===count&&this.check.total===total&&this.check.sample?.signature===detailed?.signature};
   }
   invalidate(){if(this.entry)this.entry.cancelled=true;this.awaiting=undefined;this.clearProject();}
-  private clearProject(){this.clearCircuit();this.site=undefined;this.recent=undefined;this.refresh=undefined;}
+  private clearProject(){this.routeRead=undefined;this.clearCircuit();this.site=undefined;this.recent=undefined;this.refresh=undefined;}
   current(viewer:Viewer|undefined,now:number){
     const p=this.site;
     if(p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<90_000&&now-p.observed<90_000)return p;
@@ -768,7 +785,7 @@ class EngineeringAccess {
     const p=this.current(viewer,now);
     const project=this.context(viewer,now);
     const advice=project&&(this.pending(now)?'验收已发送，等待原结果。':(this.advice()??"")+this.edgeHint(project,now)+this.entryHint(project)||undefined);
-    if(!p&&advice&&project)return '[工程验收] '+project.task+' 工地 ['+project.plot.min+']至['+project.plot.max+']。'+advice+'施工前重查 /mycli guild market '+project.task+'。';
+    if(!p&&project)return '[工程验收] '+project.task+' 工地 ['+project.plot.min+']至['+project.plot.max+']。'+(advice??'仅定位。')+'施工前重查 /mycli guild market '+project.task+'。';
     // Keep fresh evidence ahead of the static bill of materials when the
     // consumer has a smaller scene budget than this server's checklist.
     if(p)return '[本人承包] '+p.task+' 第'+p.stage+'阶段 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+']，仅场内指定材料逐格安装。'+

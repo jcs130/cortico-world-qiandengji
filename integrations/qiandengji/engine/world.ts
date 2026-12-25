@@ -340,8 +340,17 @@ protected readonly trialSearch = new TrialSearchState();
       includeCatalog&&!keys.length&&!started&&!card.selected?choices('cozy-cabin'):''].filter(Boolean).join('\n');
   }
 
-  protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal):Promise<ToolOutcome>{
-    const result=displayQuery(await super.queryServer(args,signal));
+  protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal,
+    pending?:{stillNeeded:()=>boolean;maxWaitMs:number}):Promise<ToolOutcome>{
+    const dispatch:typeof this.queryServer=super.queryServer.bind(this);
+    const result=displayQuery(await dispatch(args,signal,pending));
+    if(result.data?.sent===false&&result.data?.code==='query_arguments'&&args.query==='storage.stash'&&
+      Array.isArray(args.arguments)&&args.arguments.length===1&&typeof args.arguments[0]==='string'&&
+      /^(?:minecraft:)?[a-z][a-z0-9_]{0,62}$/u.test(args.arguments[0])){
+      const item=args.arguments[0].replace(/^minecraft:/u,'');
+      return {...result,text:'未发送。storage.stash 只收页码 1–10。按物品查用 mc_query '+
+        JSON.stringify({query:'storage.find',arguments:[item]})+'，再读命中页核实全局槽及物品组件。'};
+    }
     if(args.query==='journal'&&!result.failed&&result.data?.phase==='replied'&&!result.data.reused){
       const who=this.cooperationIdentity();
       const note=who&&this.cooperationParty?.intent.journalHint(result.data.reply,who.uuid,Date.now());
@@ -736,7 +745,7 @@ protected readonly trialSearch = new TrialSearchState();
     if(!matching.length)return false;
     if(matching.every(g=>g.status==='paused'))return true;
     if(matching.some(g=>g.status!=='paused'&&g.status!=='blocked')&&
-        !this.housing?.engineering?.stalledCircuit?.(this.housingViewer(),now))return false;
+        (!this.housing?.engineering?.stalledCircuit?.(this.housingViewer(),now)||this.awaitingRepair(scope,now)))return false;
     // A blocked goal is still the same attempt. Only fresh material evidence
     // can reveal a repair option here. Never reopen a deliberately paused goal.
     return this.repairLead(now)?.scope!==scope;
@@ -756,6 +765,11 @@ protected readonly trialSearch = new TrialSearchState();
     if(carried===undefined)return;
     const key=JSON.stringify([view.connection,view.revision,view.ownerUuid,scope,input.stage,input.item]);
     return {view,scope,bot,carried,key,item:input.item};
+  }
+  private awaitingRepair(scope:string,now:number){
+    const ctx=this.supplyContext(now);
+    return !!ctx&&ctx.scope===scope&&!ctx.carried&&!!this.repairLookup?.inFlight(ctx.key,now)&&
+      this.projectGoals(scope,now).some(g=>g.status==='active');
   }
   private repairLead(now:number){
     const ctx=this.supplyContext(now);
@@ -784,25 +798,39 @@ protected readonly trialSearch = new TrialSearchState();
       if(h)return this.stashMaterials.lookup(h.view,h.item,Date.now());
     };
     const report=(event:string,msg:string)=>this.diag?.write?.({lane:'link',event:kind+'-stock-'+event,msg});
-    const unavailable=()=>report('unavailable','Personal page unconfirmed. No automatic retry or transfer.');
+    const unavailable=(signal:AbortSignal,phase:'help'|'find'|'page',notSent=false)=>{
+      lane.failed(signal,phase,notSent);
+      report('unavailable',phase+(notSent?':not-sent':':unconfirmed')+'. No automatic retry or transfer.');
+    };
     const ports={
       plan,
       help:(signal:AbortSignal)=>{
-        if(!this.canReadAtSpawn(findHelp.slice(1)))return unavailable();
+        if(!this.canReadAtSpawn(findHelp.slice(1)))return unavailable(signal,'help',true);
         void withCommandPacing(bot,signal,()=>{
           if(!signal.aborted&&current()){bot.chat(findHelp);report('capability','Sent read-only capability check.');}
-          else unavailable();
-        },5000).catch(unavailable);
+          else unavailable(signal,'help',true);
+        },5000).catch(()=>unavailable(signal,'help'));
       },
       send:(read:SupplyRead,signal:AbortSignal)=>{
         const wire=read.query==='storage.find'?'find minecraft:'+ctx.item+' --json':'list '+read.arguments[0];
-        if(!this.canReadAtSpawn('mycli arena stash '+wire))return unavailable();
+        const phase=read.query==='storage.find'?'find':'page';
+        const eligible=()=>{
+          if(signal.aborted||!lane.inFlight(key,Date.now())||!this.canReadAtSpawn('mycli arena stash '+wire))return false;
+          const latest=plan();
+          return latest?.query===read.query&&latest.arguments[0]===read.arguments[0];
+        };
         // Let the index reply leave the serial query lane before opening a page.
         queueMicrotask(()=>{
-          const latest=plan();
-          if(signal.aborted||read.query!==latest?.query||latest.arguments[0]!==read.arguments[0])return unavailable();
+          if(!eligible())return unavailable(signal,phase,true);
           report('lookup',read.query);
-          void this.queryServer(read,signal).then(result=>{if(result.failed)unavailable();},unavailable);
+          const since=Date.now();
+          void this.queryServer(read,signal,{stillNeeded:eligible,maxWaitMs:6500}).then(result=>{
+            const data=result.data,unsent=data?.sent===false||data?.busy===true;
+            const state=unsent?'not-sent':data?.phase==='replied'?'replied':data?.phase==='sent'?'sent':'unconfirmed';
+            report('result',phase+':'+state+' '+(Date.now()-since)+'ms'+
+              (data?.reason==='LOCAL_COMMAND_TIMEOUT'?' pacing':data?.busy===true?' busy':''));
+            if(result.failed||unsent)unavailable(signal,phase,unsent);
+          },()=>unavailable(signal,phase));
         });
       },
     };
@@ -817,7 +845,8 @@ protected readonly trialSearch = new TrialSearchState();
     if(!hold)return;
     const scope=attemptScope(viewer.worldKey,'contract',hold.task,hold.run);
     if(goal.evidenceScope&&goal.evidenceScope!==scope)return;
-    if(this.progressHere()?.contractIdentity(goal,now)===scope&&this.repairLead(now)?.scope!==scope)return hold.reason;
+    if(this.progressHere()?.contractIdentity(goal,now)===scope&&this.repairLead(now)?.scope!==scope&&
+      !this.awaitingRepair(scope,now))return hold.reason;
   }
   protected extensionGoalRefresh(goal:ContractGoal & {slot:number;revision?:number;status?:string;recheckHold?:boolean},now:number):
       {key:string;read:()=>Promise<unknown>}|undefined{
@@ -1272,6 +1301,20 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     return this.circuitRepair(now)??g.localInspection?.(v,now);
   }
+  private onSupplyPage(receipt:unknown,now:number){
+    if(!record(receipt)||receipt.query!=='storage.stash'||receipt.phase!=='replied'||
+      receipt.outcomeUnknown!==false||!Array.isArray(receipt.arguments)||typeof receipt.sentAtMs!=='number')return;
+    const ticket=this.rationTicket;
+    if(ticket){
+      this.rationLookup?.confirmedPage(ticket.key,receipt.arguments[0],receipt.sentAtMs,now);
+      const ration=this.rationLead(now);
+      if(ration)super.emit('minecraft.event',ration,false,{trigger:'debounce'});
+    }
+    const ctx=this.repairLead(now);
+    if(!ctx||ctx.carried||!this.repairLookup?.confirmedPage(ctx.key,receipt.arguments[0],receipt.sentAtMs,now))return;
+    const hint=this.circuitRepair(now);
+    if(hint)super.emit('minecraft.event','[工地实查] '+hint,false,{trigger:'debounce'});
+  }
   private probeCircuit(area:Parameters<CircuitProbe>[0]){
     const bot=this.bridge?.bot;
     const survey=(extensionApi as {visibleCircuitSurvey?:(bot:Bot,area:Parameters<CircuitProbe>[0])=>ReturnType<CircuitProbe>}).visibleCircuitSurvey;
@@ -1281,10 +1324,19 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const bot=this.bridge?.bot;
     if(!bot)return;
     const viewer=this.housingViewer();
-    return this.housing?.engineering?.repairHint?.(viewer,now,area=>this.probeCircuit(area),item=>{
+    const ctx=this.supplyContext(now);
+    if(ctx&&this.awaitingRepair(ctx.scope,now))
+      return '[工地实查] 正核对个人箱 '+ctx.item+'，未确认缺货。可先看缺通电的输出及固定支撑，不必重查或切换委托。';
+    const suggestion=this.housing?.engineering?.repairHint?.(viewer,now,area=>this.probeCircuit(area),item=>{
       if(bot.currentWindow||this.bridge?.invSynced!==true)return;
       return bot.inventory?.items?.().reduce((n,i)=>n+(i.name===item?i.count:0),0);
     },item=>this.stashMaterials?.retrieval?.(viewer,item,now));
+    // A valid page can arrive while the output is behind the camera. Keep
+    // its location separate from the visual deduction and from the bag.
+    const source=ctx&&!ctx.carried&&this.stashMaterials?.hasCandidate?.(ctx.view,ctx.item,now)
+      ?this.stashMaterials.retrieval(ctx.view,ctx.item,now):undefined;
+    if(!source||suggestion?.includes(source))return suggestion;
+    return [suggestion,ctx!.item+' '+source].filter(Boolean).join(' ');
   }
   private circuitReadout(sampledAt:number,passive:boolean){
     const bot=this.bridge?.bot,viewer=this.housingViewer();
@@ -1397,21 +1449,19 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         if (view && expected.view.ownerUuid === view.ownerUuid && expected.view.revision === view.revision
           && expected.view.worldKey === view.worldKey && expected.view.connection === view.connection
           && (!expected.exam || expected.exam===shelterReadKey(this.shelterExam?.current(view),view))) {
-          this.stashMaterials?.terminal(receipt, view, bot?.username,expected.exam);
+          if(this.stashMaterials?.terminal(receipt, view, bot?.username,expected.exam))
+            this.onSupplyPage(receipt,Date.now());
         }
         // The SDK keeps the full receipt for explicit reads. Do not broadcast
         // this background page or a timeout's partial rows to the supervisor.
         return;
       }
-      this.stashMaterials?.terminal(receipt, view, bot?.username);
+      const pageAccepted=this.stashMaterials?.terminal(receipt, view, bot?.username);
       if(record(receipt)&&receipt.phase==='replied'){
         if(receipt.query==='storage.find'){
           this.repairStock('receipt');
           this.repairStock('receipt','','ration');
-        }else if(receipt.query==='storage.stash'&&this.rationTicket){
-          const hint=this.rationLead(Date.now());
-          if(hint)super.emit('minecraft.event',hint,false,{trigger:'debounce'});
-        }
+        }else if(pageAccepted)this.onSupplyPage(receipt,Date.now());
       }
       const display=record(receipt)&&presentCensus(text,receipt);
       if(display){

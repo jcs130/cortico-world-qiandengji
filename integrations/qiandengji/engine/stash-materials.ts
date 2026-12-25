@@ -142,6 +142,8 @@ export class StashMaterials {
     if(receipt.query!=='storage.stash')return;
     const page = Number(receipt.arguments[0]);
     if (!Number.isInteger(page) || page < 1 || page > 10) return;
+    const saved=this.pages.get(page);
+    if(saved&&typeof receipt.sentAtMs==='number'&&receipt.sentAtMs<saved.checkedAt)return;
     this.pages.delete(page);
     if (receipt.phase !== 'replied' || receipt.outcomeUnknown !== false || typeof receipt.sentAtMs !== 'number'
       || receipt.sentAtMs <= this.invalidatedAt || typeof receipt.endedAt !== 'string' || !object(receipt.reply)
@@ -165,6 +167,7 @@ export class StashMaterials {
         source: `个人箱第${page}页 · /mycli arena stash take ${row.slot} <数量1–${Math.min(row.count, 64)}>` });
     }
     this.pages.set(page, { checkedAt, stock, exam });
+    return true;
   }
 
   keepExam(exam: string | undefined) {

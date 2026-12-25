@@ -198,3 +198,76 @@ it('links only live empty ration edges to a verified personal provision slot, on
   expect(engine.rationLead(now+75)).toBeUndefined();
   expect(observed).toEqual(['site/ration']);
 });
+
+it('holds an active site while its own page is in flight, then projects one actionable lead outside the camera',()=>{
+  const task='fixture',run='c',scope=attemptScope(view.worldKey,'contract',task,run),item='stone_button';
+  const goal={slot:1,text:'公会委托「工程」',status:'active',evidenceScope:scope};
+  const e=Object.create(QiandengjiEngine.prototype),lookupLane=new RepairLookup(),s=new StashMaterials();
+  const v={...view},hold={task,run,reason:'no more edges'};
+  Object.assign(e,{housingViewer:()=>v,progressHere:()=>({contractIdentity:()=>scope}),
+    goalTable:()=>({list:[goal]}),stashMaterials:s,repairLookup:lookupLane,
+    housing:{engineering:{repairSupply:()=>({task,run,stage:1,item}),stalledCircuit:()=>hold}},
+    bridge:{invSynced:true,bot:{inventory:{items:()=>[]}}}});
+  const {key}=e.supplyContext(now);
+  s.terminal(lookup(),view,'Agent');
+  const page=s.lookup(view,item,now+21);
+  lookupLane.begin(key,now+21,{plan:()=>page,help:()=>{throw Error('no help');},send:()=>{}});
+  const parked=()=>e.projectParked(task,run,view.worldKey,now+23);
+  expect(parked()).toBe(false);
+  expect(e.extensionGoalDeferral(goal,now+23)).toBeUndefined();
+  expect(e.circuitRepair(now+23)).toContain('正核对');
+  expect(e.extensionGoalDeferral(goal,now+16_000)).toBe(hold.reason);
+  goal.status='blocked';expect(parked()).toBe(true);
+  goal.status='paused';expect(parked()).toBe(true);
+  goal.status='active';v.revision=2;expect(parked()).toBe(true);
+  v.revision=1;
+  expect(lookupLane.confirmedPage(key,'1',now+22,now+25)).toBe(false);
+  expect(lookupLane.confirmedPage(key,'7',now+1,now+25)).toBe(false);
+  const receipt=detail([{id:args[0],count:3,slot:325}]);
+  expect(s.terminal(receipt,view,'Agent')).toBe(true);
+  expect(lookupLane.confirmedPage(key,'7',receipt.sentAtMs,now+31)).toBe(true);
+  expect(lookupLane.confirmedPage(key,'7',receipt.sentAtMs,now+32)).toBe(false);
+  expect(e.circuitRepair(now+32)).toContain('stash take 325 1');
+  expect(e.extensionGoalDeferral(goal,now+32)).toBeUndefined();
+  expect(s.terminal(detail([],now+20),view,'Agent')).toBeUndefined();
+  expect(e.circuitRepair(now+34)).toContain('stash take 325 1');
+});
+it('only another demand after a proven local refusal can refresh a failed passive read',()=>{
+  for(const unsent of [false,true]){
+    const r=new RepairLookup(),queued:AbortSignal[]=[];
+    const ports={plan:()=>({query:'storage.stash',arguments:['7']}),help:()=>{},
+      send:(_:SupplyRead,signal:AbortSignal)=>queued.push(signal)};
+    r.begin('food',now,ports);
+    r.failed(queued[0]!,'find',true);
+    expect(r.inFlight('food',now+1)).toBe(true);
+    r.failed(queued[0]!,'page',unsent);
+    expect(r.inFlight('food',now+2)).toBe(false);
+    r.begin('food',now+20_000,ports);
+    expect(queued.length).toBe(1);
+    r.begin('food',now+70_000,ports);
+    expect(queued.length).toBe(unsent?2:1);
+    r.failed(queued[0]!,'page',true);
+    expect(r.inFlight('food',now+70_001)).toBe(unsent);
+  }
+});
+it('gives a page its own send budget but cancels before dispatch on an inventory or scope change',async()=>{
+  const s=new StashMaterials(),r=new RepairLookup(),e=Object.create(QiandengjiEngine.prototype);
+  const bot={_client:{state:'play'}},ctx={key:'fixture',item:'stone_button',carried:false,view,bot};
+  const seen:boolean[]=[];
+  s.terminal(lookup(),view,'Agent');
+  const at=Date.now();
+  // Match fixture time to an actual demand and refresh the short-lived index.
+  s.terminal(lookup({sentAtMs:at-1,endedAt:new Date(at).toISOString()}),view,'Agent');
+  Object.assign(e,{supplyContext:()=>ctx,repairLookup:r,stashMaterials:s,canReadAtSpawn:()=>true,
+    queryServer:async(read:SupplyRead,_:AbortSignal,ticket:{stillNeeded:()=>boolean;maxWaitMs:number})=>{
+      expect(read.query).toBe('storage.stash');
+      expect(ticket.maxWaitMs).toBe(6500);
+      seen.push(ticket.stillNeeded());ctx.carried=true;seen.push(ticket.stillNeeded());
+      ctx.carried=false;ctx.key='changed';seen.push(ticket.stillNeeded());
+      return {failed:true,data:{sent:false}};
+    }});
+  e.repairStock('site');
+  await Promise.resolve();await Promise.resolve();
+  expect(seen).toEqual([true,false,false]);
+  expect(r.inFlight('fixture',Date.now())).toBe(false);
+});
