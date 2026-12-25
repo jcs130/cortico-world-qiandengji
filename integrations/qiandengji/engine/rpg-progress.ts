@@ -26,19 +26,31 @@ function portalReview(goals:readonly ContractSlot[]){
   return g;
 }
 export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
+const rewardReceiptSummary='已验收，奖励已记账待入箱，未核实箱格或取出。';
+// Only discard an entire, explicitly negative clause in the actor's account.
+// Do not strip substrings from claims, the registered step, or its criteria.
+function isRewardDisclaimer(clause:string):boolean {
+  const negative=clause.trim().match(/^(?:尚未|并未|还未|未|没有|无法|不能)(?:核实|确认|证明)?(.+)$/u);
+  return !!negative&&negative[1]!.split(/或|和|、/u).every(part=>
+    /^(?:本人|实际|具体)?(?:箱格|槽位|提取|取出|领取|领到|拿到|入包|入箱)$/u.test(part.trim()));
+}
 // A receipt records a credit to the personal delivery queue. The registered
 // action may say "claim"; it is not itself a claim of physical possession.
 function requiresPhysicalReward(text:string,checkpoint?:GoalCheckpoint):boolean {
-  const physical=/(?:入包|入背包|入库|到账背包|已入箱|已进箱|已落箱|已到手|已取|已领|领到|领出|领取|取出|提取|拿到|拿走|实收|背包新增|槽位|箱格|已发放|已到账)/u;
+  const physical=/(?:入包|入背包|入库|到账背包|已入箱|已进箱|已落箱|已到手|已取|已领|领到|领出|领取|领了|取出|取走|提取|拿到|拿走|实收|背包新增|槽位|箱格|已发放|已到账)/u;
   const reward=/(?:领奖|领赏|奖励|奖品|报酬|绿宝石|酬劳)/u;
   const claim=checkpoint?.claim??text;
   const criterion=checkpoint?.judgment??'';
   if (!reward.test([text,criterion,claim].join(' '))) return false;
-  if (physical.test(claim)||/(?:领奖|领赏|到账)/u.test(claim)||
+  const credited=/(?:已记账|仅记账|记入.{0,8}(?:待入箱|队列)|待入箱队列)/u.test(claim);
+  const asserted=checkpoint&&credited
+    ? claim.split(/[，,；;。！？!?\r\n]/u).filter(s=>!isRewardDisclaimer(s)).join('，')
+    : claim;
+  if (physical.test(asserted)||/(?:领奖|领赏|到账)/u.test(asserted)||
       physical.test(criterion.replace(/领奖回执到账/gu,''))||
       (checkpoint&&physical.test(checkpoint.do))) return true;
   if (!/(?:领奖|领赏|到账)/u.test(text+' '+criterion))return false;
-  return !checkpoint||!/(?:已记账|记入.{0,8}(?:待入箱|队列)|待入箱队列)/u.test(claim);
+  return !checkpoint||!credited;
 }
 type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
@@ -589,7 +601,7 @@ export class RpgProgress {
         : '核对原槽各项证据';
       return ref+proof.id+'@'+proof.run.slice(0,8)+
         (proof.source==='commit'?' 本人已交单。':' 本人原场次历史已完成。')+
-        '已验收，奖励已记账待入箱，未核实箱格或取出。'+next+'；齐后 done。勿返工、重交或另接。';
+        rewardReceiptSummary+next+'；齐后 done。勿返工、重交或另接。';
     }
     return stale;
   }
@@ -942,7 +954,7 @@ export class RpgProgress {
     // Check reward assertions before the ordinary non-terminal milestone path.
     if(kind==='contract'&&this.settlement(goal,binding,now)){
       if(requiresPhysicalReward(text,checkpoint))
-        return '原单已验收交付，奖励已记账待入箱；不能据此确认箱格或提取。按记账事实登记，不得声称已领取。';
+        return rewardReceiptSummary+'只登记本步已证实的事实，实物去向另核。';
       return null;
     }
     if(!delivery&&action==='milestone'&&!floorClaim&&!requested.length&&!/验收|通关|通过考试|交付委托|完成委托|完成副本|第\s*\d+\s*层|领奖|领取奖励/.test(text)
