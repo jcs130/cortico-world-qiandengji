@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 import * as client from 'agent-mc-world/client';
 
+// A legacy SDK may lack the shared policy. A modern SDK declining a
+// projection is authoritative and must not fall through to legacy logic.
+type TravelSample={key:string;progress:number}|undefined;
+type PollBridge={travelPoll:typeof travelPoll; movingSummaryPoll:typeof movingSummaryPoll};
+const sharedPoll=(client as {createTurnPoll?:(digest:(text:string)=>string)=>PollBridge})
+  .createTurnPoll?.(s=>createHash('sha256').update(s).digest('hex'));
+
 type Dict = Record<string, unknown>;
 function object(value: unknown): Dict | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Dict : undefined;
@@ -10,7 +17,8 @@ function object(value: unknown): Dict | undefined {
 // elapsed time, or an old receipt cannot establish that the body is advancing.
 export function travelPoll(run: string, name: string, args: Dict, reply: {
   failed?: boolean; data?: unknown; meta?: unknown;
-}, readQueue: () => unknown, now = Date.now()) {
+}, readQueue: () => unknown, now = Date.now()): TravelSample {
+  if(sharedPoll)return sharedPoll.travelPoll(run,name,args,reply,readQueue,now);
   if (reply.failed || args.detail === 'full' || args.cursor != null) return;
   const data = object(reply.data);
   let fingerprint: unknown;
@@ -91,7 +99,8 @@ export function pendingEventKey(run:string,name:string,reply:{failed?:boolean;me
 // Moving summary windows usually change every block. Preserve their complete
 // replies, but let the host compare distance across reads of one safe route.
 export function movingSummaryPoll(run:string, args:Dict, reply:{failed?:boolean;data?:unknown},
-  facts:unknown, now=Date.now()) {
+  facts:unknown, now=Date.now()):TravelSample {
+  if(sharedPoll)return sharedPoll.movingSummaryPoll(run,args,reply,facts,now);
   if (!run || reply.failed || Object.keys(args).some(k=>!['mode','detail'].includes(k) || args[k]!=='summary')) return;
   const d=object(reply.data), read=object(d?.readout), anchor=d?.query_anchor;
   if (!d || d.mode!=='summary' || d.detail!=='summary' || !['complete','partial','unchanged'].includes(String(d.status))

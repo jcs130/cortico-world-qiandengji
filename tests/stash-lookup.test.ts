@@ -140,3 +140,61 @@ it('only reopens a blocked project on a useful page or a carried control, never 
   engine.bridge.invSynced=false;
   expect(parked()).toBe(true);
 });
+
+it('can start one owner-scoped page check on actual resume after the detail arrived while paused',()=>{
+  const task='fixture',run='a',scope=attemptScope(view.worldKey,'contract',task,run);
+  const goal={slot:1,text:'公会委托「测试」',status:'paused',evidenceScope:scope};
+  const item='stone_button';
+  const engine=Object.create(QiandengjiEngine.prototype);
+  const g={repairSupply:()=>({task,run,stage:1,item}),parkedBrief:(_:unknown,f:Function)=>f(task,run)?'parked':undefined};
+  let requests=0;
+  Object.assign(engine,{housingViewer:()=>view,housing:{engineering:g},goalTable:()=>({list:[goal]}),
+    stashMaterials:new StashMaterials(),circuitRepair:()=>undefined,repairStock:()=>{requests++;},
+    bridge:{invSynced:true,bot:{inventory:{items:()=>[]}}}});
+  engine.resumeProjectRead(1,now);
+  expect(engine.extensionProjectDecision()).toBeUndefined();
+  goal.status='blocked';
+  expect(engine.extensionProjectDecision()).toContain('storage.find');
+  engine.resumeProjectRead(1,now);
+  goal.status='active';
+  engine.resumeProjectRead(2,now);
+  expect(requests).toBe(0);
+  engine.resumeProjectRead(1,now);
+  expect(requests).toBe(1);
+  engine.bridge.invSynced=false;
+  engine.resumeProjectRead(1,now);
+  expect(requests).toBe(1);
+});
+
+it('links only live empty ration edges to a verified personal provision slot, once and without withdrawing',async()=>{
+  const engine=Object.create(QiandengjiEngine.prototype);
+  const stash=new StashMaterials(),observed:string[]=[],items:{name:string;count:number}[]=[];
+  const bot={food:16,health:12,inventory:{items:()=>items},registry:{foodsByName:{cooked_beef:{foodPoints:8},bread:{foodPoints:5}}},_client:{state:'play'}};
+  const need={schema:'agent-mc-nutrition-need/v1',atMs:now,scope:'realm',generation:'1',availableRoutineUnits:0,routineUnits:0,food:16,pendingMeal:false};
+  const v={...view};
+  Object.assign(engine,{housingViewer:()=>v,journeyScope:()=>need.scope,connectionGeneration:1,bridge:{invSynced:true,bot},
+    stashMaterials:stash,rationLookup:new RepairLookup(),repairStock:(event:string,_text:string,kind:string)=>observed.push(event+'/'+kind)});
+  for(const bad of [{pendingMeal:true},{food:20},{food:14},{atMs:now+1},{atMs:now-5001},{generation:'2'},
+    {scope:'other'},{availableRoutineUnits:1},{routineUnits:1},{schema:'other'}])
+    expect(engine.onNutritionNeed({...need,...bad},now)).toBeUndefined();
+  expect(engine.onNutritionNeed(need,now)).toContain('storage.find');
+  expect(engine.onNutritionNeed(need,now+100)).toBeUndefined();
+  await Promise.resolve();
+  expect(observed).toEqual(['site/ration']);
+  expect(engine.rationLead(now+20)).toBeUndefined();
+  stash.terminal(detail([{id:'minecraft:cooked_beef',slot:327,count:8,displayName:'collectible'}]),view,'Agent');
+  expect(engine.rationLead(now+31)).toBeUndefined();
+  stash.terminal(detail([{id:'minecraft:cooked_beef',slot:327,count:4}],now+70),view,'Agent');
+  v.revision++;
+  expect(engine.rationLead(now+71)).toBeUndefined();
+  v.revision--;
+  items.push({name:'bread',count:1});
+  expect(engine.rationLead(now+72)).toBeUndefined();
+  items.length=0;
+  engine.bridge.invSynced=false;
+  expect(engine.rationLead(now+73)).toBeUndefined();
+  engine.bridge.invSynced=true;
+  expect(engine.rationLead(now+74)).toContain('stash take 327 1');
+  expect(engine.rationLead(now+75)).toBeUndefined();
+  expect(observed).toEqual(['site/ration']);
+});

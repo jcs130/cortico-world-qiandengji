@@ -31,3 +31,25 @@ it('never replays untrusted, stale, future, ambiguous or foreign replies',()=>{
     g.observe(PROTECTION_CHANNEL,payload(),v,now);expect(g.replay(cmd,{...v,...patch},now)).toBeUndefined();
   }
 });
+
+it('briefly coalesces exact unconfirmed requests without granting access or extending the window',()=>{
+  const g=new ProtectionReads();
+  g.submitted(cmd,v,now);
+  expect(g.replay(cmd,v,now+1)?.data).toMatchObject({status:'unconfirmed',sent:false,check:'unknown'});
+  expect(g.replay(cmd+' --json',v,now+2)).toBeUndefined();
+  expect(g.replay(cmd.replace('place','break'),v,now+3)).toBeUndefined();
+  expect(g.replay(cmd,v,now+11_999)?.feedback.terminalNoRetry).toBe(true);
+  expect(g.replay(cmd,v,now+12_000)).toBeUndefined();
+  g.submitted(cmd,v,now);
+  g.observe(PROTECTION_CHANNEL,payload({allowed:false,status:'deny'}),v,now+600);
+  expect(g.replay(cmd,v,now+601)?.data.check).toBe('deny');
+  g.submitted(cmd,v,now+1000);
+  expect(g.replay(cmd,{...v,connection:2},now+2000)).toBeUndefined();
+  const info='/mycli protect info',first={...v,at:[2,64,4] as const};
+  g.submitted(info,first,now);
+  expect(g.replay(info,first,now+50)?.data.check).toBe('unknown');
+  expect(g.replay(info,{...v,at:[3,64,4]},now+55)).toBeUndefined();
+  expect(g.replay(info,v,now+55)).toBeUndefined();
+  g.clear();
+  expect(g.replay(info,first,now+61)).toBeUndefined();
+});
