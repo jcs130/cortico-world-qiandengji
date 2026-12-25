@@ -173,6 +173,49 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly stations = new StationRecovery();
   private readonly stashMaterials = new StashMaterials();
   private readonly repairLookup = new RepairLookup();
+  private readonly rationLookup = new RepairLookup();
+  private rationTicket?:{at:number; scope:string; key:string; item:string; announced:boolean};
+  // Hunger, inventory eligibility and eating all belong to the SDK. This
+  // pack only knows how to locate ordinary provisions on the personal pages.
+  private rationContext(now:number){
+    const ticket=this.rationTicket;
+    if(!ticket||ticket.announced||now<ticket.at||now-ticket.at>20_000||this.shuttingDown)return;
+    const view=this.housingViewer(),bot=this.bridge?.bot;
+    if(!view||!bot||this.bridge?.invSynced!==true||bot.currentWindow||!(bot.health>0&&bot.food>=0&&bot.food<=17))return;
+    const key=JSON.stringify([view.connection,view.revision,view.ownerUuid,view.worldKey,ticket.scope,ticket.item]);
+    if(ticket.key!==key||ticket.scope!==this.journeyScope())return;
+    const carried=bot.inventory?.items?.().some(s=>s.count>0&&(bot.registry?.foodsByName?.[s.name]?.foodPoints??0)>0
+      &&/^(?:bread|baked_potato|cooked_[a-z_]+)$/u.test(s.name));
+    if(carried===undefined)return;
+    return {key,scope:ticket.scope,item:ticket.item,view,bot,carried};
+  }
+  private rationLead(now:number){
+    const ctx=this.rationContext(now);
+    if(!ctx||ctx.carried||!this.stashMaterials?.hasCandidate(ctx.view,ctx.item,now))return;
+    const source=this.stashMaterials.retrieval(ctx.view,ctx.item,now);
+    if(!source)return;
+    this.rationTicket!.announced=true;
+    return '[本人补给] '+ctx.item+' '+source+' 远程取物消耗魔力，箱旁可省。仅取所需，常规食物到账后看自动进食回执，勿重复取或吃。';
+  }
+  private onNutritionNeed(need:unknown,now=Date.now()){
+    if(!record(need)||need.schema!=='agent-mc-nutrition-need/v1'||need.pendingMeal!==false||
+      need.availableRoutineUnits!==0||need.routineUnits!==0||typeof need.food!=='number'||need.food>17||
+      !Number.isSafeInteger(need.food)||need.food<0||typeof need.atMs!=='number'||!(now>=need.atMs&&now-need.atMs<5000)||
+      need.generation!==String(this.connectionGeneration)||need.scope!==this.journeyScope()||!this.rationLookup)return;
+    const v=this.housingViewer(),bot=this.bridge?.bot;
+    if(!v||!bot||!this.bridge?.invSynced||bot.food!==need.food||bot.currentWindow||bot._client?.state!=='play')return;
+    const candidates=['cooked_beef','bread','cooked_porkchop','baked_potato','cooked_cod','cooked_salmon','cooked_chicken','cooked_mutton']
+      .filter(id=>(bot.registry?.foodsByName?.[id]?.foodPoints??0)>0);
+    const item=candidates.find(id=>this.stashMaterials.hasCandidate(v,id,now))??candidates[0];
+    if(!item)return;
+    const scope=need.scope,key=JSON.stringify([v.connection,v.revision,v.ownerUuid,v.worldKey,scope,item]);
+    if(this.rationTicket?.key===key&&now>=this.rationTicket.at&&now-this.rationTicket.at<60_000)return;
+    this.rationTicket={key,item,scope,at:now,announced:false};
+    const lead=this.rationLead(now);
+    if(lead)return lead;
+    queueMicrotask(()=>this.repairStock('site','','ration'));
+    return '个人箱可用 storage.find 按普通食物 ID 只读定位。仓库未取不计随身，紧急时可查本服饱食术及魔力。';
+  }
   private readonly pendingPurchases = new PendingPurchases();
   private readonly trialEquipment = new TrialEquipment();
   private trialGearCue(command=''){
@@ -724,21 +767,23 @@ protected readonly trialSearch = new TrialSearchState();
     this.repairStock('site');
     return this.circuitRepair(now);
   }
-  private repairStock(event:'site'|'receipt'|'help',text=''){
-    if(!this.repairLookup||this.shuttingDown)return;
-    const now=Date.now(),ctx=this.supplyContext(now);
+  private repairStock(event:'site'|'receipt'|'help',text='',kind:'repair'|'ration'='repair'){
+    const lane=kind==='repair'?this.repairLookup:this.rationLookup;
+    if(!lane||this.shuttingDown||event!=='site'&&!lane.pendingKey())return;
+    const context=(at:number)=>kind==='repair'?this.supplyContext(at):this.rationContext(at);
+    const now=Date.now(),ctx=context(now);
     if(!ctx||ctx.carried||ctx.bot._client?.state!=='play')return;
     const {key,bot}=ctx;
-    if(event!=='site'&&key!==this.repairLookup.pendingKey())return;
+    if(event!=='site'&&key!==lane.pendingKey())return;
     const current=()=>{
-      const here=this.supplyContext(Date.now());
+      const here=context(Date.now());
       return here&&!here.carried&&here.key===key&&here.bot===bot&&bot._client?.state==='play'?here:undefined;
     };
     const plan=()=>{
       const h=current();
       if(h)return this.stashMaterials.lookup(h.view,h.item,Date.now());
     };
-    const report=(event:string,msg:string)=>this.diag?.write?.({lane:'link',event:'repair-stock-'+event,msg});
+    const report=(event:string,msg:string)=>this.diag?.write?.({lane:'link',event:kind+'-stock-'+event,msg});
     const unavailable=()=>report('unavailable','Personal page unconfirmed. No automatic retry or transfer.');
     const ports={
       plan,
@@ -761,8 +806,8 @@ protected readonly trialSearch = new TrialSearchState();
         });
       },
     };
-    if(event==='site')this.repairLookup.begin(key,now,ports);
-    else this.repairLookup.advance(event==='help'?text:'storage.find',now,ports);
+    if(event==='site')lane.begin(key,now,ports);
+    else lane.advance(event==='help'?text:'storage.find',now,ports);
   }
   protected extensionGoalDeferral(goal:ContractGoal,now:number){
     if(!guildContractGoal(goal))return;
@@ -1325,6 +1370,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   protected override emit(...args: Parameters<TacticalMinecraftWorld['emit']>): void {
     const [type, text, urgent, options] = args;
     const bot = this.bridge?.bot;
+    if(bot&&type==='minecraft.event'&&options?.meta?.nutritionNeed){
+      const hint=this.onNutritionNeed(options.meta.nutritionNeed);
+      if(hint)args[1]=text+' '+hint;
+    }
     if (bot && type==='minecraft.event' && options?.meta?.worldTransition)
       this.closeDepartedDialogues(bot,options.meta.worldTransition);
     if(type==='minecraft.event'&&record(options?.meta?.worldTransition)){
@@ -1355,7 +1404,15 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         return;
       }
       this.stashMaterials?.terminal(receipt, view, bot?.username);
-      if(record(receipt)&&receipt.query==='storage.find'&&receipt.phase==='replied')this.repairStock('receipt');
+      if(record(receipt)&&receipt.phase==='replied'){
+        if(receipt.query==='storage.find'){
+          this.repairStock('receipt');
+          this.repairStock('receipt','','ration');
+        }else if(receipt.query==='storage.stash'&&this.rationTicket){
+          const hint=this.rationLead(Date.now());
+          if(hint)super.emit('minecraft.event',hint,false,{trigger:'debounce'});
+        }
+      }
       const display=record(receipt)&&presentCensus(text,receipt);
       if(display){
         args[1]=display.text;
@@ -2426,7 +2483,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     }
   }
   protected override extensionServerFeedback(text: string): void {
-    if(text.startsWith('MC_CLI_HELP '))this.repairStock('help',text);
+    if(text.startsWith('MC_CLI_HELP ')){
+      this.repairStock('help',text);
+      this.repairStock('help',text,'ration');
+    }
     this.noteRescueCallout?.(text);
     // Only a trusted reply to a recent locate tp may close that route.
     // The server's cooldown does not apply to independent travel or reads.
@@ -2889,6 +2949,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.pendingPurchases?.clear();
     this.trialEquipment?.clear();
     this.repairLookup?.clear();
+    this.rationLookup?.clear();this.rationTicket=undefined;
     this.stashMaterials?.clear();
     this.contractRelease?.reset();
     this.villageOrders?.reset();
@@ -2901,6 +2962,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.pendingPurchases?.clear();
     this.trialEquipment?.clear();
     this.repairLookup?.clear();
+    this.rationLookup?.clear();this.rationTicket=undefined;
     this.stashMaterials?.clear();
     this.housing?.clear();
     this.voiceBindings?.close();
