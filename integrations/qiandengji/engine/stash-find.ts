@@ -75,7 +75,10 @@ export function stashFind(owner?:string):ServerQueryDefinition&{
 
 export const findHelp='/mycli arena stash find --help --json';
 export type SupplyRead={query:string;arguments:string[]};
-type Run={key:string;at:number;last:'help'|'find'|'page';abort:AbortController};
+type Run={
+  key:string;at:number;last:'help'|'find'|'page';abort:AbortController;
+  page?:string;closed?:'confirmed'|'not-sent'|'unknown';
+};
 type LookupPorts={
   plan:()=>SupplyRead|undefined;
   help:(signal:AbortSignal)=>void;
@@ -94,21 +97,24 @@ export class RepairLookup{
   }
   begin(key:string,now:number,ports:LookupPorts){
     const old=this.run;
-    if(old&&(old.key===key||now-old.at<30_000))return;
+    // There is no timer retry. A new demand may open another read after a
+    // proven local refusal or an already settled page. Ambiguous sends stay
+    // deduplicated even after the short UI hold expires.
+    if(old&&(now-old.at<30_000||old.key===key&&old.closed!=='not-sent'&&old.closed!=='confirmed'))return;
     const plan=ports.plan();
     if(!plan)return;
     old?.abort.abort();
-    const run=this.run={key,at:now,last:'help',abort:new AbortController()};
+    const run:Run=this.run={key,at:now,last:'help',abort:new AbortController()};
     if(plan.query==='storage.stash'||this.supported){
       this.send(run,plan,ports);
     }else if(this.supported===undefined&&plan.query==='storage.find'){
       this.supported=false;
       ports.help(run.abort.signal);
-    }
+    }else run.closed='unknown';
   }
   advance(text:string,now:number,ports:LookupPorts){
     const run=this.run;
-    if(!run||run.abort.signal.aborted||now<run.at||now-run.at>15_000)return;
+    if(!run||!this.inFlight(run.key,now))return;
     if(run.last==='help'){
       if(!text.startsWith('MC_CLI_HELP ')||text.length>16384)return;
       let info:unknown;
@@ -123,9 +129,31 @@ export class RepairLookup{
   }
   private send(run:Run,read:SupplyRead,ports:LookupPorts){
     if(read.query==='storage.find'&&this.supported===true&&findKey(read.arguments))run.last='find';
-    else if(read.query==='storage.stash'&&read.arguments.length===1&&/^(?:[1-9]|10)$/.test(read.arguments[0]!))run.last='page';
+    else if(read.query==='storage.stash'&&read.arguments.length===1&&/^(?:[1-9]|10)$/.test(read.arguments[0]!)){
+      run.last='page';
+      run.page=read.arguments[0];
+    }
     else return;
     ports.send(read,run.abort.signal);
   }
   pendingKey(){return this.run?.key;}
+  inFlight(key:string,now:number){
+    const r=this.run;
+    return !!r&&r.key===key&&!r.abort.signal.aborted&&!r.closed&&now>=r.at&&now-r.at<=15_000;
+  }
+  // Only the issuing phase can settle a refusal: a slow completion of
+  // storage.find must never close the page that it has already handed off.
+  failed(signal:AbortSignal,phase:Run['last'],unsent:boolean){
+    const r=this.run;
+    if(!r||r.closed||r.abort.signal!==signal||r.last!==phase)return;
+    r.closed=unsent?'not-sent':'unknown';
+    if(phase==='help'&&unsent)this.supported=undefined;
+  }
+  confirmedPage(key:string,page:string,sentAt:number,now:number){
+    const r=this.run;
+    if(!r||r.last!=='page'||r.page!==page||!this.inFlight(key,now)||
+      !Number.isFinite(sentAt)||sentAt<r.at||sentAt>now)return false;
+    r.closed='confirmed';
+    return true;
+  }
 }

@@ -573,6 +573,21 @@ describe('bound signal and supplies from the private market receipt',()=>{
     g.visibleEdge(near,now+100,[-7,65,9],'piston',true,false);
     expect(g.repairHint(near,now+111,look)).not.toContain('stone_button');
   });
+  it('replays just the plot on a repeated engineering route read without extending permissions',()=>{
+    const h=new Housing(),g=h.engineering;read(h,site);
+    const command='/mycli guild engineering tm_demo';
+    expect(g.recentInspection(command,viewer,now)).toBeUndefined();
+    g.submitted(command,now+1,viewer);
+    g.expireGrant();
+    expect(g.recentInspection(command,viewer,now+3)?.text).toContain('仅作定位');
+    expect(g.recentInspection(command,viewer,now+4)?.feedback.terminalNoRetry).toBe(true);
+    expect(g.current(viewer,now+4)).toBeUndefined();
+    expect(g.recentInspection(command,{...viewer,revision:9},now+5)).toBeUndefined();
+    expect(g.recentInspection(command+' accept',viewer,now+5)).toBeUndefined();
+    expect(g.recentInspection(command,viewer,now+12_001)).toBeUndefined();
+    g.submitted('/mycli guild abandon',now+6,viewer);
+    expect(g.recentInspection(command,viewer,now+7)).toBeUndefined();
+  });
   it('reuses only exact short-lived owner detail, never changes the grant or suppresses a check',()=>{
     const h=new Housing(),g=h.engineering;read(h,site);
     const command='/mycli guild market tm_demo';

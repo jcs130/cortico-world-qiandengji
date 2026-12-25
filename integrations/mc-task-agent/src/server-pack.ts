@@ -117,6 +117,18 @@ export function loadConnectionFile(path: string, serverOverride?: string) {
   const explicitPack = selected && 'serverPack' in selected ? selected.serverPack : undefined;
   const serverPack = readPack(activeServerId ? explicitPack : cfg.serverPack);
 
+  // Only a multi-profile install that actually mounts this pack has a
+  // foreign command namespace. Keep the target server's own allow-list and
+  // all existing safety settings; this also applies to direct script sends.
+  const paired = activeServerId && serverPack === 'none' && Object.values(raw.world?.servers ?? {})
+    .some(profile => profile?.serverPack === 'qiandengji');
+  const commands = cfg.serverSafety?.commands;
+  const namesPack = (cmd: string) => cmd.trim().toLowerCase().replace(/^\//u,'') === 'mycli';
+  const scoped = paired && !commands?.allow?.some(namesPack) && !commands?.block?.some(namesPack)
+    ? { ...cfg, serverSafety: { ...cfg.serverSafety,
+      commands: { ...commands, block: [...(commands?.block ?? []), 'mycli'] } } }
+    : cfg;
+
   // Per-server isolated dataDir: explicit profile dataDir wins; otherwise isolate secondary profiles cleanly.
   let dataDir = options.dataDir;
   if (typeof rawSelected?.dataDir === 'string' && rawSelected.dataDir.trim()) {
@@ -128,7 +140,7 @@ export function loadConnectionFile(path: string, serverOverride?: string) {
   return {
     ...options,
     dataDir,
-    cfg: activeServerId ? { ...cfg, server: activeServerId, servers: undefined } : cfg,
+    cfg: activeServerId ? { ...scoped, server: activeServerId, servers: undefined } : cfg,
     serverPack,
     activeServerId,
     activeServerLabel,
