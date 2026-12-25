@@ -5300,7 +5300,7 @@
     },
     {
       "name": "mc_query",
-      "description": "Qiandengji read-only query while moving. query:\"journal\" (alias tasks.overview), arguments:[\"mine\"|\"ready\"|\"available\"|\"story\"|\"history\"] for personal tasks. Use counts.accepted, never total, for open commitments. Verify itemId and runId before mc_task_action. query:\"status\" reads RPG state, \"trial.status\"|\"dungeon.list\"|\"dungeon.status\" reads trials and dungeons. {} lists registered read-only queries and their argument contracts.… mc_tool_help",
+      "description": "Read-only, usable in motion. {} lists IDs + args. journal [mine|ready|available|story|history] reads tasks. Count open by counts.accepted, not total. Check itemId and runId before mc_task_action.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5587,7 +5587,7 @@
     },
     {
       "name": "mc_query_receipt",
-      "description": "Read a previously returned server query receipt by exact requestId. For oversized results follow next_safe_read with the returned offset. Reads never send a command. Unknown IDs have unknown results.",
+      "description": "Read only by original requestId. Follow next_safe_read offset. Unknown ID means unknown outcome. Never sends.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -5612,7 +5612,7 @@
     },
     {
       "name": "mc_railway",
-      "description": "Read rail shapes and height-compatible reciprocal connections in an absolute inclusive bounds box of the currently loaded world. No movement, queue changes, redstone activation or building. At most 4096 cells, 128 per axis and 256 rails. Optional start/end rail cells test connectivity within this sample and return the complete path. The default summary bounds examples and reports omitted counts; narrow bounds to inspect another section.… mc_tool_help",
+      "description": "Inspect loaded rails and reciprocal joins in absolute inclusive bounds (4096 cells, 128/axis, 256 rails). Optional start/end test a path in sample. Narrow bounds for omitted rails. No activation or movement.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -5655,7 +5655,7 @@
     },
     {
       "name": "mc_flight_plan",
-      "description": "Preview a whole flight route before casting, without moving or consuming permission. Use subdivide:true to turn distant endpoints into short diagonal or vertical legs with executable dependent steps. Each point starts at the previous projected endpoint, including relative coordinates. Returns collisions, total time, budget fit and final support. Only loaded geometry is checked; execution revalidates. Unknown duration is not unlimited.",
+      "description": "Preview before casting. subdivide:true splits long routes into dependent legs, each relative to the prior endpoint. Check collisions, duration, budget and landing. Loaded geometry only. Rechecked at execution. Unknown time is limited.",
       "parameters": {
         "type": "object",
         "properties": {

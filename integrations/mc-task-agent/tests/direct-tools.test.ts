@@ -30,6 +30,21 @@ test('the World declares the union of direct gameplay and explicit Qiandengji pa
   for (const name of ['mc_cast', 'mc_co_build', 'mc_combat_tactic', 'mc_guide', 'mc_companions', 'mc_query', 'mc_query_receipt', 'mc_skills', 'mc_window']) {
     assert.ok(names.includes(name), name);
   }
+  const journal = exposed.find(t => t.name === 'mc_query')!;
+  const params = journal.parameters as { properties?: { query?: { enum?: string[] } }; anyOf?: unknown[] };
+  assert.match(journal.description, /counts\.accepted/);
+  assert.match(journal.description, /itemId and runId/);
+  const hasHistory = params.properties?.query?.enum?.includes('journal.receipt') === true;
+  assert.equal(journal.description.includes('journal.receipt'), hasHistory);
+  if (hasHistory) {
+    const branch = params.anyOf?.find(alt => JSON.stringify(alt).includes('journal.receipt'));
+    assert.ok(branch, 'exact receipt query must keep its argument guard');
+    type Pair = { minItems: number; maxItems: number; items: { pattern: string } };
+    const pair = (branch as { properties: { arguments: Pair } }).properties.arguments;
+    assert.equal(pair.minItems, 2);
+    assert.equal(pair.maxItems, 2);
+    assert.equal(new RegExp(pair.items.pattern).test('00000000'), false);
+  }
   const skills = exposed.find(t => t.name === 'mc_skills')!;
   assert.match(skills.description, /^mc_skills \{"id":"flight"\}/);
   assert.match(skills.description, /mc_skills \{\}/);
