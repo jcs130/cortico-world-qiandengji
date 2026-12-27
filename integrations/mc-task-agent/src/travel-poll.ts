@@ -4,7 +4,8 @@ import * as client from 'agent-mc-world/client';
 // A legacy SDK may lack the shared policy. A modern SDK declining a
 // projection is authoritative and must not fall through to legacy logic.
 type TravelSample={key:string;progress:number}|undefined;
-type PollBridge={travelPoll:typeof travelPoll; movingSummaryPoll:typeof movingSummaryPoll};
+type PollBridge={travelPoll:typeof travelPoll; movingSummaryPoll:typeof movingSummaryPoll;
+  repeatReadKey?:typeof repeatReadKey};
 const sharedPoll=(client as {createTurnPoll?:(digest:(text:string)=>string)=>PollBridge})
   .createTurnPoll?.(s=>createHash('sha256').update(s).digest('hex'));
 
@@ -74,7 +75,9 @@ function canonical(value: unknown): unknown {
 // This key identifies a read scope, never equivalence of its contents. The
 // original observations and every changed field remain available to the host.
 export function repeatReadKey(run:string,name:string,args:Dict,reply:{failed?:boolean;data?:unknown},
-  scope?:{scope:string;realm?:string;world?:string}) {
+  scope?:{scope:string;realm?:string;world?:string}):string|undefined {
+  // A declined projection must stay declined. Only older SDKs need the local fallback.
+  if (sharedPoll?.repeatReadKey) return sharedPoll.repeatReadKey(run,name,args,reply,scope);
   if (!run || name!=='mc_observe' || reply.failed || !scope?.world?.trim() || !scope.scope
     || (args.detail ?? 'summary')!=='summary' || args.cursor!=null) return;
   const data=object(reply.data), anchor=data?.query_anchor;

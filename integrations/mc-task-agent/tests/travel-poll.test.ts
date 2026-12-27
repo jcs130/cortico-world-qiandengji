@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import * as coreClient from 'agent-mc-world/client';
 import assert from 'node:assert/strict';
 import { presentDecisionRead, travelPoll, ObservationDisclosure, rotatedRead, runningQueueSubscription } from '../src/travel-poll.ts';
@@ -213,6 +214,20 @@ test('read decisions keep the actual world header, raw receipt and the right to 
   assert.deepEqual(presentDecisionRead(framed,h,'normal',{text:'unchanged',terminalNoRetry:true}),
     {text:h+'\nunchanged',terminalNoRetry:true});
   assert.deepEqual(presentDecisionRead(framed,'[Minecraft · other]','normal',{text:'unchanged'}),{text:framed});
+});
+
+test('uses the installed SDK repeat key for full observations and respects its opt-outs',()=>{
+  const sdk=(coreClient as {createTurnPoll?:(digest:(s:string)=>string)=>{repeatReadKey?:typeof repeatReadKey}})
+    .createTurnPoll?.(s=>createHash('sha256').update(s).digest('hex'));
+  const scope={scope:'a',world:'custom'}, at=[1,65,0], args={mode:'sites',detail:'full',sites:[at]};
+  const data={kind:'sites',status:'partial',source:'client-visible-world',world:{key:scope.world},
+    frame:{feet:[23,65,0]},coverage:{requestedSites:1,unknownTargets:1,observedTargets:0,remainingCount:0},
+    sites:[{at,target:null}]};
+  // Compare with the loaded SDK. Legacy runtimes have no full-read projection.
+  const key=repeatReadKey('r','mc_observe',args,{data},scope);
+  assert.equal(key,sdk?.repeatReadKey?.('r','mc_observe',args,{data},scope));
+  for (const extra of [{next_safe_read:{}},{world:{key:'other'}},{sites:[{at,target:{block:'air'}}]}])
+    assert.equal(repeatReadKey('r','mc_observe',args,{data:{...data,...extra}},scope),undefined);
 });
 
 test('uses the installed core projection without falling back on a declined observation',()=>{
