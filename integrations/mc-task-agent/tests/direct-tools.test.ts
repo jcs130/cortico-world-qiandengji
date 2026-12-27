@@ -131,6 +131,9 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   assert.match(description('mc_goal'), /pause:slot to defer/);
   assert.match(description('mc_goal'), /Permanent cancellation only: drop/);
   assert.match(description('mc_goal'), /judgment only.*verify auto-advances/);
+  // The engine decides which scoped receipt types this build can issue.
+  assert.match(description('mc_goal'), /evidenceId only from this step’s receipt/);
+  assert.doesNotMatch(description('mc_goal'), /evidenceId only [^.]*landmark/);
   assert.match(description('mc_voice'), /Not audience commentary, private chat or shout/);
   assert.match(description('mc_svc'), /No body lease/);
   assert.match(description('mc_tool_help'), /full:true returns the exact selected node in structured data/);
