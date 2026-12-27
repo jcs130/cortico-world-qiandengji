@@ -67,7 +67,7 @@ const revisionHint = revisionSchema?.properties?.restartAttempt
   ? ' Verified new attempt only: revise same slot with target, restartAttempt:true and new plan. Progress resets.'
   : '';
 const discoveryDescriptions: Record<string, string> = {
-  mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason' + (revisionSchema?.required?.includes('reason') ? '' : '?') + '}, milestone:{slot,step,judgment}, step from 1, judgment only. verify auto-advances. evidenceId only from this step’s recorded landmark. '
+  mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason' + (revisionSchema?.required?.includes('reason') ? '' : '?') + '}, milestone:{slot,step,judgment}, step from 1, judgment only. verify auto-advances. evidenceId only from this step’s receipt. '
     + 'Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot to defer. Recheck to resume:slot. '
     + 'done:slot after all milestones. Permanent cancellation only: drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.' + revisionHint + gearHint,
   mc_knowledge: 'source:all searches skills, guides, memories and methods. Details by ID.',

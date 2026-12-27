@@ -1679,7 +1679,7 @@
     },
     {
       "name": "mc_goal",
-      "description": "One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason}, milestone:{slot,step,judgment}, step from 1, judgment only. verify auto-advances. evidenceId only from this step’s recorded landmark. Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot to defer. Recheck to resume:slot. done:slot after all milestones. Permanent cancellation only: drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.",
+      "description": "One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason}, milestone:{slot,step,judgment}, step from 1, judgment only. verify auto-advances. evidenceId only from this step’s receipt. Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot to defer. Recheck to resume:slot. done:slot after all milestones. Permanent cancellation only: drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5300,7 +5300,7 @@
     },
     {
       "name": "mc_query",
-      "description": "Read-only, usable in motion. {} lists IDs + args. journal [mine|ready|available|story|history] reads tasks. Count open by counts.accepted, not total. Check itemId and runId before mc_task_action.",
+      "description": "Read-only, usable in motion. {} lists IDs + args. journal [mine|ready|available|story|history] reads tasks. Count open by counts.accepted, not total. Check itemId and runId before mc_task_action. journal.receipt [tm_id, full lowercase run UUID] reads own history, never a new claim.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5313,6 +5313,7 @@
               "tasks.overview",
               "guild.status",
               "guild.board",
+              "journal.receipt",
               "guild.exam.promotion",
               "guild.exam.status",
               "guild.exam.info",
@@ -5339,6 +5340,7 @@
               "trade.auction.list",
               "trade.auction.mine",
               "trade.auction.info",
+              "storage.find",
               "storage.clean.preview",
               "storage.store.preview",
               "housing.status",
@@ -5440,6 +5442,32 @@
                 "maxItems": 0,
                 "items": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query",
+              "arguments"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "enum": [
+                  "journal.receipt"
+                ]
+              },
+              "arguments": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?:tm_[a-z0-9_]{1,60}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$",
+                  "maxLength": 63
                 }
               }
             }
@@ -5575,6 +5603,32 @@
                   "type": "string",
                   "pattern": "^[A-Za-z0-9_-]{1,64}$",
                   "maxLength": 64
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "query",
+              "arguments"
+            ],
+            "properties": {
+              "query": {
+                "type": "string",
+                "enum": [
+                  "storage.find"
+                ]
+              },
+              "arguments": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?:minecraft:)?[a-z][a-z0-9_]{1,63}$",
+                  "maxLength": 74
                 }
               }
             }
