@@ -235,6 +235,7 @@ const definition = (hostBody?: HostBody) => ({
       recovery?:ReturnType<typeof createRecovery>;
       combatDriver?: HostCombatDriver | null;
       worker?: MinecraftTaskWorker;
+      workerBinding?: ReturnType<World['tools']>[number];
       foreground: ForegroundAdmission;
       workerOrigin?: { attempt?: string; lastRequest?: string; id: string; run: string; goal: string; scope: MinecraftScope; boundary?: string; resumable?: boolean };
       workerHost?: Parameters<World['start']>[0];
@@ -1448,7 +1449,11 @@ const definition = (hostBody?: HostBody) => ({
             } : outcome;
           },
         }));
-        if (instance?.worker) {
+        // Rebuilding a tool list must not lose the SDK's per-attempt event
+        // subscription. Keep the handler on this body only, never across swaps.
+        if (instance?.workerBinding) {
+          tools.push({ ...instance.workerBinding });
+        } else if (instance?.worker) {
           const worker = instance.worker;
           const workerTool = createMinecraftTaskAgentTool(worker, {
             name: 'mc_worker',
@@ -1520,7 +1525,7 @@ const definition = (hostBody?: HostBody) => ({
               }, { trigger: result.status === 'paused' ? 'piggyback' : 'flush', ...(!sameWorld ? {deliver:false} : {}) }).catch(error => instance.log.warn('Minecraft worker terminal delivery failed', { id, error: String(error) }));
             },
           });
-          tools.push({
+          instance.workerBinding = {
             name: workerTool.name,
             description: workerTool.description,
             parameters: workerTool.parameters,
@@ -1570,7 +1575,8 @@ const definition = (hostBody?: HostBody) => ({
               }
               return base;
             },
-          });
+          };
+          tools.push({ ...instance.workerBinding });
         }
         if (!hostBody) tools.push({
           ...serverControlTool,

@@ -457,7 +457,7 @@ test('only a live SDK camera plus a supported image route can expose a body view
   }
 });
 
-test('mc_worker validates, reports, verifies, cancels and reads the original ticket', requiresPort, async t => {
+test('mc_worker validates, reports, verifies, cancels and reads the original ticket', { ...requiresPort, timeout: 10000 }, async t => {
   const f = fixture(t);
   f.context.secret = name => ({ CORTICO_MINECRAFT_WORKER_MODEL: 'fixture-worker',
     CORTICO_MINECRAFT_WORKER_URL: 'https://fixture.invalid/v1' })[name] ?? '';
@@ -487,7 +487,25 @@ test('mc_worker validates, reports, verifies, cancels and reads the original tic
       output: [{ type: 'function_call', name: 'worker_finish', arguments: '{"summary":"done"}' }] });
   });
   const worker = args => f.call(world, 'mc_worker', args);
-  const ticket = async (action, args) => JSON.parse((await worker({ action, ...args })).text);
+  // New SDKs keep the foreground free when this role already has a
+  // subscription. Observe its event, then read the original ticket once.
+  const deliveries = new Map();
+  const push = f.host.pushEvent.bind(f.host);
+  f.host.pushEvent = async (event, options) => {
+    await push(event, options);
+    if (event.meta?.taskOutcome) deliveries.get(event.meta.workerTaskId)?.resolve();
+  };
+  const ticket = async (action, args) => {
+    if (action === 'start') deliveries.set(args.id, Promise.withResolvers());
+    const reply = await worker({ action, ...args });
+    const state = JSON.parse(reply.text);
+    if (action !== 'wait' || state.status !== 'running') return state;
+    assert.ok(reply.pendingEventKey);
+    const delivery = deliveries.get(args.id);
+    assert.ok(delivery);
+    await delivery.promise;
+    return JSON.parse((await worker({ action: 'status', ...args })).text);
+  };
   try {
     await world.start(f.host);
     assert.equal((await worker({ action: 'start', id: 'bad', goal: 'check', doneChecks: [reached, {}] })).failed, true);

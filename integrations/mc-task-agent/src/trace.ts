@@ -230,7 +230,7 @@ export function connectionRefusal(phase:'offline'|'stale'|'unconfirmed'){
 /** A running snapshot alone is not proof of a redundant read. */
 export function workerReadFeedback(res:unknown,action:unknown){
   const reply=row(res), f=row(reply.feedback), snap=row(reply.data);
-  if(action==='status'&&!reply.failed&&snap.status==='running'&&typeof snap.id==='string'&&snap.id.trim()
+  if((action==='status'||action==='wait')&&!reply.failed&&snap.status==='running'&&typeof snap.id==='string'&&snap.id.trim()
      &&f.code==='worker_status_unchanged'&&f.outcomeKind==='ok_reused'&&f.redundantPoll===true&&f.terminalNoRetry===true)
     return {terminalNoRetry:true as const,trace:{outcomeKind:'ok_reused' as const,code:'worker_status_unchanged',redundantPoll:true as const}};
   if(reply.failed===true && snap.executed===false && snap.code===f.code){
