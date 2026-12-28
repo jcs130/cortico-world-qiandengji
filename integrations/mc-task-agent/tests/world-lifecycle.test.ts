@@ -1713,3 +1713,24 @@ test('a material-backed idle opportunity can interrupt a stale plan once, withou
     assert.doesNotMatch(prep()[0].text,/再查旧条件/);
   }finally{ await world.stop(); }
 });
+
+test('refreshing the tool list preserves the active subscription across foreground turns', async t => {
+  const { world, host, context } = fixture(t);
+  context.secret = name => name === 'CORTICO_MINECRAFT_WORKER_MODEL' ? 'fixture'
+    : name === 'CORTICO_MINECRAFT_WORKER_URL' ? 'https://fixture.invalid/v1' : '';
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready: true } }));
+  const binding = () => world.tools().find(t => t.name === 'mc_worker')!.handler;
+  await world.start(host);
+  try {
+    const first = binding();
+    assert.equal(binding(), first);
+    await world.stop();
+    await world.start(host);
+    assert.notEqual(binding(), first);
+    assert.equal(connect.mock.callCount(), 2);
+    const stale = await first({action: 'status', id: 'prior'}, {role:'main', log:host.log});
+    assert.ok(typeof stale === 'object' && stale?.failed);
+  } finally { await world.stop(); }
+});

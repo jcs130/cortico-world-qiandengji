@@ -672,8 +672,10 @@ test('requires a verified running subscription to mark a redundant read, not pro
   for(const invalid of [{data,text:'worker_status_unchanged'}, {data,feedback:{...feedback,terminalNoRetry:false}},
     {data:{id:'task',status:'reported'},feedback},{data:{...data,id:''},feedback},{data,feedback,failed:true}]){
     assert.equal(workerReadFeedback(invalid,'status'),undefined);
+    assert.equal(workerReadFeedback(invalid,'wait'),undefined);
   }
-  for(const other of ['resume','start','wait','cancel','steer'])assert.equal(workerReadFeedback({data,feedback},other),undefined);
+  assert.deepEqual(workerReadFeedback({data,feedback},'wait'), workerReadFeedback({data,feedback},'status'));
+  for(const other of ['resume','start','cancel','steer'])assert.equal(workerReadFeedback({data,feedback},other),undefined);
   assert.deepEqual(workerReadFeedback({failed:true,feedback:{outcomeKind:'fail_busy',code:'worker_busy',terminalNoRetry:true}},'resume'),
     {terminalNoRetry:true,trace:{outcomeKind:'fail_busy',code:'worker_busy'}});
 });
