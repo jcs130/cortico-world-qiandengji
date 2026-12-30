@@ -595,7 +595,7 @@ function economyView(r:Record<string,unknown>):Display|null {
     && r.refreshCommand==='/mycli trade recycle quote '+r.source+' '+r.slot+' '+r.quantity)
     return {text:'[回收报价·未成交] '+r.source+'槽'+r.slot+' '+item.label+' 报价'+r.price+'金币，期限'+r.validForSeconds+
       '秒，expiresAt='+r.expiresAt+'，上限'+r.maxOutstandingQuotes+'份。确认命令（仅一次）'+r.confirmCommand+
-      '，重询 '+r.refreshCommand+account+component};
+      '。同槽重询会使旧报价失效。到期或物品改变再用 '+r.refreshCommand+account+component};
   if (r.action==='sell' && r.pending===false && r.reason==='ok' && uuidString(r.quoteId)
     && only(r,common+' quoteId requestedQuantity requestedCredit earned')
     && r.requestedQuantity===r.quantity && countValue(r.earned) && r.requestedCredit===r.earned)

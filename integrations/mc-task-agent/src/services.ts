@@ -252,8 +252,15 @@ export function minecraftHostServices(host: WorldHost, secret: (name: string) =>
         ...gateway(get('CORTICO_MINECRAFT_PLANNING_URL'),get('CORTICO_MINECRAFT_PLANNING_KEY_ENV')),
         model:primary,reasoningEffort:get('CORTICO_MINECRAFT_PLANNING_REASONING'),
         ...(alternate?{alternate:{model:alternate,reasoningEffort:get('CORTICO_MINECRAFT_PLANNING_ALTERNATE_REASONING')}}:{}),
-        onUsage:(usage,{model,trigger})=>host.reportUsage(usage,{model,
-          label:trigger==='repeated-block'?'Minecraft 受阻复核':'Minecraft 复杂规划'}),
+        onUsage:(usage,{model,trigger})=>{
+          host.reportUsage(usage,{model,label:trigger==='repeated-block'?'Minecraft 受阻复核':'Minecraft 复杂规划'});
+          // An older host keeps the first label for the whole World. This
+          // event only identifies that existing charge, it never bills again.
+          host.log.info('Minecraft planning usage',{event:'mc-task-agent.planning.usage',data:{
+            model,trigger,promptTokens:usage.promptTokens,completionTokens:usage.completionTokens,
+            cacheHitTokens:usage.cacheHitTokens,cacheMissTokens:usage.cacheMissTokens,
+          }});
+        },
         onResult:info=>host.log.info('Minecraft planning result',{event:'mc-task-agent.planning.result',data:info}),
       });
       host.log.info('Minecraft planning enabled',{event:'mc-task-agent.planning.enabled',data:{primary,alternate}});
