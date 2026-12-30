@@ -62,7 +62,12 @@ export function guildDraft(g:ContractPlan){
       /(?:玩家|村民|村庄|托管|私人|个人|非公会)委托|私单|@|\b(?:commission|pc_\w+|vq_\w+)\b/iu.test(g.text))return;
   const raw=/^tm_[a-z0-9_]{1,96}$/u.test(g.target??'')?g.target!:undefined;
   if(g.target&&!raw)return;
-  const title=/^([\p{Script=Han}]{2,24})委托(?:推进|进度|收尾)[：:]/u.exec(normZh(g.text.trim()))?.[1];
+  const text=normZh(g.text.trim());
+  // A repeated title around a chain index can identify a draft. Never
+  // interpret that index as progress or make a partial title match.
+  const stage=/^([\p{Script=Han}]{2,24})委托[ \t]+([1-9]\d{0,2})\/([1-9]\d{0,2})[ \t]+\1(?=$|[，。；：,:;])/u.exec(text);
+  const title=stage&&Number(stage[2])<=Number(stage[3])?stage[1]:
+    /^([\p{Script=Han}]{2,24})委托(?:推进|进度|收尾)[：:]/u.exec(text)?.[1];
   if(!title&&!(raw&&/委托|\/mycli\s+guild\s+claim\b/u.test(g.text)))return;
   const keys=new Set(g.text.match(/\btm_[a-z0-9_]+\b/gu)??[]);
   if(raw)keys.add(raw);

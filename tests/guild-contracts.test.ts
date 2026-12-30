@@ -343,13 +343,29 @@ it('never equates titles across private jobs, independent builds, conflicting ID
 const job={...item,itemId:'contract:tm_fixture',sourceId:'tm_fixture',title:'城镇巡查 · 2/2 灯台检查'};
 const plan={slot:4,revision:3,text:'灯台检查委托推进：观察山地，不靠村庄垫柱达标。',status:'blocked'};
 const short={...plan,slot:2,target:job.sourceId,text:plan.text+'完成后/mycli guild claim领取奖励。'};
+const stageDraft={...plan, text:'灯台检查委托 2/2 灯台检查，进度0/1。先探路。'};
+it('only recognizes anchored, self-consistent stage labels and keeps unrelated errands independent',()=>{
+  const {r,feed}=fixture();feed(page([job]),1500);
+  const key=r.contractPlanKey(short,1600);
+  expect(key).toMatch(/^contract:/);
+  for(const text of ['灯台检查委托 2/2 灯台检查，进度0/1。','灯台检查委托 1/3 灯台检查']){
+    expect(r.contractPlanKey({text},1600)).toBe(key);
+    expect(r.scope({text},none,1600)).toBeUndefined();
+  }
+  for(const text of ['灯台检查探路记录','灯台检查委托 2/2 灯台检查站','灯台检查委托 2/2 其他检查',
+    '玩家委托 2/2 玩家','灯台检查委托 3/2 灯台检查','灯台检查委托 0/2 灯台检查',
+    '灯台检查委托 2/2 灯台检查，@friend 一起玩','灯台检查委托 2/2 灯台检查，tm_other']){
+    expect(r.contractPlanKey({text},1600)).toBeUndefined();
+  }
+  expect(r.contractPlanKey({...stageDraft,target:'tm_other'},1600)).toBeUndefined();
+});
 it('links shorthand only for planning, never treating the stage label or a claim command as completion',()=>{
   const {r,feed}=fixture(); feed(page([job]),1500);
   const verified={...plan,target:job.itemId,restartAttempt:true};
   const key=r.scope(verified,none,1600);
   expect(key).toMatch(/^contract:/);
   expect(r.contractAdmission(verified,1600)).toBeNull();
-  for(const draft of [plan,short,{...short,text:'查验后 /mycli guild claim'}]){
+  for(const draft of [plan,short,stageDraft,{...short,text:'查验后 /mycli guild claim'}]){
     expect(r.contractPlanKey(draft,1600)).toBe(key);
     expect(r.contractIdentity(draft,1600)).toBeUndefined();
     expect(r.scope({...draft,restartAttempt:true},none,1600)).toBeUndefined();
