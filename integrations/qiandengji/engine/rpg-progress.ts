@@ -760,10 +760,17 @@ export class RpgProgress {
     }
     return '本人在办 '+target+'，原槽 #'+slot.slot+' v'+(slot.revision??1)+' 绑定待核。核实后用 revise 保留原槽，target:"'+target+'"、restartAttempt:true；不继承旧成绩。';
   }
-  contractDraftNote(goal:ContractGoal,now=Date.now()){
+  contractDraftNote(goal:ContractGoal,now=Date.now(),others:readonly ContractSlot[]=[]){
     if(guildDraft(goal)){
       const row=this.contracts.current(now);
-      if(row&&draftPointsTo(goal,row))return '核实原槽后传 target:"contract:'+row.id+'"，旧槽用 revise 和 restartAttempt:true。草稿不计进度。';
+      if(row&&draftPointsTo(goal,row)){
+        // The attested run owns the slot even after a materials detour changed its text.
+        const bound=others.filter(o=>o.evidenceScope&&this.belongs(row,o.evidenceScope));
+        if(bound.length>1)return '同一在办委托已绑定多个槽位。核对本人日志与目标板，勿重绑或按草稿验收。';
+        const owner=bound[0];
+        if(owner)return '同一委托已绑定 #'+owner.slot+' v'+(owner.revision??1)+'。只核对原槽，勿重绑或按草稿验收。';
+        return '先核对目标板，已有绑定则只续原槽。仅未绑定的原草稿用 revise、target:"contract:'+row.id+'"、restartAttempt:true；草稿不计进度。';
+      }
       return '委托草稿未匹配本人在办记录。查 mc_query journal ["mine"] 核实完整 target 与场次，标题或短编号不能验收。';
     }
     const title=unboundContractTitle(goal);
@@ -782,11 +789,15 @@ export class RpgProgress {
     if(!row||goal.evidenceScope!==attemptScope(world,'contract',row.id,row.run)||!this.contractAdmission(goal,now))return;
     return 'journal:'+row.seen+':'+createHash('sha256').update(JSON.stringify([ownerUuid,goal.evidenceScope])).digest('hex');
   }
-  contractAdmission(goal:ContractGoal,now=Date.now()){
-    if(guildDraft(goal)||!guildContractGoal(goal))return this.contractDraftNote(goal,now);
+  contractAdmission(goal:ContractGoal,now=Date.now(),others:readonly ContractSlot[]=[]){
+    if(guildDraft(goal)||!guildContractGoal(goal))return this.contractDraftNote(goal,now,others);
     if(goal.restartAttempt){
       const active=this.contracts.match({...goal,at:undefined},now);
-      if(active&&goal.target==='contract:'+active.id)return null;
+      if(active&&goal.target==='contract:'+active.id){
+        if(goal.evidenceScope&&this.belongs(active,goal.evidenceScope))
+          return '原槽已绑定本人本场委托。仅更新计划用 revise，不传 restartAttempt，保留已核实步骤；仅位置变化无需改目标。';
+        return null;
+      }
       return '须用本人当前委托的完整 target（contract:加日志 sourceId）重新绑定原槽位。先查 journal ["mine"]，不能沿用旧场次或旧成绩。';
     }
     if(this.settlement(goal,goal.evidenceScope,now))

@@ -884,7 +884,7 @@ protected readonly trialSearch = new TrialSearchState();
     if(owner)return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+'，请核对后 revise，勿重复 add。';
     if(!guildContractGoal(goal)&&!guildDraft(goal)&&!unboundContractTitle(goal))return null;
     const progress=this.progressHere();
-    return progress?progress.contractAdmission(goal):'未连接到原世界，无法核实本人在办委托。';
+    return progress?progress.contractAdmission(goal,Date.now(),others):'未连接到原世界，无法核实本人在办委托。';
   }
   protected extensionGoalRejection(goal:ContractGoal,action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
     const now=Date.now();

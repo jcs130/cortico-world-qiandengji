@@ -393,6 +393,37 @@ it('sends a canonical add back to the blocked source slot but permits a checked 
   engine.progressHere=()=>undefined;
   expect(engine.extensionGoalRejection(short,'done')).toContain('未连接');
 });
+it('uses the bound slot even if its current text no longer names the stage',()=>{
+  const {r,feed}=fixture(),now=Date.now();
+  feed(page([job]),now-10);
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  engine.progressHere=()=>r;
+  const target=job.itemId, key=r.scope({target,text:'公会委托'},none,now)!;
+  const bound={slot:1,revision:9,target,text:'补充装备后继续探路',evidenceScope:key};
+  const owners=[bound,short], before=JSON.stringify(owners);
+  const hint=engine.extensionGoalAdmission(stageDraft,owners);
+  expect(hint).toContain('#1 v9');
+  expect(hint).not.toContain('restartAttempt:true');
+  expect(r.contractPlanKey(stageDraft,now)).toBe(key);
+  expect(r.scope(stageDraft,none,now)).toBeUndefined();
+  expect(r.rejection(stageDraft,'done',none,undefined,undefined,now)).toBeTruthy();
+  expect(JSON.stringify(owners)).toBe(before);
+  const unrelated={...bound,evidenceScope:'contract:'+'e'.repeat(64)};
+  expect(engine.extensionGoalAdmission(stageDraft,[unrelated])).not.toContain('#1 v9');
+  expect(engine.extensionGoalAdmission({...stageDraft,text:'灯台检查委托 2/2 灯台检查，tm_other'},owners)).not.toContain('#1 v9');
+  const ambiguous=engine.extensionGoalAdmission(stageDraft,[bound,{...bound,slot:5}]);
+  expect(ambiguous).toContain('多个');
+  expect(ambiguous).not.toContain('restartAttempt:true');
+});
+it('distinguishes same-attempt edits from a verified new run',()=>{
+  const {r,feed}=fixture();feed(page([job]),1500);
+  const bound={text:'公会委托',target:job.itemId};
+  const evidenceScope=r.scope(bound,none,1600)!;
+  expect(r.contractAdmission({...bound,evidenceScope},1600)).toBeNull();
+  expect(r.contractAdmission({...bound,evidenceScope,restartAttempt:true},1600)).toContain('不传 restartAttempt');
+  expect(r.contractAdmission({...bound,restartAttempt:true},1600)).toBeNull();
+  expect(r.contractAdmission({...bound,evidenceScope:'contract:'+'b'.repeat(64),restartAttempt:true},1600)).toBeNull();
+});
 it('requires a current personal source and matching IDs to locate an old unbound slot',()=>{
   const {r,feed}=fixture();
   feed(page([job]),1400,other);
