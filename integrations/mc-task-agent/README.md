@@ -187,6 +187,10 @@ try {
 
 配置 `CORTICO_MINECRAFT_COMMUNICATION_MODEL` 和 `CORTICO_COMMUNICATION_URL` 后，共享核心按游戏连接与频道批量处理已确认的聊天；需要在游戏里动手的请求交给主循环，收到的事件类型为 `mc-task-agent.chat.intent`。
 
+可选异步规划需要支持 `createMinecraftPlanner` 的核心。部署方显式配置 `CORTICO_MINECRAFT_PLANNING_URL`（Responses 网关 /v1 基址）、`CORTICO_MINECRAFT_PLANNING_MODEL`、`CORTICO_MINECRAFT_PLANNING_KEY_ENV`（凭据变量名）及可选的 `CORTICO_MINECRAFT_PLANNING_REASONING`。只有明确设置 `CORTICO_MINECRAFT_PLANNING_ALTERNATE` 才会在同一网关不可用或限额时使用备选模型，推理级别可用 `CORTICO_MINECRAFT_PLANNING_ALTERNATE_REASONING` 指定。启用前确认允许向端点发送当前目标摘录、位置、近期受阻原因和部分库存。每个规划实例每小时最多 8 次、滚动 24 小时最多 48 次请求，失败与备选请求都计入。只读建议经 `mc-task-agent.analysis` 送达，是否采纳由宿主决定。
+
+当宿主提供 `latestDeliveredEvent` 时，主循环把本次输入中可见的世界事件时间交给核心，避免按已过期的信息重复派单。没有该接口时沿用执行队列查重。精简回执仅影响发给主循环的文字，技能全文用 `mc_help({skills:[name]})` 获取。
+
 `mc_review_view` 使用核心实景；`mc_analyze` 查询和取消按原任务号，终态为 `mc-task-agent.analysis`。可选的实景与战况专用模型沿用部署环境的 `CORTICO_MINECRAFT_ANALYSIS_*` 和 `CORTICO_MINECRAFT_BATTLE_ANALYSIS_*`。后台蓝图构思由已启用的 Cortico 人格认知接口提供，`mc_blueprint_submit` 交稿仍需原任务号。`presentationActivity` 用于有舞台订阅的部署，开启后每五秒归档当前有证据的活动。
 
 用官方宿主生成自描述并检查包。

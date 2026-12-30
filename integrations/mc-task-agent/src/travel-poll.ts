@@ -196,8 +196,23 @@ class LegacyObservationDisclosure {
 
 // Prefer the engine's fresh-evidence and repeat policy. The fallback keeps
 // old installations working until their next SDK upgrade.
+/** The live event tail can advance during inference. Only trust the frozen
+ * decision frame from the host. Older hosts keep the existing queue contract. */
+export function receiptFrameForDecision(ctx:unknown,source:string,session:string,now=Date.now()) {
+  const view=ctx as {role?:string;latestDeliveredEvent?:(source:string,since:string)=>{ts:string}|undefined};
+  if (view?.role!=='main' || !source || !session || typeof view.latestDeliveredEvent!=='function') return;
+  try {
+    const ref=view.latestDeliveredEvent(source,new Date(now-60_000).toISOString());
+    const through=ref ? Date.parse(ref.ts) : 0;
+    if (Number.isSafeInteger(through) && through>=0 && through<=now) return {session,through};
+  } catch { /* host does not expose a usable view */ }
+}
+
 export type ObservationDisclosure = Pick<LegacyObservationDisclosure,'record'|'reset'|'available'|'epoch'> & {
   finishEvidence?():void;
+  decisionText?(epoch:number,scope:string|undefined,name:string,args:Dict,
+    reply:{text?:string;data?:unknown;failed?:boolean;execution?:unknown},
+    digest:(text:string)=>string):string|undefined;
   goalReadback?(epoch:number, scope:string|undefined, round:number|undefined, args:Dict,
     reply:{text?:string;data?:unknown;failed?:boolean;execution?:unknown}, facts:unknown,
     digest:(payload:string)=>string):{text:string;terminalNoRetry?:true}|undefined;
