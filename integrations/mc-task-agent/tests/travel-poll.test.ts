@@ -198,6 +198,13 @@ test('rotating the menu offers an idle alternative only on explicit SDK evidence
   assert.match(next.text,/身体空闲/u);
   assert.equal(next.trace,trace);
   assert.equal(read.terminalNoRetry,true);
+  const stable=rotatedRead(modern,2,'scope',{},'packet',f,read,true);
+  assert.ok(stable && !('terminalNoRetry' in stable));
+  assert.doesNotMatch(stable.text,/已收起/);
+  assert.match(stable.text,/勿重复查/);
+  const stableYield=rotatedRead({...old,record:()=>true},2,'scope',{},'packet',f,read,true);
+  assert.ok(stableYield && 'terminalNoRetry' in stableYield && stableYield.terminalNoRetry);
+  assert.doesNotMatch(stableYield.text,/暂收起/);
   const failed=rotatedRead(modern,2,'scope',{},'packet',f,{...read,failed:true});
   assert.ok(failed && 'terminalNoRetry' in failed && failed.terminalNoRetry);
   assert.equal(legacy,1);

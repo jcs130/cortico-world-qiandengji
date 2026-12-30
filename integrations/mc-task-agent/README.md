@@ -2,6 +2,8 @@
 
 让 CortiV 在 Java 服务器里生存、探索、建造和聊天。支持千灯纪、TIG 小鱼服和自定义服务器，也可以从 Coopanion 桌宠下达游戏指令。
 
+如果宿主支持每轮单独附上 `requestState()`，可在实例环境设置 `CORTICO_MINECRAFT_STABLE_TOOLS=1`。同一场景中的短时播音、主动搭话冷却或观察节流只影响当轮提示，工具清单保持稳定。执行校验、重复读取让出回合、终态回执和新消息唤醒照常。默认关闭，旧版 SDK 仍沿用原来的工具可见性。切换场景、权限或服务器仍会按需换表。
+
 需要缩短工具声明时，可在 World 设置开启「按需展开复杂参数」（`worlds.mc-task-agent.deferToolParameters`）。默认关闭。开启后，模型用 `mc_tool_help {"name":"mc_scout","full":true}` 查询详细参数，也可以按返回路径读取局部。执行前仍按完整契约检查。若模型供应商要求严格的嵌套 JSON Schema，保持关闭即可。
 
 ## 1. 安装联机 Minecraft
