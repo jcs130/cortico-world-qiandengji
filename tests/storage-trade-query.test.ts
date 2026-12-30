@@ -211,6 +211,76 @@ it('keeps an empty page distinct from all pages, requires the requested page and
   } finally { inv.close(); }
 });
 
+
+function catalogueFixture() {
+  const stock = { schemaVersion: 1, requestId: 'server-batch-id', queryOnly: true, success: true,
+    balance: 52, currency: '金币', pending: false, balanceAvailable: true, refreshAt: 1234 };
+  const items = Array.from({ length: 34 }, (_, i) => ({
+    ...stock, action: 'shop_list', offerId: 'sword_' + i, unitPrice: 10 + i, quantity: 0,
+    buyCommand: '/mycli trade shop buy sword_' + i, daily: i === 33, ...(i === 33 ? { stock: 0 } : {}),
+    item: { ...item, componentHash: 'a'.repeat(64), damage: 17, maxDurability: 140,
+      enchantments: i === 33 ? item.enchantments : [] },
+  }));
+  return { items, end: { ...stock, action: 'shop_list_end', quantity: 34, section: 'all',
+    total: 34, returnedCount: 34, remaining: 0, complete: true } };
+}
+
+it('shows the full shop without a second read and preserves all native item receipts', () => {
+  const h = setup('trade.shop.list');
+  try {
+    const { items, end } = catalogueFixture();
+    const packet = (row: unknown) => 'MC_ARENA_ECONOMY ' + JSON.stringify(row);
+    for (const entry of items) expect(h.receive(packet(entry))).toBe(true);
+    expect(h.receive(packet(end))).toBe(true);
+    const result = h.read();
+    // SDKs predating presentReply still return the original receipt. Test the
+    // projector against the actual native result on both versions.
+    expect(result.data).toMatchObject({ goal_completed: false, phase: 'replied' });
+    const project = (q('trade.shop.list') as { presentReply?: (v: unknown) => unknown }).presentReply!;
+    const copy = structuredClone(result.data!.reply);
+    const shop = project(copy) as { text: string; data: { items: any[] } };
+    expect(copy).toEqual(result.data!.reply);
+    expect(shop).toMatchObject({ text: expect.stringContaining('未购买'),
+      data: { quantity: 34, pending: false, balance: 52, refreshAt: 1234 } });
+    expect(shop.data.items).toHaveLength(34);
+    for (const [i, offer] of items.entries()) {
+      const displayed = shop.data.items[i];
+      expect(displayed).toMatchObject({ offerId: offer.offerId, unitPrice: offer.unitPrice,
+        item: { quantity: 1, name: '试炼剑', id: item.id, durability: [123, 140] } });
+      expect(displayed.item.componentHash).toBeUndefined();
+      expect(displayed.item.enchantments ?? []).toEqual(offer.item.enchantments);
+    }
+    expect(shop.data.items[33]).toMatchObject({ daily: true, stock: 0 });
+    const archive = (result.data!.reply as any).data;
+    expect(archive.items[33].item).toMatchObject({ componentHash: 'a'.repeat(64), remainingDurability: 123 });
+    expect(archive.items[33].buyCommand).toBe(items[33].buyCommand);
+    expect(h.read().text).toBe(result.text);
+    expect(h.send).toHaveBeenCalledTimes(1);
+    expect(h.terminal).toHaveBeenCalledTimes(1);
+  } finally { h.close(); }
+});
+
+it('retains full shop evidence for unknown or changing terms, partial catalogues and uncertain balances', () => {
+  const { items, end } = catalogueFixture();
+  const show = (q('trade.shop.list') as { presentReply?: (v: unknown) => unknown }).presentReply!;
+  const display = (header = {}, row = {}) => show({ ok: true, data: { ...end, ...header,
+    items: [{ ...items[0], ...row }, ...items.slice(1)] } });
+  expect(display()).toBeDefined();
+  for (const change of [{ pending: true }, { balanceAvailable: false }, { complete: false },
+    { remaining: 1 }, { returnedCount: 12 }, { action: 'buy' }, { section: 'daily' }]) {
+    expect(display(change)).toBeUndefined();
+  }
+  for (const change of [{ pending: true }, { requestId: 'other' }, { balance: 999 },
+    { permitRequired: true }, { buyCommand: '/unrelated' }, { priceExpires: 1122 },
+    { item: { ...items[0].item, remainingDurability: 999 } },
+    { offerId: items[1].offerId, buyCommand: items[1].buyCommand }]) {
+    expect(display({}, change)).toBeUndefined();
+  }
+  for (const key of ['trade.wallet', 'trade.recycle.list', 'trade.recycle.status']) {
+    expect(q(key)).not.toHaveProperty('presentReply');
+  }
+});
+
 it('collects a whole shop catalogue, removes binary payload, and never mistakes purchase for a query result', () => {
   const r = setup('trade.shop.list');
   try {

@@ -338,11 +338,54 @@ function compactEconomy(value: Row): Row {
   const { serializedItemBase64: _binary, ...details } = item;
   return { ...rest, item: details };
 }
+/**
+ * Display only. The SDK still exposes the complete matched receipt, including
+ * item component hashes. Never hide new per-offer conditions or conflate a
+ * page, pending balance, purchase receipt or failed quote with the full shop.
+ */
+function shopDisplay(reply: Readonly<{ ok?: boolean; data?: unknown; dataTruncated?: boolean; textTruncated?: boolean }>) {
+  const end = reply.data;
+  if (reply.ok !== true || reply.dataTruncated || reply.textTruncated || !object(end)
+    || end.schemaVersion !== 1 || end.action !== 'shop_list_end' || end.queryOnly !== true
+    || end.success !== true || end.complete !== true || end.pending !== false || end.balanceAvailable !== true
+    || end.section !== 'all' || end.remaining !== 0 || !Array.isArray(end.items)
+    || end.items.length < 8 || end.items.length !== end.total || end.quantity !== end.total
+    || end.returnedCount !== end.total || !end.requestId) return;
+
+  const offers = [], ids = new Set<string>();
+  for (const row of end.items) {
+    if (!object(row) || row.action !== 'shop_list' || row.quantity !== 0 || !object(row.item)
+      || row.requestId !== end.requestId || row.schemaVersion !== 1 || row.success !== true
+      || row.pending !== false || row.queryOnly !== true || row.currency !== end.currency
+      || row.balance !== end.balance || row.balanceAvailable !== true) return;
+    const { offerId, unitPrice, daily, stock, buyCommand, item, action, quantity, ...common } = row;
+    if (typeof offerId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(offerId) || ids.has(offerId)
+      || !integer(unitPrice) || typeof daily !== 'boolean' || (stock !== undefined && !integer(stock))
+      || buyCommand !== '/mycli trade shop buy ' + offerId
+      || Object.keys(common).some(k => !Object.hasOwn(end, k) || common[k] !== end[k])) return;
+    ids.add(offerId);
+    const { componentHash, enchantments, damage, maxDurability, remainingDurability, ...info } = item;
+    if (typeof info.id !== 'string' || typeof info.name !== 'string' || !integer(info.quantity, 1)
+      || !Array.isArray(enchantments) || !integer(damage) || !integer(maxDurability) || !integer(remainingDurability)
+      || damage + remainingDurability !== maxDurability || Object.hasOwn(info, 'durability')
+      || typeof componentHash !== 'string' || !/^[0-9a-f]{64}$/i.test(componentHash)) return;
+    offers.push({ offerId, unitPrice, item: { ...info,
+      ...(maxDurability ? { durability: [remainingDurability, maxDurability] } : {}),
+      ...(enchantments.length ? { enchantments } : {}) },
+      ...(daily ? { daily: true } : {}), ...(stock !== undefined ? { stock } : {}) });
+  }
+  return {
+    text: '只读金币目录，未购买。按 offerId 核价，勿用序号或物品名。item.quantity 为每份件数，durability=[剩余,上限]。省略空附魔、非每日标记和组件哈希，缺 stock 表示库存未报。购买前核实余额与库存。',
+    data: { ...end, items: offers },
+  };
+}
+
 function economy(kind: 'shop' | 'recycle' | 'wallet' | 'recycle_status'): ServerQueryDefinition {
   const list = kind === 'shop' || kind === 'recycle';
   const action = list ? `${kind}_list` : kind;
   const id = kind === 'recycle_status' ? 'trade.recycle.status' : kind === 'wallet' ? 'trade.wallet' : `trade.${kind}.list`;
   return { id, ...(list ? { maxReplyParts: kind === 'shop' ? 64 : 12 } : {}),
+    ...(kind === 'shop' ? { presentReply: shopDisplay } : {}),
     description: kind === 'shop' ? '只读金币商城目录/数量/单价。arguments:[]；缺装先查 storage.overview → storage.stash，已有可用装备直接取。购买用 /mycli trade shop buy <offerId> <份数>，商品入个人箱/待入箱队列。'
       : kind === 'recycle' ? '只读可回收装备，省略页码读第1页，arguments:["页码1–48"]。chest 是个人箱全局槽，按槽号÷54向上取整查 storage.stash 对应页，需自用可 /mycli arena stash take <槽> 1。只卖多余装备，先 /mycli trade recycle quote <source> <slot> <数量> 再 sell <quoteId>。'
       : '只读金币余额/待对账状态，arguments:[]；金币不是随身绿宝石。pending/unverified不重试买卖，保留原交易ID与物品证据。',

@@ -336,9 +336,13 @@ it('dispatches only the exact party read on the independent query lane and keeps
 describe('query display before text pagination',()=>{
   type Project=(reply:{text:string;textTruncated:boolean;data:unknown;ok:boolean})=>{text:string;data?:unknown}|undefined;
   const projector=(id:string)=>(query(id) as {presentReply?:Project}).presentReply;
-  it('keeps the three census projections separate from the typed stash page projection',()=>{
+  it('limits query projections to explicit reads and keeps shop, offers, stash and census displays distinct',()=>{
     expect(QIANDENGJI_SERVER_QUERIES.filter(q=>'presentReply' in q).map(q=>q.id).sort())
-      .toEqual(['dungeon.status','party.status','storage.find','storage.stash','trade.offers','trial.status']);
+      .toEqual(['dungeon.status','party.status','storage.find','storage.stash','trade.offers','trade.shop.list','trial.status']);
+    expect(typeof projector('trade.shop.list')).toBe('function');
+    for (const id of ['trade.offers','storage.stash','trial.status']) {
+      expect(projector('trade.shop.list')).not.toBe(projector(id));
+    }
     expect(projector('trade.offers')).not.toBe(projector('trial.status'));
     expect(projector('storage.stash')).not.toBe(projector('trial.status'));
     for(const id of ['dungeon.status','party.status'])expect(projector(id)).toBe(projector('trial.status'));
