@@ -2,7 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as sdk from 'agent-mc-world/client';
 import { minecraftHostServices } from '../src/services.ts';
-import { receiptFrameForDecision } from '../src/travel-poll.ts';
+import { observationCaller, receiptFrameForDecision } from '../src/travel-poll.ts';
+
+test('preserves foreground observation without promoting other tools or worker sessions',()=>{
+  assert.deepEqual(observationCaller('main','mc_observe',false),{callerRole:'main'});
+  assert.deepEqual(observationCaller('main','mc_do',false),{});
+  assert.deepEqual(observationCaller('main','mc_observe',true),{});
+  assert.deepEqual(observationCaller('dream','mc_memory',true),{callerRole:'dream'});
+  for(const role of [undefined,'worker','agent','auto',{role:'main'}])
+    assert.deepEqual(observationCaller(role,'mc_observe',false),{});
+});
 
 test('passes only the host-visible world watermark, even after a slow decision',()=>{
   const now=101000;
