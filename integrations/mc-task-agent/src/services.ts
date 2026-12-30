@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import * as sdk from 'agent-mc-world/client';
 import { gameDraft } from './personal-activity.ts';
 import type { WorldDefinition } from 'cortico/world.ts';
 import { createMinecraftChatModel, createMinecraftSceneModel, createResponsesTaskDecider, type Logger, type MinecraftAgentClient, type MinecraftClientOptions, type MinecraftTaskOptions, type OperationAttribution, type OperationDecision } from 'agent-mc-world/client';
@@ -214,8 +215,18 @@ export function wrapMinecraftDraftChat(
 }
 
 /** Preserve deployment-selected specialist routes without bringing provider settings into the World prefix. */
+// The public release can still be paired with an SDK predating this port.
+// Capability detection happens once at attachment, never in the action loop.
+type PlanningPort = MinecraftClientOptions['planning' & keyof MinecraftClientOptions];
+type PlanningFactory = (options:{
+  url:string; apiKey?:string; model:string; reasoningEffort?:string;
+  alternate?: {model:string; reasoningEffort?:string};
+  onUsage(usage:Parameters<WorldHost['reportUsage']>[0], info:{model:string;trigger:string}):void;
+  onResult(info:{model:string;trigger:string;status:string;elapsedMs:number;http?:number}):void;
+})=>PlanningPort;
+
 export function minecraftHostServices(host: WorldHost, secret: (name: string) => string):
-  Pick<MinecraftClientOptions, 'reviewScene' | 'cognition' | 'draftChat'> {
+  Pick<MinecraftClientOptions, 'reviewScene' | 'cognition' | 'draftChat'> & {planning?:PlanningPort} {
   const get = (name: string) => secret(name)?.trim();
   const gateway = (base: string | undefined, keyEnv: string | undefined) => {
     if (!base) throw new Error('Supply the configured Responses gateway URL.');
@@ -230,6 +241,26 @@ export function minecraftHostServices(host: WorldHost, secret: (name: string) =>
   const reportConfiguration = (feature: string, error: unknown) => host.log.warn(`Minecraft ${feature} configuration unavailable`, {
     reason: error instanceof TypeError ? 'invalid-url' : error instanceof Error ? error.message : 'invalid-configuration',
   });
+  let planning: PlanningPort | undefined;
+  const primary=get('CORTICO_MINECRAFT_PLANNING_MODEL');
+  if (primary) {
+    try {
+      const factory=(sdk as {createMinecraftPlanner?:PlanningFactory}).createMinecraftPlanner;
+      if (!factory) throw new Error('This SDK has no planning port.');
+      const alternate=get('CORTICO_MINECRAFT_PLANNING_ALTERNATE');
+      planning=factory({
+        ...gateway(get('CORTICO_MINECRAFT_PLANNING_URL'),get('CORTICO_MINECRAFT_PLANNING_KEY_ENV')),
+        model:primary,reasoningEffort:get('CORTICO_MINECRAFT_PLANNING_REASONING'),
+        ...(alternate?{alternate:{model:alternate,reasoningEffort:get('CORTICO_MINECRAFT_PLANNING_ALTERNATE_REASONING')}}:{}),
+        onUsage:(usage,{model,trigger})=>host.reportUsage(usage,{model,
+          label:trigger==='repeated-block'?'Minecraft 受阻复核':'Minecraft 复杂规划'}),
+        onResult:info=>host.log.info('Minecraft planning result',{event:'mc-task-agent.planning.result',data:info}),
+      });
+      host.log.info('Minecraft planning enabled',{event:'mc-task-agent.planning.enabled',data:{primary,alternate}});
+    } catch (error) {
+      reportConfiguration('planning',error);
+    }
+  }
   const base = get('CORTICO_MINECRAFT_ANALYSIS_URL');
   const view = get('CORTICO_MINECRAFT_ANALYSIS_MODEL');
   const battle = get('CORTICO_MINECRAFT_BATTLE_ANALYSIS_MODEL') || view;
@@ -282,7 +313,7 @@ export function minecraftHostServices(host: WorldHost, secret: (name: string) =>
       if (onAbort) signal.removeEventListener('abort', onAbort);
     }
   });
-  return { reviewScene, cognition, draftChat };
+  return { reviewScene, cognition, draftChat, ...(planning?{planning}:{}) };
 }
 
 export function createMinecraftWorkerDecider(

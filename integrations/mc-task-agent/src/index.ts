@@ -1,5 +1,5 @@
 import { personalActivity, personalStart, splitGameSpeech } from './personal-activity.ts';
-import { presentDecisionRead, runningQueueSubscription, ObservationDisclosure, rotatedRead, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
+import { receiptFrameForDecision, presentDecisionRead, runningQueueSubscription, ObservationDisclosure, rotatedRead, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { blockedWorkProjection } from './blocked-work.ts';
 import { blockedIdleDecision, type RecentBlock } from './idle-readiness.ts';
@@ -1333,7 +1333,10 @@ const definition = (hostBody?: HostBody) => ({
             const decisionModel = (ctx as { decisionModel?: string }).decisionModel;
             const attribution = ctx.role === 'main' && decisionModel && ctx.callId && tool.name !== 'mc_choose'
               ? plannerAttribution?.({callId:ctx.callId, sessionId:body.journal.run, model:decisionModel, revision:release}) : undefined;
+            const receiptFrame=tool.name==='mc_do' && !owner && !instance.workerOrigin
+              ? receiptFrameForDecision(ctx,context.id,body.journal.run) : undefined;
             const send = () => body.call(call.name, call.args, {
+              ...(receiptFrame?{receiptFrame}:{}),
               ...(attribution ? {attribution} : {}),
               requestId: ctx.callId,
               signal: ctx.signal,
@@ -1378,8 +1381,9 @@ const definition = (hostBody?: HostBody) => ({
             if (tool.name === 'mc_memory' && !reply.failed) instance.notifyBodyPlan?.(facts);
             const receivedScope = communication ? undefined : observedScope(instance.scope, facts);
             const feedback = replyFeedback(reply);
+            const presented=presentPackOutcome(reply, tool.name, mountedPack);
             const outcome = {
-              ...toWorldOutcome(presentPackOutcome(reply, tool.name, mountedPack), body, receivedScope),
+              ...toWorldOutcome(presented, body, receivedScope),
               ...(feedback || reply.execution || reply.failed || reply.meta?.experience || attribution || tool.name==='mc_companions'
                 ? {trace:admissionTrace(tool.name,args,reply,body.journal.run,attribution?.decisionId)} : {}),
               ...(feedback?.terminalNoRetry ? {terminalNoRetry:true as const} : {}),
@@ -1390,6 +1394,10 @@ const definition = (hostBody?: HostBody) => ({
             const pollScope=receivedScope?.world && statusAfter?.connection?.ready && !owner && !instance.workerOrigin
               && startingEpoch===instance.chatEpoch && instance===active
               ? JSON.stringify([generation.generation,receivedScope.scope,receivedScope.realm,receivedScope.world]) : undefined;
+            const short=instance.observations.decisionText?.(readEpoch,pollScope,tool.name,args,
+              presented,raw=>createHash('sha256').update(raw).digest('hex'));
+            if (short && receivedScope && !outcome.blobs?.length && !presented.execution)
+              outcome.text=scopePrefix(receivedScope)+'\n'+short;
             const reading=instance.observations.reviewRead?.(readEpoch,pollScope,ctx.round,tool.name,args,
               reply,facts,feedback?.outcomeKind==='ok_reused');
             const projection=tool.name==='mc_goal' && reading!=='yield'
