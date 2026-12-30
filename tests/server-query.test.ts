@@ -415,6 +415,25 @@ it('routes only anchored guild reads, without the unsupported JSON flag or any a
   expect(board.matchReply(JSON.stringify({type:'MC_MARKET_BOARD',schemaVersion:1,command:'/mycli guild status',nextCommand:'/mycli guild status'}),[],'Sample')).toMatchObject({ok:true,data:{indexOnly:true}});
 });
 
+it('recognizes guild life progress only as a signed-in, read-only status observation',()=>{
+  const status=query('guild.status'), board=query('guild.board');
+  const line='公会生活委托：美食家公会「给大家烤面包」 0/3';
+  for(const progress of [0,1,3]){
+    const message=line.replace('0/3',progress+'/3');
+    expect(status.matchReply(message,[],'Sample')).toEqual({
+      ok:true,data:{title:'给大家烤面包',progress,target:3},
+    });
+    expect(board.matchReply(message,[],'Sample')).toBeNull();
+  }
+  expect(status.matchReply(line,[],'')).toBeNull();
+  expect(status.matchReply(line,['claim'],'Sample')).toBeNull();
+  for(const bad of ['<Someone> '+line,'[MC 系统] '+line,line+' 完成',line+'\n奖励',line.replace('0/3','4/3'),
+    line.replace('0/3','0/0'),line.replace('0/3','-1/3'),line.replace('美食家公会',''),
+    line.replace('给大家烤面包',''),line.replace('给大家烤面包','空」 0/3「白'),line.replace('烤','\t')]){
+    expect(status.matchReply(bad,[],'Sample')).toBeNull();
+  }
+});
+
 it('uses a canonical typed balance for the exact read alias, never for quotes or sales',()=>{
   const definitions=qiandengjiServerQueriesForPlayer();
   const wallet=definitions.find(d=>d.id==='trade.wallet')!;

@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {duplicateContractAdvice, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
+import {GuildContracts, duplicateContractAdvice, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
 import {RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
@@ -24,6 +24,22 @@ function fixture(){
   const feed=(s:string,at:number,who=me)=>r.observe(s,'fixture',who,at);
   return {r,feed};
 }
+
+it('treats life counts as fresh progress only for a current matching attempt, never as settlement',()=>{
+  const c=new GuildContracts();
+  const line='公会生活委托：探险家公会「灯台检查」 3/3';
+  c.notice(line,1100,me,world);
+  expect(c.current(1100)).toBeUndefined();
+  c.journal(JSON.parse(page([item]).slice('MC_JOURNAL '.length)),world,1500);
+  expect(c.current(1600)?.seen).toBe(1500);
+  c.notice(line.replace('3/3','4/3'),1700,me,world);
+  expect(c.current(1750)?.seen).toBe(1500);
+  c.notice(line,1800,me,world);
+  expect(c.current(1800)?.seen).toBe(1800);
+  expect(c.delivery(goal,1800)).toBeUndefined();
+  c.notice(line,122000,me,world);
+  expect(c.current(122000)).toBeUndefined();
+});
 
 it('binds a runless daily party contract for planning, never for credit on a previous run',()=>{
   const daily={...item,runId:undefined,acceptedAt:undefined,available:undefined,title:'结伴同行',
