@@ -409,6 +409,12 @@ it('routes only anchored guild reads, without the unsupported JSON flag or any a
   }
   expect(q.matchReply('正在进行：测试 [0/1]',[], 'Sample')).toEqual({ok:true,data:{title:'测试',progress:0,target:1}});
   expect(q.matchReply('当前没有在办的委托。',[],'Sample')).toMatchObject({data:{active:false}});
+  const ready='正在进行：补给测试 [6/6]；可交付领取';
+  expect(q.matchReply(ready,[],'Sample')).toEqual({ok:true,data:{title:'补给测试',progress:6,target:6}});
+  for(const bad of [ready.replace('6/6','5/6'),ready+' 已完成','<Visitor> '+ready,ready.replace('补给测试',' '),
+                    ready.replace('6/6','0/0'),ready.replace('补给','补\t给')])
+    expect(q.matchReply(bad,[],'Sample')).toBeNull();
+  expect(board.matchReply(ready,[],'Sample')).toBeNull();
   const row={type:'MC_MARKET_STATUS',schemaVersion:1,phase:'reach_site',task:'fixture',target:1,progress:0,remaining:1,nextCommand:'/mycli guild claim'};
   expect(q.matchReply(JSON.stringify(row),[],'Sample')?.data).not.toHaveProperty('nextCommand');
   expect(q.matchReply(JSON.stringify({...row,remaining:2}),[],'Sample')).toBeNull();

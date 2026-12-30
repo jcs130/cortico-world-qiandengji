@@ -378,6 +378,9 @@ export class RpgProgress {
       ...(row.companionWitness===undefined?{}:{companionWitness:row.companionWitness})};
   }
   private receipts=new ContractReceipts();
+  guildSupply(owner:string,world:string,now=Date.now()){
+    if(owner&&this.subject===owner&&world&&this.world===world)return this.receipts.supplyNeed(now);
+  }
   private sequence=new Map<string,number>();
   private visits=new Map<string,{run:string;seen:number}>();
   private world='';
@@ -415,6 +418,7 @@ export class RpgProgress {
       let row:unknown;
       try {row=JSON.parse(receipt[2]);} catch {return;}
       if(!obj(row)||row.type!=='MC_'+receipt[1]+'_RECEIPT')return;
+      this.receipts.supplyReceipt(row,uuid,this.world,now);
       const proof=this.receipts.observe(row,uuid,this.world,now);
       if(proof?.state==='completed'){
         // Close only the exact admission entry. An old accepted row cannot
@@ -430,6 +434,7 @@ export class RpgProgress {
     if(text.startsWith('MC_TRIAL_RESULT '))this.settleTrial(text,username,now);
     if(text.startsWith('MC_DUNGEON_START ')&&text.split(/\s+/u).includes('recipient='+username))this.trialProof=undefined;
     if(!text.startsWith('MC_')||text.startsWith('MC_GUILD_DELIVERY ')){
+      this.receipts.supplyNotice(text,now);
       const delivered=this.contracts.notice(text,now,uuid,this.world);
       this.noteSurvey(text,now);
       if(delivered)this.recordDelivery(delivered,now);

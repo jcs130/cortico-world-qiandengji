@@ -1,3 +1,5 @@
+import {guildContractReleased, guildTaskProgress} from './guild-contracts.ts';
+
 // Private, owner-scoped terminal receipts and historical readbacks are
 // different evidence. Neither creates a new goal binding, infers contents
 // of the backpack, consumes an order or grants permission to send a claim.
@@ -34,6 +36,67 @@ type Goal={text:string;target?:string|null;evidenceScope?:string;at?:number;rest
 export class ContractReceipts {
   private latest?:{session:string;seq:number};
   private proofs=new Map<string,Receipt>();
+
+  // A supply floor is deliberately separate from terminal proofs. The daily
+  // board is not a tm_* receipt and can neither bind nor settle a goal.
+  private pendingSupply?:number;
+  private counter?:{title:string;target:number;at:number};
+  private supply?:{title:string;need:number;at:number};
+
+  supplyNeed(now:number){
+    const s=this.supply;
+    if(s&&now>=s.at&&now-s.at<=120_000)return {item:'bread',need:s.need};
+  }
+  private clearSupply(){this.pendingSupply=undefined;this.supply=undefined;this.counter=undefined;}
+
+  // Only the observed daily bread contract has this wire/text pair. Do
+  // not guess item ids, quantities or spend permissions from other titles.
+  supplyReceipt(v:Packet,owner:string,world:string,now:number){
+    const {contractId:id,runId:run,sessionId:session,sequence:seq,observedAt:at}=v;
+    if(v.type!=='MC_GUILD_RECEIPT'||v.schemaVersion!==1||v.kind!=='guild_contract'||
+       v.scope!=='self'||!uuid(owner)||v.playerUuid!==owner||v.subjectUuid!==undefined&&v.subjectUuid!==owner||
+       !world||v.worldKey!==undefined&&v.worldKey!==world||!uuid(run)||!uuid(session)||!validTime(seq)||
+       !validTime(at)||at>now+5000||now-at>30_000||v.readOnly!==false||v.historical!==undefined||
+       v.committed!==true||v.storageUncertain===true||typeof id!=='string'||!/^db_\d{8}_supply_bread$/u.test(id)||
+       v.taskKey!=='contract:'+id+':'+run||this.latest&&(this.latest.session!==session||seq<=this.latest.seq))return;
+    const active=v.state==='active'&&v.goalCompleted===false;
+    if(!active&&!(v.state==='completed'&&v.goalCompleted===true))return;
+    this.latest={session,seq};this.clearSupply();
+    if(active)this.pendingSupply=now;
+  }
+
+  // Only authenticated system feedback from this login reaches this method.
+  // On reconnect require BOTH current personal status and its matching board
+  // row. Counts on that board are public box stock, never carried inventory.
+  supplyNotice(text:string,now:number){
+    if(text.length>512||/[\r\n]/u.test(text))return;
+    if(text.startsWith('已接公会委托：')){
+      const accepted=/^已接公会委托：([^。；]{1,100})。公会补给箱还有 \d{1,9} 个面包；交付 ([1-9]\d{0,3}) 个。；完成后用 \/mycli guild claim 领取声望与箱中物资。$/u.exec(text);
+      const at=this.pendingSupply;
+      this.clearSupply();
+      if(accepted&&at!==undefined&&now>=at&&now-at<=3000)
+        this.supply={title:accepted[1],need:Number(accepted[2]),at:now};
+      return;
+    }
+    if(guildContractReleased(text)||/^(?:公会生活委托：|阶段已交付|委托交付成功！)/u.test(text)){
+      this.clearSupply();return;
+    }
+    const status=guildTaskProgress(text);
+    if(status){
+      if(this.supplyNeed(now)&&status.title===this.supply?.title&&status.target===this.supply.need)
+        this.supply.at=now;
+      else this.clearSupply();
+      this.counter={title:status.title,target:status.target,at:now};
+      return;
+    }
+    const c=this.counter;
+    if(!c||now<c.at||now-c.at>3000||!text.startsWith('db_'))return;
+    const row=/^db_\d{8}_supply_bread ([^·。；]{1,100}) · 公会补给箱还有 \d{1,9} 个面包；交付 ([1-9]\d{0,3}) 个。 · 声望\+\d{1,6} \/ 绿宝石×\d{1,6} \[本人在办\]$/u.exec(text);
+    if(row&&row[1]===c.title&&Number(row[2])===c.target){
+      this.supply={title:c.title,need:c.target,at:now};
+      this.counter=undefined;
+    }
+  }
 
   // Same authenticated login and monotone stream as an earlier validated
   // personal journal/transition. Never bind to chat, arbitrary JSON or global events.
