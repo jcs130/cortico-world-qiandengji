@@ -428,6 +428,9 @@ export class RpgProgress {
   guildSupply(owner:string,world:string,now=Date.now()){
     if(owner&&this.subject===owner&&world&&this.world===world)return this.receipts.supplyNeed(now);
   }
+  guildClaimHold(owner:string,world:string,now=Date.now()){
+    if(owner&&this.subject===owner&&world&&this.world===world)return this.contracts.actionHold(now);
+  }
   private sequence=new Map<string,number>();
   private visits=new Map<string,{run:string;seen:number}>();
   private world='';

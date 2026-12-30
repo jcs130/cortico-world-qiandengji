@@ -167,17 +167,49 @@ export class GuildContracts {
   private settled?:Contract;
   private accepted?:{at:number;names:string[]};
   private ready?:{at:number;amount:number;success?:number};
+  private incomplete?:{at:number;task:string;done:number;total:number;mountain:boolean};
   private life?:number;
   private latest=0;
   private clearedAt?:number;
 
   private clearActive(confirmedAt?:number){
+    this.incomplete=undefined;
     this.clearedAt=confirmedAt;
     this.active=undefined;this.ready=undefined;this.life=undefined;this.accepted=undefined;
   }
   current(now:number){
     const row=this.active;
     if(row&&recent(row.seen,now)&&(!row.deadline||row.deadline>now))return row;
+  }
+  // A v1 status can arrive before the journal on a newly entered map. A
+  // negative only suppresses redundant submissions. Never create a contract,
+  // infer a run ID or refresh a reward/expiry from this short-lived signal.
+  actionHold(now:number){
+    const row=this.incomplete;
+    if(!row||!recent(row.at,now,15_000)||this.active&&this.active.id!==row.task)return;
+    const next=row.mountain
+      ?'先在主世界或艾恩葛朗特的开阔自然山脊（Y≥120）落地走动，其他世界的高度不计。'
+      :'先执行验收要求的动作。';
+    return '未发交付：服务端动作进度 '+row.done+'/'+row.total+'。'+next+'进度未变不要重复交付。';
+  }
+  private noteAction(v:Wire,now:number){
+    if(v.type!=='MC_MARKET_STATUS'&&v.type!=='MC_MARKET_CHECK')return;
+    if(!validKey(v.task)||this.active&&v.task!==this.active.id||
+       v.runId!==undefined&&(!this.active||v.runId!==this.active.run)||
+       v.sessionId!==undefined&&v.sessionId!==this.active?.session||
+       this.incomplete&&now<this.incomplete.at)return;
+    const {progress,target}=v;
+    if(typeof progress!=='number'||typeof target!=='number'||!Number.isSafeInteger(progress)||
+       !Number.isSafeInteger(target)||progress<0||target<=0||progress>target)return;
+    const old=this.incomplete;
+    this.incomplete=undefined;
+    if(progress===target||v.command!=='/mycli guild status'||v.nextCommand!==v.command)return;
+    const mountain=v.type==='MC_MARKET_STATUS'&&v.phase==='explore_mountain'&&
+      v.remaining===target-progress&&v.ready!==true;
+    const missing=v.type==='MC_MARKET_CHECK'&&v.phase==='perform_action'&&
+      v.reason==='action_progress_incomplete'&&v.ready===false;
+    if(mountain||missing)this.incomplete={at:now,task:v.task,done:progress,total:target,
+      mountain:mountain||!!(old?.mountain&&old.task===v.task&&recent(old.at,now,15_000))};
   }
   match(goal:ContractGoal,now:number){
     const row=this.current(now);
@@ -345,11 +377,16 @@ export class GuildContracts {
       this.active={id:detail[2],run:local,local,started:entry.at,seen:now,names:entry.names};
       this.latest=now;this.accepted=undefined;return;
     }
+    if(this.incomplete&&now>=this.incomplete.at){
+      const progress=text.startsWith('正在进行：')?guildTaskProgress(text):undefined;
+      if(/^(?:阶段已交付，继续：|公会生活委托完成！|委托交付成功！)/u.test(text)||
+        progress&&progress.progress===progress.target)this.incomplete=undefined;
+    }
     const row=this.active;
-    if(!row)return;
+    if(!row&&!text.startsWith('{'))return;
     const stage=/^(?:正在进行：|阶段已交付，继续：)([^。；\n\[]+)/u.exec(text);
     const observed=stage?.[1]??guildLifeProgress(text)?.title;
-    if(observed){
+    if(observed&&row){
       const title=names(observed.trim());
       if(!title[0]||row.names[0]!==title[0]){this.clearActive();return;}
       row.names=[...new Set([...row.names,...title])].slice(0,12);
@@ -375,6 +412,8 @@ export class GuildContracts {
     try{v=JSON.parse(delivery?text.slice('MC_GUILD_DELIVERY '.length):text);}catch{return;}
     if(!v||v.schemaVersion!==1||v.subjectUuid!==undefined&&v.subjectUuid!==uuid||
        v.worldKey!==undefined&&v.worldKey!==world||v.scope!==undefined&&v.scope!=='self')return;
+    if(!delivery)this.noteAction(v,now);
+    if(!row)return;
     if(!delivery&&v.type==='MC_MARKET_STATUS'&&v.task===row.id&&v.command==='/mycli guild status'&&
       Number.isSafeInteger(v.progress)&&Number.isSafeInteger(v.target)&&Number(v.target)>0&&
       (v.runId===undefined||v.runId===row.run)){

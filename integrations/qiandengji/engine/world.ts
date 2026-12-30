@@ -1386,6 +1386,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   protected extensionCommandAdmission(command: string) {
     if(/^\/mycli\s+guild\s+claim(?:\s+--(?:verbose|json))*$/iu.test(command.trim())){
       const view=this.housingViewer();
+      const hold=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey);
+      if(hold)return hold;
       const due=view&&this.rpgProgress?.guildSupply?.(view.ownerUuid,view.worldKey);
       if(due){
         // The SDK omits unconfirmed rows. A previous 6/6 may predate a meal.
