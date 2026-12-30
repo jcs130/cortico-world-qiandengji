@@ -515,20 +515,32 @@ function tradeItem(value:unknown):string|null {
 // A four-row listing easily exceeds the host's generic 1k text preview.
 // Only normalize a complete read-only page. Never turn a quote into a receipt
 // or an account UUID into a session entity id.
-function tradeView(r:Record<string,unknown>):Display|null {
+export function tradeView(r:Record<string,unknown>):Display|null {
+  const mode=r.mode;
+  const label=mode==='buy'?'买入':mode==='sell'?'卖出':mode==='merchant'?'商人':mode==='all'?'目录':null;
   if(!only(r,'schema type mode query page pages total merchantCount observedAt scope truncated unavailableMerchants shopkeepers nextStep offers')
-    || r.schema!==1 || r.type!=='offers' || r.mode!=='buy' || !shortName(r.query)
+    || r.schema!==1 || r.type!=='offers' || !label || (r.query!=='' && !shortName(r.query))
+    || (mode==='merchant' && !/^[sv]-[0-9a-f]{8}$/.test(r.query))
     || r.scope!=='loaded_merchants_only' || r.truncated!==false || r.shopkeepers!=='ready'
     || r.unavailableMerchants!==0 || !countValue(r.observedAt) || !r.observedAt
     || !countValue(r.page) || !r.page || !countValue(r.pages) || r.pages<r.page
     || !countValue(r.total) || !countValue(r.merchantCount) || !Array.isArray(r.offers)
-    || !r.offers.length || r.offers.length>r.total || r.offers.length>4 || !r.merchantCount
+    || r.offers.length>r.total || r.offers.length>4) return null;
+  if (!r.offers.length) {
+    if(r.page!==1 || r.pages!==1 || r.total!==0 || r.merchantCount!==0
+      || r.nextStep!=='换物品名或等商人所在区块加载后重查；这不代表全世界无人出售。注意 trade buy/sell 仅查报价不扣款，实际购买需到商人旁右键交易。') return null;
+    return {text:'['+label+'报价·非成交] '+JSON.stringify(r.query)+' 仅已加载商人中 0 条。换物品或到场加载后再查，不能推断全服无货。@'+r.observedAt};
+  }
+  if(!r.merchantCount
     || r.nextStep!=='trade info <商人ID> 查看，trade locate <商人ID> 定位，步行到场右键交易。') return null;
   const lines:string[]=[];
   for(const o of r.offers) {
     if(!o || typeof o!=='object' || !only(o,'merchantId uuid entityUuid name profession source recipe direction costs result outOfStock remainingUses observedAt priceScope location')
       || !uuidString(o.uuid) || !uuidString(o.entityUuid) || !shortName(o.name) || !shortName(o.profession)
-      || !countValue(o.recipe) || o.observedAt!==r.observedAt || o.direction!=='player_buys' || typeof o.outOfStock!=='boolean'
+      || !countValue(o.recipe) || o.observedAt!==r.observedAt || typeof o.outOfStock!=='boolean'
+      || (o.direction!=='player_buys' && o.direction!=='player_sells')
+      || (mode==='buy' && o.direction!=='player_buys') || (mode==='sell' && o.direction!=='player_sells')
+      || (mode==='merchant' && o.merchantId!==r.query)
       || !Array.isArray(o.costs) || o.costs.length<1 || o.costs.length>2) return null;
     const shop=o.source==='shopkeepers';
     if(o.merchantId!==(shop?'s-':'v-')+o.uuid.slice(0,8) || !(shop
@@ -538,9 +550,9 @@ function tradeView(r:Record<string,unknown>):Display|null {
     if(!item || costs.includes(null) || !pos || !only(pos,'world x y z') || !plainId(pos.world)
       || ![pos.x,pos.y,pos.z].every(Number.isSafeInteger)) return null;
     lines.push(o.merchantId+' '+JSON.stringify(o.name)+'/'+JSON.stringify(o.profession)+' '+pos.world+' ['+[pos.x,pos.y,pos.z]+'] #'+o.recipe+
-      (shop?' 个人报价':' 配方参考余'+o.remainingUses)+' '+costs.join('+')+'→'+item+(o.outOfStock?' 缺货':' 未报缺货'));
+      (o.direction==='player_sells'?' 玩家卖':' 玩家买')+(shop?' 个人报价':' 配方参考余'+o.remainingUses)+' '+costs.join('+')+'→'+item+(o.outOfStock?' 缺货':' 未报缺货'));
   }
-  const text='[买入报价·非成交] '+JSON.stringify(r.query)+' 页'+r.page+'/'+r.pages+' 共'+r.total+'项/'+r.merchantCount+
+  const text='['+label+'报价·非成交] '+JSON.stringify(r.query)+' 页'+r.page+'/'+r.pages+' 共'+r.total+'项/'+r.merchantCount+
     '商人 仅已加载，未报不可用，商店就绪 @'+r.observedAt+'\n'+lines.join('\n')+
     '\n商人ID仅供 trade info/locate。到场右键，use 先近查 target 类型及整数 entityId，勿用商人ID或UUID。';
   return text.length<=900?{text}:null;
