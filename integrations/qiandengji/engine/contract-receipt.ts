@@ -1,4 +1,4 @@
-import {guildContractReleased, guildTaskProgress} from './guild-contracts.ts';
+import {compatibleContractKeys, guildContractReleased, guildTaskProgress} from './guild-contracts.ts';
 
 // Private, owner-scoped terminal receipts and historical readbacks are
 // different evidence. Neither creates a new goal binding, infers contents
@@ -152,7 +152,9 @@ export class ContractReceipts {
   reference(goal:Goal,scope:string|undefined,now:number,binding:(id:string,run:string)=>string){
     if(!scope||!goal.target||goal.restartAttempt||goal.evidenceScope&&goal.evidenceScope!==scope)return;
     for(const r of this.proofs.values()){
-      if(goal.target!==r.id&&goal.target!=='contract:'+r.id)continue;
+      const source='contract:'+r.id;
+      if(goal.target!==r.id&&goal.target!==source&&goal.target!==source+':'+r.run)continue;
+      if(!compatibleContractKeys(goal,r.id,r.run))continue;
       if(now<r.at-5000||now-r.at>600_000||!r.ended||goal.at!==undefined&&goal.at>r.ended+5000||
          scope!==binding(r.id,r.run))continue;
       // A conflicting explicit reference cannot be repaired by title match.

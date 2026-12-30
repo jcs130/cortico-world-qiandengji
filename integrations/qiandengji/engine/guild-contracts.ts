@@ -155,7 +155,19 @@ export function duplicateContractAdvice(goals:readonly (Slot & {
       '。核实重复后仅对草稿用 drop:{slot,expectedRevision,reason}，保留原槽，不算交付。';
   }
 }
+// The journal's full taskKey pins an exact attempt. Never silently shorten
+// it to the contract id, including when a title also matches the active job.
+// Text can veto conflicting evidence, never establish a binding.
+export function compatibleContractKeys(goal:Pick<ContractGoal,'target'|'text'>,id:string,run:string){
+  const key='contract:'+id+':'+run;
+  if(goal.target&&/^contract:[\w.-]+:/u.test(goal.target.trim())&&goal.target!==key)return false;
+  for(const [ref] of goal.text.matchAll(/\bcontract:[\w.-]+:[\w.:-]+/gu)){
+    if(ref!==key)return false;
+  }
+  return true;
+}
 function matches(g:ContractGoal,row:Contract){
+  if(!compatibleContractKeys(g,row.id,row.run))return false;
   const value=normZh([g.target,g.text].join(' '));
   const refs=Array.from(value.matchAll(/\bcontract:([\w.-]+)(?:@([\w.-]+))?|\b([\w.-]+)@([\w.-]+)/gu));
   if(refs.some(([,id,instance,key,suffix])=>{
