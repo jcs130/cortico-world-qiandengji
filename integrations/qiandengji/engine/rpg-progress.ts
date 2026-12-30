@@ -5,7 +5,7 @@ import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedSh
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 import { TrialWallet } from './trial-wallet.ts';
-import { GuildContracts, guildContractGoal, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
+import { GuildContracts, draftPointsTo, guildContractGoal, guildDraft, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
 
 type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:unknown;evidence?:unknown};
 type Goal={kind?:string|null;text:string;target?:string|null;at?:number;revisionStartedAt?:number;restartAttempt?:boolean;
@@ -676,7 +676,7 @@ export class RpgProgress {
       observedAt:now,expiresAt:null,verified:true,reward:'deposited',next:null,blockedBy:null});
   }
   contractIdentity(goal:ContractGoal,now=Date.now()){
-    if(!guildContractGoal(goal))return;
+    if(guildDraft(goal)||!guildContractGoal(goal))return;
     const live=this.contracts.match(goal,now);
     if(live&&(!goal.evidenceScope||this.belongs(live,goal.evidenceScope)))
       return attemptScope(this.world,'contract',live.id,live.run);
@@ -686,6 +686,10 @@ export class RpgProgress {
   // Group an obsolete slot with its live replacement to suggest a revision,
   // while keeping the independent evidence hash for settlement.
   contractPlanKey(goal:ContractGoal,now=Date.now()){
+    if(guildDraft(goal)){
+      const current=this.contracts.current(now);
+      return current&&draftPointsTo(goal,current)?attemptScope(this.world,'contract',current.id,current.run):undefined;
+    }
     if(!guildContractGoal(goal))return;
     const row=this.contracts.match({...goal,at:undefined},now);
     return row ? attemptScope(this.world,'contract',row.id,row.run) : this.contractIdentity(goal,now);
@@ -724,8 +728,14 @@ export class RpgProgress {
     const row=this.contracts.current(now);
     if(!row)return;
     const slot=goals.find(g=>g.evidenceScope&&this.belongs(row,g.evidenceScope))
-      ??goals.find(g=>guildContractGoal(g)&&this.contracts.match({...g,at:undefined},now));
+      ??goals.find(g=>!guildDraft(g)&&guildContractGoal(g)&&this.contracts.match({...g,at:undefined},now));
     const target='contract:'+row.id;
+    if(!slot){
+      const drafts=goals.filter(g=>draftPointsTo(g,row));
+      if(drafts.length>1)return '本人在办 '+target+'，有多条同名草稿。核对后只修订一个原槽，勿重复 add，草稿不计进度。';
+      if(drafts.length===1)return '本人在办 '+target+'，核对草稿 #'+drafts[0].slot+' v'+(drafts[0].revision??1)+
+        '。同一单用 revise 保留原槽，target:"'+target+'"、restartAttempt:true。勿重复 add，草稿不计进度。';
+    }
     if(!slot)return '本人在办 '+target+'，本世界目标板缺这项。用 mc_goal add 保留 target 和待办，可暂放，不重复接单。';
     if(slot.evidenceScope&&this.belongs(row,slot.evidenceScope)){
       const survey=this.survey;
@@ -748,6 +758,11 @@ export class RpgProgress {
     return '本人在办 '+target+'，原槽 #'+slot.slot+' v'+(slot.revision??1)+' 绑定待核。核实后用 revise 保留原槽，target:"'+target+'"、restartAttempt:true；不继承旧成绩。';
   }
   contractDraftNote(goal:ContractGoal,now=Date.now()){
+    if(guildDraft(goal)){
+      const row=this.contracts.current(now);
+      if(row&&draftPointsTo(goal,row))return '核实原槽后传 target:"contract:'+row.id+'"，旧槽用 revise 和 restartAttempt:true。草稿不计进度。';
+      return '委托草稿未匹配本人在办记录。查 mc_query journal ["mine"] 核实完整 target 与场次，标题或短编号不能验收。';
+    }
     const title=unboundContractTitle(goal);
     if(!title)return null;
     const row=this.contracts.current(now);
@@ -765,7 +780,7 @@ export class RpgProgress {
     return 'journal:'+row.seen+':'+createHash('sha256').update(JSON.stringify([ownerUuid,goal.evidenceScope])).digest('hex');
   }
   contractAdmission(goal:ContractGoal,now=Date.now()){
-    if(!guildContractGoal(goal))return this.contractDraftNote(goal,now);
+    if(guildDraft(goal)||!guildContractGoal(goal))return this.contractDraftNote(goal,now);
     if(goal.restartAttempt){
       const active=this.contracts.match({...goal,at:undefined},now);
       if(active&&goal.target==='contract:'+active.id)return null;
@@ -939,7 +954,7 @@ export class RpgProgress {
     return undefined;
   }
   scope(goal:Goal,trial:Trial,now=Date.now()){
-    if(localTrialChecklist(goal))return;
+    if(localTrialChecklist(goal)||guildDraft(goal))return;
     if(goal.restartAttempt&&guildContractGoal(goal)){
       const active=this.contracts.match({...goal,at:undefined},now);
       return active&&goal.target==='contract:'+active.id?attemptScope(this.world,'contract',active.id,active.run):undefined;
