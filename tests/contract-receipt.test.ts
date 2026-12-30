@@ -130,6 +130,60 @@ it('uses only a typed read-only query for an exact pair, never a prefix or reply
   expect(q.matchReply(wire(live),args,'fixture')).toBeNull();
 });
 
+it.each([live,past])('matches an exact journal taskKey on $type without crediting another attempt',receipt=>{
+  const {r,feed,reason}=fixture();
+  const saved={...goal,target:common.taskKey,text:'完成公会委托 tm_fixture，按日志核对交单'};
+  expect(reason(9200,saved)).toBeTruthy();
+  feed(wire(receipt));
+  expect(reason(9200,saved)).toBeNull();
+  expect(r.settlementHint([saved],9200)).toContain(receipt===live?'本人已交单':'历史已完成');
+  expect(r.contractAdmission(saved,9200)).toContain('交单已结束');
+  expect(reason(129000,saved)).toContain('journal.receipt');
+  expect(r.scope({...saved,evidenceScope:undefined},trial,9200)).toBeUndefined();
+  for(const target of [common.taskKey.slice(0,-1),common.taskKey+':extra',common.taskKey.replace(run,other),
+    common.taskKey.replace(id,'tm_alternate'),'contract:'+id+':'+run.slice(0,8)]){
+    expect(reason(9200,{...saved,target})).toBeTruthy();
+  }
+  expect(reason(9200,saved,attemptScope(world,'contract',id,other))).toBeTruthy();
+  expect(reason(9200,{...saved,at:20000})).toBeTruthy();
+  expect(r.rejection(saved,'milestone',trial,'已取出奖励',scope,9200)).toBeTruthy();
+  expect(r.settlementHint([{...saved,status:'paused'}],9200)).toBeUndefined();
+  r.bind('minecraft:separate');
+  expect(reason(9200,saved)).toBeTruthy();
+});
+
+it('vetoes a contradictory full task key in text even when the short target matches',()=>{
+  const {feed,reason}=fixture();
+  feed(wire(live));
+  expect(reason(9200,{...goal,text:goal.text+' '+common.taskKey.replace(run,other)})).toBeTruthy();
+  expect(reason(9200,{...goal,text:goal.text+' '+common.taskKey+'。'})).toBeNull();
+});
+
+it('keeps the exact journal attempt across settlement and rejects a stale full target on admission',()=>{
+  const {r,feed}=fixture();
+  const counts={accepted:1,in_progress:1,paused:0,ready_to_turn_in:0,ready_to_claim:0,blocked:0,closed:0,available:0,sourcesPending:0};
+  const item={group:'guild',sourceSystem:'contract',itemId:'contract:'+id,sourceId:id,state:'active',taskKey:common.taskKey,
+    runId:run,title:'测试灯',acceptedAt:500,progress:0,target:1,available:true,journalState:'in_progress',nextCommand:'/mycli guild status'};
+  const page={schemaVersion:1,type:'journal',scope:'self',subjectUuid:me,readOnly:true,sessionId,sequence:1,filter:'mine',
+    pageSize:7,page:1,pages:1,groups:['guild','skills'],counts,items:[item],observedAt:8000};
+  const draft={...goal,target:item.taskKey,text:'完成公会委托 tm_fixture',evidenceScope:undefined};
+  expect(feed('MC_JOURNAL '+JSON.stringify(page),8100)).toBeTruthy();
+  expect(r.scope(draft,trial,8200)).toBe(scope);
+  const stale={...draft,target:common.taskKey.replace(run,other)};
+  expect(r.scope(stale,trial,8200)).toBeUndefined();
+  expect(r.contractAdmission(stale,8200)).toBeTruthy();
+  const bound={...draft,evidenceScope:scope};
+  feed(wire(live));
+  expect(r.rejection(bound,'done',trial,undefined,scope,9200)).toBeNull();
+  expect(r.rejection(stale,'done',trial,undefined,scope,9200)).toBeTruthy();
+  expect(r.settlementHint([draft],9200)).toBeUndefined();
+  expect(r.enrollmentHold([bound],9200)).toContain('勿返工');
+  expect(r.settlementHint([{...bound,restartAttempt:true}],9200)).toBeUndefined();
+  const replay=fixture();
+  replay.feed(wire(live),9100,other);
+  expect(replay.r.settlementHint([bound],9200)).toBeUndefined();
+});
+
 it('requires the session and sequence to remain continuous with a validated self journal',()=>{
   const {r,feed,reason}=fixture();
   const counts={accepted:0,in_progress:0,paused:0,ready_to_turn_in:0,ready_to_claim:0,blocked:0,closed:1,available:0,sourcesPending:0};
