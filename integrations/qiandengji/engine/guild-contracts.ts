@@ -54,6 +54,25 @@ export type ContractPlan = ContractGoal & {
   projectId?:string|null; blueprint?:string|null; siteId?:string|null; structureId?:string|null;
 };
 type Slot = ContractPlan & {slot:number;revision?:number};
+// A journal title and a bare source id are references to a plan, never proof
+// of an attempt. Keep private errands, build sites and other quest types out.
+export function guildDraft(g:ContractPlan){
+  if(g.evidenceScope||g.blueprint||g.siteId||g.projectId||g.structureId||
+      g.kind&&!/^(?:quest|task|goal)$/u.test(g.kind)||
+      /(?:玩家|村民|村庄|托管|私人|个人|非公会)委托|私单|@|\b(?:commission|pc_\w+|vq_\w+)\b/iu.test(g.text))return;
+  const raw=/^tm_[a-z0-9_]{1,96}$/u.test(g.target??'')?g.target!:undefined;
+  if(g.target&&!raw)return;
+  const title=/^([\p{Script=Han}]{2,24})委托(?:推进|进度|收尾)[：:]/u.exec(normZh(g.text.trim()))?.[1];
+  if(!title&&!(raw&&/委托|\/mycli\s+guild\s+claim\b/u.test(g.text)))return;
+  const keys=new Set(g.text.match(/\btm_[a-z0-9_]+\b/gu)??[]);
+  if(raw)keys.add(raw);
+  return {title,keys};
+}
+export function draftPointsTo(g:ContractPlan,row:Pick<Contract,'id'|'names'>){
+  const ref=guildDraft(g);
+  return !!ref&&(!ref.title||row.names.includes(ref.title))&&
+    (ref.keys.size===0||ref.keys.size===1&&ref.keys.has(row.id));
+}
 function quotedContract(g:ContractGoal) {
   const m=/^(?:(?:完成|交付|接取|领取|执行|承接)\s*)?(?:(?:公会(?:生活)?|试炼塔?)?委托)\s*(?:「([^」\r\n]{2,64})」|《([^》\r\n]{2,64})》|“([^”\r\n]{2,64})”)/u.exec(normZh(g.text.trim()));
   return m && (m[1]??m[2]??m[3]).trim();

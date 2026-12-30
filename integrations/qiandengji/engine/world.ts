@@ -53,7 +53,7 @@ import { QiandengjiBridge } from './bridge.ts';
 import {publicDenial,sameBreak} from './public-structure.ts';
 import { NativeRpgState } from './native-rpg.ts';
 import {GuildEvidence} from './guild-evidence.ts';
-import {duplicateContractAdvice, guildContractGoal, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
+import {duplicateContractAdvice, guildContractGoal, guildDraft, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
 import {ChatPolicyState} from './chat-policy.ts';
 import { isProtectedCatch } from './catch-policy.ts';
 import { ProtectionReads } from './protection-reads.ts';
@@ -747,7 +747,7 @@ protected readonly trialSearch = new TrialSearchState();
     return rejection&&goal.slot ? rejection+' 暂缓写 {"pause":'+goal.slot+'}，不要重复撤销。' : rejection;
   }
   protected extensionGoalIdentity(goal:ContractGoal){
-    return guildContractGoal(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
+    return guildContractGoal(goal)||guildDraft(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
   }
   private projectParked(task:string,run:string,world:string,now:number){
     const scope=attemptScope(world,'contract',task,run);
@@ -882,7 +882,7 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[]){
     const owner=matchingContractSlot(goal,others);
     if(owner)return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+'，请核对后 revise，勿重复 add。';
-    if(!guildContractGoal(goal)&&!unboundContractTitle(goal))return null;
+    if(!guildContractGoal(goal)&&!guildDraft(goal)&&!unboundContractTitle(goal))return null;
     const progress=this.progressHere();
     return progress?progress.contractAdmission(goal):'未连接到原世界，无法核实本人在办委托。';
   }
@@ -893,7 +893,7 @@ protected readonly trialSearch = new TrialSearchState();
       const owner=matchingContractSlot(goal,this.goalTable().list);
       if(owner)return '该草稿未绑定，不能确认进度或交付。核对原槽 #'+owner.slot+' v'+(owner.revision??1)+'。';
     }
-    if(!progress&&guildContractGoal(goal))return '未连接到原世界，无法核实本人委托交付。';
+    if(!progress&&(guildContractGoal(goal)||guildDraft(goal)))return '未连接到原世界，无法核实本人委托交付。';
     const trial=progress?this.trialSearch.facts(now):new TrialSearchState().facts(now);
     return this.rpgProgress?.rejection(goal,action,trial,milestone,evidenceScope,now,checkpoint)??null;
   }

@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {GuildContracts, duplicateContractAdvice, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
+import {GuildContracts, duplicateContractAdvice, guildDraft, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
 import {RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
@@ -340,6 +340,67 @@ it('never equates titles across private jobs, independent builds, conflicting ID
   expect(r.contractAdmission(other,1800)).toBeNull();
 });
 
+const job={...item,itemId:'contract:tm_fixture',sourceId:'tm_fixture',title:'城镇巡查 · 2/2 灯台检查'};
+const plan={slot:4,revision:3,text:'灯台检查委托推进：观察山地，不靠村庄垫柱达标。',status:'blocked'};
+const short={...plan,slot:2,target:job.sourceId,text:plan.text+'完成后/mycli guild claim领取奖励。'};
+it('links shorthand only for planning, never treating the stage label or a claim command as completion',()=>{
+  const {r,feed}=fixture(); feed(page([job]),1500);
+  const verified={...plan,target:job.itemId,restartAttempt:true};
+  const key=r.scope(verified,none,1600);
+  expect(key).toMatch(/^contract:/);
+  expect(r.contractAdmission(verified,1600)).toBeNull();
+  for(const draft of [plan,short,{...short,text:'查验后 /mycli guild claim'}]){
+    expect(r.contractPlanKey(draft,1600)).toBe(key);
+    expect(r.contractIdentity(draft,1600)).toBeUndefined();
+    expect(r.scope({...draft,restartAttempt:true},none,1600)).toBeUndefined();
+    expect(r.contractAdmission(draft,1600)).toContain(job.itemId);
+    expect(r.rejection(draft,'milestone',none,'已到 2/2',undefined,1600)).toBeTruthy();
+    expect(r.rejection(draft,'done',none,undefined,undefined,1600)).toBeTruthy();
+    expect(r.contractReminder([draft],1600)).toContain('#'+draft.slot+' v3');
+    expect(r.contractReminder([draft],1600)).not.toContain('缺这项');
+  }
+  expect(r.rejection(verified,'done',none,undefined,key,1600)).toBeTruthy();
+  expect(r.contractReminder([plan,short],1600)).toContain('多条');
+  expect(r.contractReminder([{...verified,evidenceScope:key},short],1600)??'').not.toContain('草稿');
+});
+it('sends a canonical add back to the blocked source slot but permits a checked revision',()=>{
+  const {r,feed}=fixture(),now=Date.now();
+  feed(page([job]),now-10);
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  engine.progressHere=()=>r;
+  engine.rpgProgress=r;
+  const bound={text:'领取并完成公会委托',target:job.itemId};
+  expect(engine.extensionGoalIdentity(short)).toMatch(/^contract:/);
+  expect(engine.extensionGoalIdentity(bound)).toBe(engine.extensionGoalIdentity(short));
+  expect(engine.extensionGoalAdmission(short,[])).toContain(job.itemId);
+  expect(engine.extensionGoalAdmission({...bound,restartAttempt:true},[])).toBeNull();
+  engine.progressHere=()=>undefined;
+  expect(engine.extensionGoalRejection(short,'done')).toContain('未连接');
+});
+it('requires a current personal source and matching IDs to locate an old unbound slot',()=>{
+  const {r,feed}=fixture();
+  feed(page([job]),1400,other);
+  expect(r.contractPlanKey(short,1500)).toBeUndefined();
+  feed(page([job]),1600);
+  for(const draft of [{...short,target:'tm_other'},{...short,text:short.text+' tm_other'},
+    {...short,text:'灯台检查二期委托推进：实测'}]){
+    expect(r.contractPlanKey(draft,1700)).toBeUndefined();
+    expect(r.contractAdmission(draft,1700)).not.toContain(job.itemId);
+  }
+  expect(r.contractPlanKey(short,1700)).toBeTruthy();
+  expect(r.contractPlanKey(short,124000)).toBeUndefined();
+  expect(r.rejection(short,'done',none,undefined,undefined,124000)).toBeTruthy();
+  r.bind('minecraft:the_nether');
+  expect(r.contractPlanKey(short,1700)).toBeUndefined();
+});
+it('excludes personal, villager and construction plans from source aliasing',()=>{
+  for(const draft of [{...plan,kind:'build'},{...plan,projectId:'demo'},{...short,siteId:'test'},
+    {...plan,text:'灯台检查委托推进：玩家委托'},{...plan,text:'村民委托推进：灯台检查'},
+    {...plan,text:'私人委托推进：灯台检查'},{...plan,text:'灯台检查委托推进：@someone'},
+    {...plan,text:'灯台检查：去村庄问路'},{...plan,target:'vq_job'},{...plan,target:'minecraft:lantern'}]){
+    expect(guildDraft(draft)).toBeUndefined();
+  }
+});
 it('keeps unbound wait variants linked to just the same board, exercise and floor without claiming participation',()=>{
   const bound={slot:3,revision:7,text:'试炼塔第2层结伴练习共同过关委托，需两位队员一起通关第2层',
     kind:'guild',target:'contract:tm_companion_trial',evidenceScope:'contract:'+'c'.repeat(64)};
