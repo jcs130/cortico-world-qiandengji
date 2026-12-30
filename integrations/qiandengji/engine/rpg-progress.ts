@@ -4,10 +4,11 @@ import {createHash} from 'node:crypto';
 import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedShelterStatus } from './server-query.ts';
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
+import { TrialWallet } from './trial-wallet.ts';
 import { GuildContracts, guildContractGoal, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
 
 type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:unknown;evidence?:unknown};
-type Goal={kind?:string|null;text:string;target?:string|null;at?:number;restartAttempt?:boolean;
+type Goal={kind?:string|null;text:string;target?:string|null;at?:number;revisionStartedAt?:number;restartAttempt?:boolean;
   evidenceScope?:string;plan?:{steps:readonly TrialChecklistStep[]}};
 type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null;evidenceScope?:string})[]};
 type ContractSlot=ContractGoal & {plan?:{steps:readonly {state?:string;judgment?:string|null;blocker?:unknown;dependsOn?:unknown}[]};slot:number;revision?:number;status?:string;blockerReason?:string|null;recheckHold?:boolean};
@@ -164,6 +165,12 @@ function claimsDungeonDelivery(text:string|undefined|null){
     return /(?:交付|提交|完成|交了|交完)(?:了|本次|该|这个|本场|当前|遗迹|的|\s)*(?:副本|地下城|地牢)(?:的|\s)*委托|(?:副本|地下城|地牢)(?:的|\s)*委托(?:已|已被|已成功|\s)*(?:交付|提交|完成)/u.test(part);
   });
 }
+// Natural practice titles often omit the tower suffix. Require a tower-specific
+// intent, not a substring of a vanilla trial chamber, key, spawner or errand.
+function towerPractice(text:string){
+  const title=text.replace(/(?:非|不(?:是|含|包括|包含)|排除)\s*试炼|试炼(?:密室|钥匙|刷怪笼|之地)/gu,'');
+  return /(?:单人|单刷|独自|普通(?:难度)?|末日(?:难度)?|冲层|清层|通关|挑战)\s*试炼|试炼\s*(?:单人练习|单刷|冲层|清层|第\s*[一二三四五六七八九十\d]+\s*层)/u.test(title);
+}
 function goalKind(goal:Goal):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
   // A trial can be a condition of a contract. A floor receipt is never
@@ -183,8 +190,26 @@ function goalKind(goal:Goal):Kind|undefined{
   if(/村民委托|村庄委托|\bvq_/.test(value))return 'village';
   if(/玩家委托|托管委托|\bcommission\b|\bpc_[a-z0-9]+\b/.test(value))return 'commission';
   if(/(?:打通|通关|完成|打完).{0,12}副本|副本.{0,24}(?:打通|通关|领奖|领取奖励)|\bdungeon\b/.test(value))return 'dungeon';
-  if(goal.kind==='trial')return 'trial';
+  if(goal.kind==='trial'||goal.evidenceScope?.startsWith('trial:'))return 'trial';
   if(/主线任务|主线第|\bmainline\b|\bstory:|\bact\d+_/.test(value))return 'main';
+  if(towerPractice(included))return 'trial';
+}
+
+// A string in a judgment can require a stronger check, never supply proof.
+// Re-read earlier judgments at closure so a restored self-assessment cannot
+// stand in for receiving a reward. Distinguish inquiries and negatives.
+function trialRewardClaim(text:string){
+  return text.split(/[，,。；;\n]/u).some(part=>{
+    const words=part.replace(/(?:未|尚未|没有|无需|能否|是否)(?:领取|领到|获得|新增|发放)(?:本层|本次)?(?:奖励|金币)|(?:奖励|金币)(?:未到账|未发放|未领取|是否到账)/gu,'');
+    return /领奖|领赏|(?:领取|已领|领到|收到|获得|拿到|发放|已发|存入|入账).{0,10}(?:奖励|金币)|(?:奖励|金币).{0,10}(?:已领|领取成功|领到|到账|发放|已发|发进|入账|入箱|存进|存入|到手)|\b(?:rewardClaimed|credited|coinsConfirmed)\s*[:=]\s*true\b/iu.test(words);
+  });
+}
+const rewardIssue='未确认奖励领取。通关与入账分开核对。daily_limit 表示该层没有新增奖励。金币只按本人同场同层结算记「第N层金币到账M枚」，不证明物品入箱，勿重打或重领。';
+function requestedTrialDifficulty(title:string){
+  // Respect an explicit change of plan. A prior difficulty isn't the new one.
+  const current=title.split(/改为|改成|切换到/u).pop()!;
+  if(/普通(?:难度)?试炼/u.test(current))return 'normal';
+  if(/末日(?:难度)?试炼/u.test(current))return 'apocalypse';
 }
 
 // The plan and the receipt can spell the same floor differently. Convert
@@ -237,7 +262,9 @@ export class RpgProgress {
   private contracts=new GuildContracts();
   // Cleared floors are historical evidence. Never project a past room as
   // currently occupied, or infer earlier clears from the current floor.
-  private trialProof?:{scope:string;revision:number;reached:number;at:number;cleared:Map<number,number>;settled?:boolean;win?:Progress};
+  private wallet=new TrialWallet();
+  private trialProof?:{scope:string;revision:number;reached:number;at:number;cleared:Map<number,number>;
+    coins:Map<number,{amount:number;at:number}>;settled?:boolean;win?:Progress};
   // An arena teleport clears room state. A matching personal settlement is
   // still usable by its *already bound* goal, never for a new attempt.
   private settleTrial(text:string,username:string,now:number){
@@ -267,9 +294,29 @@ export class RpgProgress {
     const old=this.trialProof;
     if(old&&(old.at>sample.observedAtMs||old.scope===scope&&(old.settled||old.revision>sample.revision)))return;
     const cleared=old?.scope===scope?old.cleared:new Map<number,number>();
-    if(sample.floorCleared&&sample.remainingMobs===0)cleared.set(sample.floor,sample.observedAtMs);
-    else if(sample.remainingMobs!==null&&sample.remainingMobs>0)cleared.delete(sample.floor);
-    this.trialProof={scope,revision:sample.revision,reached:sample.floor,at:sample.observedAtMs,cleared};
+    const coins=old?.scope===scope?old.coins:new Map<number,{amount:number;at:number}>();
+    if(sample.floorCleared&&sample.remainingMobs===0){
+      cleared.set(sample.floor,sample.observedAtMs);
+      const payment=this.wallet.confirm(sample.run,sample.floor,sample.revision,sample.observedAtMs);
+      if(payment)coins.set(sample.floor,payment);
+    }else if(sample.remainingMobs!==null&&sample.remainingMobs>0){
+      cleared.delete(sample.floor);
+      coins.delete(sample.floor);
+    }
+    this.trialProof={scope,revision:sample.revision,reached:sample.floor,at:sample.observedAtMs,cleared,coins};
+  }
+  // Only a coin-only checkpoint can use this evidence. In particular, do not
+  // consume a wallet line as approval for an item, team, kill, or full run.
+  private paidCheckpoint(goal:Goal,binding:string|undefined,step:GoalCheckpoint,now:number){
+    const proof=this.trialProof;
+    if(!proof||proof.scope!==binding||goal.at===undefined)return false;
+    const claim=/^第\s*([1-9]\d{0,2})\s*层\s*(?:本人)?(?:金币(?:到账|入账)\s*([1-9]\d{0,8})\s*枚|(?:收到|获得)了?\s*([1-9]\d{0,8})\s*枚?金币)[。.]?$/u.exec(trialOrdinals(step.claim.trim()));
+    if(!claim)return false;
+    const floor=Number(claim[1]),amount=Number(claim[2]??claim[3]),receipt=proof.coins.get(floor);
+    const since=Math.max(goal.at,goal.revisionStartedAt??0);
+    if(!receipt||receipt.at<since||receipt.at>now||now-receipt.at>=600000||receipt.amount!==amount)return false;
+    return [step.do,step.judgment].every(v=>!v||/^(?:核对|确认|查验)?(?:本人)?(?:第\s*\d+\s*层)?金币(?:到账|入账|回执|结算)(?:\s*\d+\s*枚)?[。.]?$/u.test(v)
+      &&Number(v.match(/第\s*(\d+)/u)?.[1]??floor)===floor&&Number(v.match(/(\d+)\s*枚/u)?.[1]??amount)===amount);
   }
   // Point to a pending checkpoint only when the same admission path would
   // accept the scoped floor receipt. Never advance a goal or credit loot here.
@@ -386,7 +433,7 @@ export class RpgProgress {
   private world='';
   private site?:{checkedAt:number;at:number[];allowed:boolean;reason:string|null};
   private supply?:{at:number;category:string;materials:string[]};
-  reset(){this.survey=undefined;this.trialProof=undefined;this.contracts=new GuildContracts();this.receipts=new ContractReceipts();this.subject=undefined;this.records.clear();this.journalPage=undefined;this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
+  reset(){this.survey=undefined;this.trialProof=undefined;this.wallet=new TrialWallet();this.contracts=new GuildContracts();this.receipts=new ContractReceipts();this.subject=undefined;this.records.clear();this.journalPage=undefined;this.sequence.clear();this.visits.clear();this.site=undefined;this.supply=undefined;this.world='';}
   bind(world:string){
     if(world!==this.world){this.reset();this.world=world;}
   }
@@ -413,6 +460,7 @@ export class RpgProgress {
     if(!this.world||!uuid||!username||text.length>65536)return;
     if(this.subject&&this.subject!==uuid){const world=this.world;this.reset();this.bind(world);}
     this.subject=uuid;
+    if(text.startsWith('MC_DUNGEON_LOOT ')){this.wallet.observe(text,username,now);return;}
     const supply=this.receipts.supplyDelivery(text,uuid,this.world,now);
     if(supply)onSupply?.(supply);
     const receipt=/^MC_(GUILD|JOURNAL)_RECEIPT (\{[^\r\n]*\})$/u.exec(text);
@@ -434,7 +482,10 @@ export class RpgProgress {
       return;
     }
     if(text.startsWith('MC_TRIAL_RESULT '))this.settleTrial(text,username,now);
-    if(text.startsWith('MC_DUNGEON_START ')&&text.split(/\s+/u).includes('recipient='+username))this.trialProof=undefined;
+    if(text.startsWith('MC_DUNGEON_START ')&&text.split(/\s+/u).includes('recipient='+username)){
+      this.trialProof=undefined;
+      this.wallet=new TrialWallet();
+    }
     if(!text.startsWith('MC_')||text.startsWith('MC_GUILD_DELIVERY ')){
       this.receipts.supplyNotice(text,now);
       const delivered=this.contracts.notice(text,now,uuid,this.world);
@@ -900,6 +951,10 @@ export class RpgProgress {
     // A result can verify the original goal, never enroll a revised one.
     if(row.kind==='trial'&&(staleDungeonTarget(goal)||!['active','floor_clear'].includes(row.phase)
       ||goal.restartAttempt&&(goal.target!=='trial_tower'||trial.source!=='MC_TRIAL_STATE')))return;
+    if(row.kind==='trial'){
+      const difficulty=requestedTrialDifficulty(goal.text);
+      if(difficulty&&(!('run' in trial)||trial.runDifficulty!==difficulty))return;
+    }
     // The host also calls this hook when merely reading an old board.
     if(guildExamTarget(goal)&&(!row.liveExam||!row.startedAt||goal.at!==undefined&&goal.at<row.startedAt))return;
     return attemptScope(this.world,row.kind,row.id,row.runId);
@@ -924,6 +979,20 @@ export class RpgProgress {
         :/(?:共同|组队|同场).{0,12}(?:通关|通过).{0,8}(?:试炼|一层)|救起倒地队友|协作凭证|交卷拿证|\b(?:party_clear|rescue)\b/u.test(checkpoint?.do??milestone??''))
       &&pendingTeam)return teamworkHint(pendingTeam);
     if(!kind)return null;
+    // Before the early exit for non-terminal milestones. Neither an intermission
+    // nor a previous daily payout means that this particular attempt paid again.
+    if(kind==='trial'&&action==='done'){
+      if(trialRewardClaim(goal.text))return rewardIssue;
+      for(const step of goal.plan?.steps??[]){
+        if(step.state==='skipped')continue;
+        const note=obj(step.evidence)&&typeof step.evidence.note==='string'?step.evidence.note:'';
+        if([step.do,step.judgment,note].some(t=>t&&trialRewardClaim(t))&&
+          !this.paidCheckpoint(goal,binding,{do:step.do,judgment:step.judgment??null,claim:note},now))return rewardIssue;
+      }
+    }
+    const rewardStep=kind==='trial'&&action==='milestone'&&
+      [milestone,checkpoint?.do,checkpoint?.judgment,checkpoint?.claim].some(t=>t&&trialRewardClaim(t));
+    if(rewardStep&&(!checkpoint||!this.paidCheckpoint(goal,binding,checkpoint,now)))return rewardIssue;
     if(kind==='trial'&&action==='done'&&!binding){
       const steps=localTrialChecklist(goal);
       // Core still applies goalPlanDoneIssue and rechecks mechanical probes.
@@ -998,8 +1067,11 @@ export class RpgProgress {
     if(kind==='trial'){
       const repair=trialRepair(this.world,goal,binding,row);
       if(repair)return repair;
+      const difficulty=requestedTrialDifficulty(goal.text);
+      if(difficulty&&(!('run' in trial)||!trial.fresh||!trial.run||trial.run!==row?.runId||trial.runDifficulty!==difficulty))
+        return '本场实际难度与目标不符或尚未确认。查 mc_query trial.status 的 globalDifficulty，selectedDifficulty 只影响下次开场。按实际场次修订目标，勿重复开场。';
+      if(rewardStep)return null;
       if(/击败|击杀|打败|亲手|补刀|单杀/u.test(claim))return reject('本层回执不证明个人击杀归属。仅清场可按真实条件修订原步骤');
-      if(/领奖|领取奖励|奖励已领取|已领.*奖励/u.test(claim)&&row?.reward!=='claimed')return reject('未确认奖励领取');
       const floor=requested[0],at=proof?.cleared.get(floor);
       if(floorClaim&&(requested.some(n=>n!==floor)||/[一二三四五六七八九十]\s*[-~～至到]\s*[一二三四五六七八九十]+\s*层/u.test(claim)||/\d+\s*[-~～至到]\s*\d+\s*层/u.test(claim)))
         return '单层回执无法验收跨层清场。用 '+trialRevision+'。'+floorPlan;

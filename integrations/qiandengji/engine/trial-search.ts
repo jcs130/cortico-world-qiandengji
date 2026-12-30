@@ -21,7 +21,7 @@ function floorParty(value:Record<string,unknown>,floor:number){
 export class TrialSearchState {
   private current: {key:string;remaining:number;observedAtMs:number;expiresAtMs:number} | undefined;
   private progress: {source:string;run:string|null;revision:number|null;participant:boolean;active:boolean;
-    canStart?:boolean;worldKey?:string;party?:ReturnType<typeof floorParty>;
+    canStart?:boolean;worldKey?:string;party?:ReturnType<typeof floorParty>;runDifficulty?:string;
     floor:number;remainingMobs:number|null;floorCleared:boolean;observedAtMs:number;
     guidance?:Record<string,unknown>;terminal?:{status:string;outcome:string;reason:string|null}} | undefined;
   private epoch=0;
@@ -147,7 +147,7 @@ export class TrialSearchState {
         ||!['true','false'].includes(fields.participant)||!['true','false'].includes(fields.globalActive))return;
       this.record({recipient:username,active:fields.globalActive==='true',participant:fields.participant==='true',
         floor:Number(fields.selfFloor),globalFloor:Number(fields.globalFloor),remainingMobs:Number(fields.remainingMobs),globalState:fields.globalState,
-        run:fields.run,revision:fields.revision},'MC_DUNGEON status',now);return;
+        run:fields.run,revision:fields.revision,globalDifficulty:fields.globalDifficulty},'MC_DUNGEON status',now);return;
     }
     // The native self/global distinction is mandatory. A global count alone
     // cannot enlist this player or resurrect a previous challenge.
@@ -211,7 +211,11 @@ export class TrialSearchState {
       &&(native.state===undefined||native.state==='cleared')
       &&(native.globalState===undefined||native.globalState==='cleared');
     this.transit=undefined;
+    // selectedDifficulty is the preference for the NEXT start, not evidence for this room.
+    const difficulty=native.globalDifficulty;
     this.progress={source,run,revision,participant:native.participant===true,active:native.active===true,
+      ...(run&&revision!==null&&native.participant===true&&native.active===true
+        &&typeof difficulty==='string'&&/^[a-z_]{1,32}$/u.test(difficulty)?{runDifficulty:difficulty}:{}),
       party:source==='MC_TRIAL_STATE'?floorParty(native,floor):undefined,
       canStart:typeof native.canStart==='boolean'?native.canStart:undefined,
       worldKey:typeof native.worldKey==='string'?native.worldKey:undefined,
