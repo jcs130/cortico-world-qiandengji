@@ -18,6 +18,13 @@ export const guildContractReleased=(text:string)=>text==='当前没有在办的�
   /^已放弃(?:(?:公会)?委托|「[^」\r\n]+」(?:，本次进度清零；可重新接单。|。)$)/u.test(text);
 // Both the status query and live contract tracking see this legacy system
 // line. It has no run id, recipient or settlement, even when progress == target.
+export function guildTaskProgress(text:string){
+  const match=/^正在进行：([^\[\]\p{C}\p{Zl}\p{Zp}]{1,128}) \[(\d{1,9})\/([1-9]\d{0,8})\](；可交付领取)?$/u.exec(text);
+  if(!match||!match[1].trim())return;
+  const progress=Number(match[2]),target=Number(match[3]);
+  if(progress<=target&&(!match[4]||progress===target))return {title:match[1],progress,target};
+}
+
 export function guildLifeProgress(text:string){
   const match=/^公会生活委托：[\p{L}\p{N}·]{1,40}「([^「」\p{C}\p{Zl}\p{Zp}]{1,128})」 (\d{1,9})\/([1-9]\d{0,8})$/u.exec(text);
   if(!match || !match[1].trim())return;

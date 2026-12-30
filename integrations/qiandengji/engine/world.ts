@@ -1382,6 +1382,16 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return lead?{...replay,text:replay.text+' '+lead}:replay;
   }
   protected extensionCommandAdmission(command: string) {
+    if(/^\/mycli\s+guild\s+claim(?:\s+--(?:verbose|json))*$/iu.test(command.trim())){
+      const view=this.housingViewer();
+      const due=view&&this.rpgProgress?.guildSupply?.(view.ownerUuid,view.worldKey);
+      if(due){
+        // The SDK omits unconfirmed rows. A previous 6/6 may predate a meal.
+        const row=this.materialReservations().find((v:{item:string;carried:number})=>v.item===due.item);
+        if(row&&row.carried<due.need)
+          return '未发交付：随身 '+due.item+' '+row.carried+'/'+due.need+'，还缺 '+(due.need-row.carried)+'。先补足并另留口粮，数量未变勿重试。';
+      }
+    }
     if(/^\/mycli\s+guild\s+accept(?:\s|$)/iu.test(command.trim())){
       const rpg=this.progressHere();
       const hold=rpg?.enrollmentHold?.(this.goalTable().list,Date.now());
@@ -1403,7 +1413,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const viewer=this.housingViewer();
     const held=viewer&&this.housing?.engineering?.parkedBrief?.(viewer,
       (task,run)=>this.projectParked(task,run,viewer.worldKey,Date.now()));
-    return !held&&viewer ? this.housing?.engineering?.materialNeeds?.(viewer) ?? [] : [];
+    const site=!held&&viewer ? this.housing?.engineering?.materialNeeds?.(viewer) ?? [] : [];
+    const due=viewer&&this.rpgProgress?.guildSupply?.(viewer.ownerUuid,viewer.worldKey);
+    return due?[...site,due]:site;
   }
   protected extensionMaterialStock() {
     const view=this.housingViewer();
@@ -2603,7 +2615,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.diag.write({lane:'link',event:'trial-clear-probe-unavailable',msg:'Awaiting a personal floor receipt'});
     });
     this.guildEvidence?.observe(text);
-    if(!text.startsWith('MC_')&&/^(?:\{|已接公会委托|已放弃|当前没有在办|正在进行：|阶段已交付|公会生活委托|委托交付成功|\[委托\])/u.test(text)){
+    if(!text.startsWith('MC_')&&/^(?:\{|已接公会委托|已放弃|当前没有在办|正在进行：|阶段已交付|公会生活委托|委托交付成功|db_\d{8}_supply_bread |\[委托\])/u.test(text)){
       const bot=this.bridge?.bot;
       this.progressHere()?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
       if(text.startsWith('{"type":"MC_MARKET_STATUS"'))this.markSurveyCheckpoint();

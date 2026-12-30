@@ -1,4 +1,5 @@
 import {it,expect} from 'vitest';
+import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
 import {RpgProgress,attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 import {QIANDENGJI_SERVER_QUERIES} from '../integrations/qiandengji/engine/server-query.ts';
@@ -17,6 +18,73 @@ const fixture=()=>{
   const reason=(at=9200,c=goal,key=scope)=>r.rejection(c,'done',trial,undefined,key,at);
   return {r,feed,reason};
 };
+const supplyId='db_20260901_supply_bread';
+const packet={contractId:supplyId,state:'active',taskKey:'contract:'+supplyId+':'+run,goalCompleted:false};
+const accept='已接公会委托：补给测试。公会补给箱还有 0 个面包；交付 6 个。；完成后用 /mycli guild claim 领取声望与箱中物资。';
+const board=supplyId+' 补给测试 · 公会补给箱还有 0 个面包；交付 6 个。 · 声望+7 / 绿宝石×2 [本人在办]';
+const counter='正在进行：补给测试 [5/6]';
+it('reserves the delivery total, never the empty box count or historical progress',()=>{
+  const {r,feed,reason}=fixture();
+  feed(wire(live,packet));
+  expect(r.guildSupply(me,world,9100)).toBeUndefined();
+  feed(accept,9101);
+  expect(r.guildSupply(me,world,9200)).toEqual({item:'bread',need:6});
+  expect(r.guildSupply(other,world,9200)).toBeUndefined();
+  expect(r.guildSupply(me,'minecraft:elsewhere',9200)).toBeUndefined();
+  feed(counter.replace('5/6','6/6')+'；可交付领取',10000);
+  expect(reason(10100)).toBeTruthy();
+  expect(r.guildSupply(me,world,10100)).toEqual({item:'bread',need:6});
+  expect(r.guildSupply(me,world,130001)).toBeUndefined();
+  feed(wire(live,{...packet,sequence:3,state:'completed',goalCompleted:true,observedAt:10200}),10300);
+  expect(r.guildSupply(me,world,10300)).toBeUndefined();
+});
+it('does not reserve from an unrelated, expired, fabricated or replayed supply event',()=>{
+  for(const bad of [{playerUuid:other},{sessionId:'x'},{scope:'other'},{readOnly:true},{storageUncertain:true},
+     {sequence:0},{committed:false},{goalCompleted:true},{worldKey:'elsewhere'},{taskKey:'contract:'+id+':'+run}]){
+    const {feed,r}=fixture();
+    feed(wire(live,{...packet,...bad}));
+    feed(accept);
+    expect(r.guildSupply(me,world,9200)).toBeUndefined();
+  }
+  const {feed,r}=fixture();
+  feed(wire(live,packet));feed(accept,12200);
+  expect(r.guildSupply(me,world,12200)).toBeUndefined();
+  feed(wire(live,packet),12201);feed(accept,12202);
+  expect(r.guildSupply(me,world,12203)).toBeUndefined();
+});
+it('reacquires after reconnect only on a matching current personal board row and live status',()=>{
+  for(const bad of [board.replace('本人在办','available'), board.replace('测试','其他'), board.replace('6 个','8 个'),
+      board.replace('面包','苹果'),board+' 假', '<Someone> '+board]){
+    const {r,feed}=fixture();
+    feed(counter);feed(bad,9101);
+    expect(r.guildSupply(me,world,9102)).toBeUndefined();
+  }
+  for(const reset of ['当前没有在办的委托。','委托交付成功！声望 +7，绿宝石 ×2及额外奖励已存入个人试炼箱。',
+    '已接公会委托：别的任务。','正在进行：新任务 [0/6]','已放弃委托']){
+    const {r,feed}=fixture();
+    feed(board);
+    expect(r.guildSupply(me,world,9101)).toBeUndefined();
+    feed(counter,9102);feed(board,9103);
+    expect(r.guildSupply(me,world,9104)).toEqual({item:'bread',need:6});
+    feed(reset,9105);
+    expect(r.guildSupply(me,world,9106)).toBeUndefined();
+  }
+});
+it('checks the fresh backpack again before claim and never treats inventory as delivery',()=>{
+  let carried:number|undefined=5;
+  const w=Object.assign(Object.create(QiandengjiEngine.prototype),{
+    housingViewer:()=>({ownerUuid:me,worldKey:world}),rpgProgress:{guildSupply:()=>({item:'bread',need:6})},
+    materialReservations:()=>carried===undefined?[]:[{item:'bread',required:9,carried}],
+    circuitAdmission:()=>null,checkStore:()=>null,
+  });
+  expect(w.extensionMaterialNeeds()).toEqual([{item:'bread',need:6}]);
+  expect(w.extensionCommandAdmission('/mycli guild claim')).toContain('5/6');
+  expect(w.extensionCommandAdmission('/mycli guild status')).toBeFalsy();
+  carried=6;
+  expect(w.extensionCommandAdmission('/mycli guild claim')).toBeFalsy();
+  carried=undefined;
+  expect(w.extensionCommandAdmission('/mycli guild claim')).toBeFalsy();
+});
 it('binds a durable receipt to the old target spelling only for the exact owner, scope, run and world',()=>{
   const {r,feed,reason}=fixture();
   expect(reason()).toBeTruthy();

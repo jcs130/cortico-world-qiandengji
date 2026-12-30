@@ -1,4 +1,4 @@
-import { guildLifeProgress } from './guild-contracts.ts';
+import { guildLifeProgress, guildTaskProgress } from './guild-contracts.ts';
 import { contractReceipt, receiptRequest } from './contract-receipt.ts';
 import type { ServerQueryDefinition } from 'agent-mc-world/extension';
 import { surveyReference } from './survey-reference.ts';
@@ -284,11 +284,8 @@ function guildRead(kind:'status'|'board'):ServerQueryDefinition {
       if(args.length||!username||text.length>4096||/[\n\r]/.test(text))return null;
       if(kind==='status'){
         if(text==='当前没有在办的委托。')return {ok:true,data:{active:false}};
-        const life=guildLifeProgress(text);
-        if(life)return {ok:true,data:life};
-        const progress=/^正在进行：([^\[\]]{1,128}) \[(\d{1,9})\/([1-9]\d{0,8})\]$/u.exec(text);
-        if(progress&&Number(progress[2])<=Number(progress[3]))return {ok:true,data:{
-          title:progress[1],progress:Number(progress[2]),target:Number(progress[3])}};
+        const progress=guildLifeProgress(text)??guildTaskProgress(text);
+        if(progress)return {ok:true,data:progress};
       }
       if(!text.startsWith('{'))return null;
       let row:unknown;
