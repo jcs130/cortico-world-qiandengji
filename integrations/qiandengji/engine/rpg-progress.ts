@@ -1,4 +1,4 @@
-import { ContractReceipts } from './contract-receipt.ts';
+import { ContractReceipts, type SupplyDelivery } from './contract-receipt.ts';
 import {approachPortal,checkPortalBlock,returnPortal,surveyReference} from './survey-reference.ts';
 import {createHash} from 'node:crypto';
 import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedShelterStatus } from './server-query.ts';
@@ -409,10 +409,12 @@ export class RpgProgress {
     if(this.records.size>=24)this.records.delete(this.records.keys().next().value!);
     this.records.set(key,row);
   }
-  observe(text:string,username:string,uuid:string|undefined,now=Date.now()){
+  observe(text:string,username:string,uuid:string|undefined,now=Date.now(),onSupply?:(delivery:SupplyDelivery)=>void){
     if(!this.world||!uuid||!username||text.length>65536)return;
     if(this.subject&&this.subject!==uuid){const world=this.world;this.reset();this.bind(world);}
     this.subject=uuid;
+    const supply=this.receipts.supplyDelivery(text,uuid,this.world,now);
+    if(supply)onSupply?.(supply);
     const receipt=/^MC_(GUILD|JOURNAL)_RECEIPT (\{[^\r\n]*\})$/u.exec(text);
     if(receipt){
       let row:unknown;

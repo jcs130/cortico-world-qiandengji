@@ -19,6 +19,8 @@ import { ContractRelease } from './contract-release.ts';
 import { VillageCommissions } from './village-commissions.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
+import { deliveredSupplyGoal } from './daily-supply.ts';
+import type { SupplyDelivery } from './contract-receipt.ts';
 import { checkPortalBlock } from './survey-reference.ts';
 import { TravelLandings } from './travel-points.ts';
 import { TrialSearchState } from './trial-search.ts';
@@ -2558,6 +2560,29 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.executor.blockCurrentFromServer('服务端拒绝拆除公共设施 ('+[x,y,z].join(',')+')。'+range+'停止同地收割或拆除，另选获准地点。');
     }
   }
+  private settleDeliveredSupply(proof:SupplyDelivery){
+    const bot=this.bridge?.bot;
+    if(!bot||!this.bridge?.connected||readWorldIdentity(bot).key!==proof.world||
+       (bot.player?.uuid??bot._client?.uuid)!==proof.owner)return;
+    const table=this.goalTable();
+    const goal=deliveredSupplyGoal(table.list,proof);
+    if(!goal)return;
+    const remaining=table.list.filter(g=>g!==goal);
+    // Use the same scoped, atomic checkpoint writer as mc_goal. Do not
+    // synthesize inventory samples, call done/drop or mark a step verified.
+    try{this.goalCheckpoints.save(this.goalCheckpointScope(),remaining);}
+    catch{
+      this.diag.write({lane:'link',event:'guild-checkpoint-failed',msg:'委托已交付，原计划保留。勿重交。'});
+      return;
+    }
+    table.list=remaining;
+    this.markGoalWrite();
+    this.emit('minecraft.event','#'+goal.slot+' 本人公会委托已交付面包×'+proof.amount+
+      '，备料计划已收起，未补记库存或实领奖励。无需重做。',false,{
+        trigger:'piggyback',meta:{channel:'system',replyEligibility:'system',
+          guildSettlement:{contract:proof.id,scope:goal.evidenceScope,slot:goal.slot,revision:goal.revision??1,
+            at:proof.at,amount:proof.amount,steps:goal.plan.steps.map(step=>step.state)}}},'server-extension');
+  }
   protected override extensionServerFeedback(text: string): void {
     if(text.startsWith('MC_CLI_HELP ')){
       this.repairStock('help',text);
@@ -2629,7 +2654,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (text.startsWith('MC_')) {
       const bot=this.bridge?.bot;
       const progress=this.progressHere();
-      const page=progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
+      const page=progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid,Date.now(),
+        proof=>this.settleDeliveredSupply(proof));
       if(page)this.contractRelease?.journal(page.journal,page.at,this.housingViewer());
       if(page&&bot&&this.housing?.engineering?.onSelfJournal){
         const read=this.housing.engineering.onSelfJournal(page.journal,this.housingViewer());

@@ -32,13 +32,15 @@ export function contractReceipt(v:Packet) {
     state:state as 'completed'|'cancelled'|'unknown',ended:typeof v.endedAt==='number'?v.endedAt:undefined};
 }
 type Receipt=NonNullable<ReturnType<typeof contractReceipt>>;
+export type SupplyDelivery = { id:string; run:string; world:string; owner:string; at:number; amount:number };
 type Goal={text:string;target?:string|null;evidenceScope?:string;at?:number;restartAttempt?:boolean};
 export class ContractReceipts {
   private latest?:{session:string;seq:number};
   private proofs=new Map<string,Receipt>();
 
-  // A supply floor is deliberately separate from terminal proofs. The daily
-  // board is not a tm_* receipt and can neither bind nor settle a goal.
+  // The public board only supplies a floor. A personal commit and its
+  // immediately following delivery detail form a separate, one-use pair.
+  private delivery?:Omit<SupplyDelivery,'amount'> & {received:number};
   private pendingSupply?:number;
   private counter?:{title:string;target:number;at:number};
   private supply?:{title:string;need:number;at:number};
@@ -52,17 +54,37 @@ export class ContractReceipts {
   // Only the observed daily bread contract has this wire/text pair. Do
   // not guess item ids, quantities or spend permissions from other titles.
   supplyReceipt(v:Packet,owner:string,world:string,now:number){
+    this.delivery=undefined;
     const {contractId:id,runId:run,sessionId:session,sequence:seq,observedAt:at}=v;
     if(v.type!=='MC_GUILD_RECEIPT'||v.schemaVersion!==1||v.kind!=='guild_contract'||
        v.scope!=='self'||!uuid(owner)||v.playerUuid!==owner||v.subjectUuid!==undefined&&v.subjectUuid!==owner||
        !world||v.worldKey!==undefined&&v.worldKey!==world||!uuid(run)||!uuid(session)||!validTime(seq)||
        !validTime(at)||at>now+5000||now-at>30_000||v.readOnly!==false||v.historical!==undefined||
-       v.committed!==true||v.storageUncertain===true||typeof id!=='string'||!/^db_\d{8}_supply_bread$/u.test(id)||
+       v.committed!==true||v.storageUncertain!==undefined&&v.storageUncertain!==false||
+       !validTime(now)||typeof id!=='string'||!/^db_\d{8}_supply_bread$/u.test(id)||
        v.taskKey!=='contract:'+id+':'+run||this.latest&&(this.latest.session!==session||seq<=this.latest.seq))return;
     const active=v.state==='active'&&v.goalCompleted===false;
     if(!active&&!(v.state==='completed'&&v.goalCompleted===true))return;
     this.latest={session,seq};this.clearSupply();
     if(active)this.pendingSupply=now;
+    else this.delivery={id,run,world,owner,at,received:now};
+  }
+
+  // There is no owner/run field in the normal detail packet. It can
+  // narrow a personal commit but never identify a goal on its own.
+  supplyDelivery(text:string,owner:string,world:string,now:number):SupplyDelivery|undefined{
+    const pending=this.delivery;
+    if(!pending||!text.startsWith('MC_'))return;
+    this.delivery=undefined;
+    if(owner!==pending.owner||world!==pending.world||!validTime(now)||now<pending.received||
+       now-pending.received>2000||!text.startsWith('MC_GUILD_DELIVERY ')||text.length>8192)return;
+    let data:Packet;
+    try{data=JSON.parse(text.slice('MC_GUILD_DELIVERY '.length));}catch{return;}
+    if(!data||data.schemaVersion!==1||data.status!=='success'||data.category!=='supplies'||
+       data.item!=='minecraft:bread'||!validTime(data.amount)||data.amount>9999||
+       Object.keys(data).some(k=>!['schemaVersion','status','category','item','amount','boxes'].includes(k)))return;
+    const {id,run,at}=pending;
+    return {id,run,owner,world,at,amount:data.amount};
   }
 
   // Only authenticated system feedback from this login reaches this method.
