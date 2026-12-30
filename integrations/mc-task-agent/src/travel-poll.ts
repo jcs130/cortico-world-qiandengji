@@ -243,17 +243,19 @@ export function runningQueueSubscription(run:string,scope:{scope:string;realm?:s
 /** Older SDKs can retire a menu but cannot establish a safe alternative. */
 export function rotatedRead<T extends {text:string; failed?:boolean; terminalNoRetry?:true}>(
   menu:ObservationDisclosure, epoch:number, scope:string, args:Dict, sample:unknown,
-  idleEvidence:unknown, outcome:T,
+  idleEvidence:unknown, outcome:T, stableTools=false,
 ) {
   const rotation=menu.recordForTurn?.(epoch,scope,args,sample,idleEvidence)
     ?? (menu.record(epoch,scope,args,sample) ? 'yield' : 'normal');
   if (rotation==='normal') return;
   if (rotation==='alternative' && idleEvidence && !outcome.failed) {
     const {terminalNoRetry:_,...read}=outcome;
-    return {...read,text:outcome.text+'\n[现场] 同地复查无新增。观察已收起，身体空闲。可推进当前目标，需等新消息就 end_turn。'};
+    const pause = stableTools ? '勿重复查' : '观察已收起';
+    return {...read,text:outcome.text+'\n[现场] 同地复查无新增。'+pause+'，身体空闲。可推进当前目标，需等新消息就 end_turn。'};
   }
+  const pause = stableTools ? '不再重复查' : '观察暂收起最多 25 秒';
   return {...outcome,terminalNoRetry:true as const,text:outcome.text+
-    '\n[现场] 同地重复采样，观察暂收起最多 25 秒。按证据行动或结束本轮，新任务或新消息可提前恢复。'};
+    '\n[现场] 同地重复采样，'+pause+'。按证据行动或结束本轮，新任务或新消息可提前恢复。'};
 }
 
 

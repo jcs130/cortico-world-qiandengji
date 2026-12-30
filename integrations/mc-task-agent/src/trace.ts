@@ -11,6 +11,9 @@ type Row = Record<string, unknown>;
 type Feedback = { outcomeKind:string; code?:string; redundantPoll?:boolean; terminalNoRetry?:boolean };
 const hooks = client as {
   actionFeedback?(r:Reply): Feedback;
+  stableActionStateText?(q:unknown, readiness:unknown, options:{
+    observationPaused:boolean; outreachQuietUntil?:number; activePlan?:{stepCount:number}; continuingChoice?:string;
+  }): string|null;
   actionStateText?(q:unknown, readiness:unknown, at?:number, prefix?:string, active?:{stepCount:number}, menu?:{observationPaused?:boolean;continuingChoice?:string}): string|null;
   unavailableVoiceChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
   unavailableNoteChoices?(readiness:unknown, now?:number): {property:string;values:readonly string[]}|undefined;
@@ -23,14 +26,22 @@ export function requestStateText(facts?: {liveQueue?:unknown; readiness?:unknown
   return hooks.actionStateText?.(facts?.liveQueue, facts?.readiness, undefined, undefined, active,
     pauseRead || continuingChoice ? {observationPaused:pauseRead,continuingChoice} : undefined) ?? null;
 }
+/** A legacy SDK keeps its existing visibility callbacks, even if requested. */
+export const hasStableToolState = typeof hooks.stableActionStateText === 'function';
+
 /** An attached body can temporarily lose its location after respawn.
  * Never reuse the previous world's queue, or describe missing telemetry as idle. */
 export function requestBodyState(
   status:{connection?:{ready?:boolean}|null; facts?:{liveQueue?:unknown;readiness?:unknown}|null}|undefined,
-  pauseRead=false, active?:{stepCount:number}, continuingChoice?:string,
+  pauseRead=false, active?:{stepCount:number}, continuingChoice?:string, stable?:{outreachQuietUntil?:number},
 ) {
   if(status?.connection?.ready!==true)return '[STATE] busy_task=?\n连接或位置待同步，旧坐标和窗口不可用，等现场更新。';
-  return requestStateText(status.facts,pauseRead,active,continuingChoice) ?? '[STATE] busy_task=?\n任务队列待同步，不能据此判断空闲。';
+  const text = stable && hasStableToolState
+    ? hooks.stableActionStateText!(status.facts?.liveQueue, status.facts?.readiness, {
+        observationPaused:pauseRead, activePlan:active, continuingChoice, outreachQuietUntil:stable.outreachQuietUntil,
+      })
+    : requestStateText(status.facts,pauseRead,active,continuingChoice);
+  return text ?? '[STATE] busy_task=?\n任务队列待同步，不能据此判断空闲。';
 }
 /** Pause new playback only. Keep request-ID reads available while speaking. */
 export function voiceRestriction(facts: unknown, now=Date.now()) {

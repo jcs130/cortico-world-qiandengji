@@ -12,7 +12,7 @@ import { desktopGuide, desktopReceiptQuery, desktopResultTool, listReceipts } fr
 import { ToolHelpWindow, readToolHelp, acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy,
   resolvedPublicServerAddress, MinecraftTaskWorker, createMinecraftTaskAgentTool, MINECRAFT_TASK_AGENT_TOOL, type MinecraftAgentClient, minecraftCommunicationEvent, type Logger } from 'agent-mc-world/client';
 import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts, hostBodyEvent, legacyTicketError, workerPolicy, type HostBody, type MinecraftBodyBinding } from './host-body.ts';
-import { requestBodyState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, archivedMapOutcome, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerBoundary, workerOutcome, workerReadFeedback, connectionRefusal } from './trace.ts';
+import { requestBodyState, hasStableToolState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, archivedMapOutcome, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerBoundary, workerOutcome, workerReadFeedback, connectionRefusal } from './trace.ts';
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
@@ -246,6 +246,7 @@ const definition = (hostBody?: HostBody) => ({
       continuingChoice?: (facts: unknown) => string|undefined;
       turnId?: string;
       closingTurn?: Promise<void>;
+      stableTools: boolean;
       publicQuietUntil?: number;
       admission?: {id:string; at:number; generation:unknown; step:number; waiting:string};
       noteRefusal?: (at:number) => void;
@@ -747,6 +748,9 @@ const definition = (hostBody?: HostBody) => ({
         },
       }) : undefined;
       const instance: ActiveBody = { lease, body, scope: instanceScope, publicServerAddress, activeServerId, configPath, log, settings: settingsKey(cfg), serverPack, system1: Boolean(decisions),
+        // A hot prefix must survive transient playback, chat and read windows.
+        // The current body owns the advisory state and all dispatch checks.
+        stableTools: hasStableToolState && context.secret('CORTICO_MINECRAFT_STABLE_TOOLS')?.trim()==='1',
         combatDriver, worker, foreground, workerHost: worldHost, observations, noteBodyActivity, holdIdleWake, practice: Boolean(practice), recovery,
         continuingChoice(facts) {
           if (hostBody || idleHeld || worker?.activeTask() || instance !== active) return;
@@ -1079,7 +1083,8 @@ const definition = (hostBody?: HostBody) => ({
         const plan=origin && summary && summary.id===origin.id && summary.run===origin.run
           ? {stepCount:summary.stepCount} : undefined;
         return requestBodyState(status, active.observations.available() === false, plan,
-          plan ? undefined : active.continuingChoice?.(status.facts));
+          plan ? undefined : active.continuingChoice?.(status.facts),
+          active.stableTools ? {outreachQuietUntil:active.publicQuietUntil} : undefined);
       },
       traceIdentity() {
         const status = active?.body.status();
@@ -1218,10 +1223,10 @@ const definition = (hostBody?: HostBody) => ({
           ...(instance?.practice ? [practiceTool] : [])];
         const tools: ReturnType<World['tools']> = mounted.map(tool => ({
           ...tool,
-          ...(tool.name === 'mc_chat' ? {
+          ...(!instance?.stableTools && tool.name === 'mc_chat' ? {
             availableToModel: () => !instance || instance !== active || Date.now() >= (instance.publicQuietUntil ?? 0),
           } : {}),
-          ...(tool.name === 'mc_memory' || tool.name === 'mc_voice' ? {
+          ...(!instance?.stableTools && (tool.name === 'mc_memory' || tool.name === 'mc_voice') ? {
             unavailableChoices: () => {
               if (!instance || instance !== active) return undefined;
               const status = instance.body.status();
@@ -1229,7 +1234,7 @@ const definition = (hostBody?: HostBody) => ({
               return tool.name === 'mc_voice' ? voiceRestriction(status.facts) : noteRestriction(status.facts);
             },
           } : {}),
-          ...(tool.name === 'mc_queue' ? {
+          ...(!instance?.stableTools && tool.name === 'mc_queue' ? {
             availableToModel: () => {
               const a=instance?.admission;
               if (!instance || instance !== active || !a) return true;
@@ -1243,7 +1248,7 @@ const definition = (hostBody?: HostBody) => ({
                 q.waiting.map(t=>t.id).join(',')!==a.waiting;
             },
           } : {}),
-          ...(tool.name === 'mc_observe' ? {
+          ...(!instance?.stableTools && tool.name === 'mc_observe' ? {
             availableToModel: () => !instance || instance !== active || instance.observations.available(),
           } : {}),
           ...(!hostBody && cfg.deferToolParameters && outlines.has(tool.name) ? {
@@ -1411,7 +1416,7 @@ const definition = (hostBody?: HostBody) => ({
               const idleEvidence=!reply.failed && feedback?.outcomeKind==='ok_reused'
                 && statusAfter?.connection?.ready && !owner && !instance.workerOrigin ? facts : undefined;
               const rotated=rotatedRead(instance.observations,readEpoch,scope,args,
-                disclosureSample(reply.data,feedback,reply.failed),idleEvidence,outcome);
+                disclosureSample(reply.data,feedback,reply.failed),idleEvidence,outcome,instance.stableTools);
               if (rotated) return rotated;
             }
             if (tool.name === 'mc_chat' && startingEpoch===instance.chatEpoch && !reply.failed &&

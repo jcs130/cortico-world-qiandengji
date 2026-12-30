@@ -9,9 +9,68 @@ import { IdleReadinessWakePolicy, MinecraftAgentClient, MinecraftTaskWorker, nul
 import { MINECRAFT_TOOL_DECLS } from 'agent-mc-world/extension';
 import { MymcWorld } from '#qiandengji';
 import definition from '../src/index.ts';
+import { hasStableToolState } from '../src/trace.ts';
 import { createSystem1CombatDriver, minecraftSystem1, system1Settings } from '../src/services.ts';
 
 type World = ReturnType<typeof definition.create>;
+
+test('ephemeral state preserves the same tool definitions and terminal chat outcome through cooldown, speech and fresh input',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:2_000_000});
+  const {world,host,context}=fixture(t,false,{},'qiandengji');
+  context.secret=name=>name==='CORTICO_MINECRAFT_STABLE_TOOLS'?'1':'';
+  const connect=t.mock.method(MinecraftAgentClient.prototype,'connect',async()=>{});
+  t.mock.method(MinecraftAgentClient.prototype,'disconnect',async()=>{});
+  let speaking=false,online=true;
+  t.mock.method(MinecraftAgentClient.prototype,'status',()=>({
+    connection:{ready:online,phase:online?'online':'connecting'},
+    facts:{liveQueue:{observedAt:Date.now(),running:null,waiting:[],hold:null},
+      readiness:{at:Date.now(),gates:speaking?[{tool:'voice',busy:true}]:[]}},
+  }));
+  const call=t.mock.method(MinecraftAgentClient.prototype,'call',async()=>({
+    text:'not sent',failed:true,data:{status:'noop',code:'PUBLIC_CHAT_SUPPRESSED',sent:false,
+      terminal:true,retryable:false,unsolicitedQuietUntil:Date.now()+25000},
+  }));
+  await world.start(host);
+  try {
+    const body=connect.mock.calls[0].this as unknown as {journal:{run:string};options:MinecraftClientOptions};
+    const observe=body.options.eventObservers![0];
+    const tools=world.tools();
+    const chat=tools.find(t=>t.name==='mc_chat')!;
+    const read=()=> (world as unknown as {requestState():string}).requestState();
+    const wire=()=>JSON.stringify(world.tools().map(({name,description,parameters})=>({name,description,parameters})));
+    const before=wire();
+    const reply=await chat.handler({text:'test'},{role:'main',log:host.log});
+    assert.equal((reply as {terminalNoRetry?:boolean}).terminalNoRetry,true);
+    assert.equal(call.mock.callCount(),1);
+    if(!hasStableToolState) {
+      assert.equal((chat as unknown as {availableToModel():boolean}).availableToModel(),false);
+      return;
+    }
+    for(const name of ['mc_observe','mc_queue','mc_chat','mc_voice','mc_memory']) {
+      const tool=tools.find(item=>item.name===name);
+      assert.ok(tool,name);
+      assert.equal('availableToModel' in tool,false);
+      assert.equal('unavailableChoices' in tool,false);
+    }
+    speaking=true;
+    assert.match(read(),/暂缓主动搭话/);
+    assert.match(read(),/mc_voice\(播音中\)/);
+    assert.equal(wire(),before);
+    const msg={source:'minecraft',ts:new Date().toISOString(),run:body.journal.run,cursor:7,
+      type:'minecraft.chat',text:'fixture',senderKey:'FixtureUser',origin:'external',
+      contextDelivery:'deliver',trigger:'flush'} satisfies EventEnvelope;
+    const facts=()=>({text:'scene',snapshotTypes:[],decision:{sampledAtMs:Date.now(),state:{}}} satisfies WorldRequestFacts);
+    observe({...msg,meta:{outgoing:true}},facts);
+    assert.match(read(),/暂缓主动搭话/);
+    observe({...msg,meta:{channel:'public'}},facts);
+    speaking=false;
+    assert.doesNotMatch(read(),/暂缓主动搭话|播音中/);
+    assert.equal(wire(),before);
+    online=false;
+    assert.match(read(),/连接或位置待同步/);
+    assert.equal(call.mock.callCount(),1);
+  } finally { await world.stop(); }
+});
 
 function fixture(t: TestContext, presentationActivity = false, settings: Partial<ReturnType<typeof definition.defaults>> = {}, serverPack = 'none') {
   const dataDir = mkdtempSync(join(tmpdir(), 'mc-task-world-'));
