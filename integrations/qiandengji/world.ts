@@ -282,8 +282,12 @@ function mymcHost(host: WorldHost, catalog: SkillCatalog, progress: TrialProgres
     const events = await host.drainPendingEvents((event) => filter(toMinecraftEvent(event)));
     return events.map(toMinecraftEvent);
   };
+  // The installed SDK may predate planning. Preserve its optional, read-only
+  // port on the SDK route only, without exposing the entire host to the engine.
+  const plan = sdkHosted && 'planMinecraft' in host ? host.planMinecraft : undefined;
   return {
     pushEvent, pushDeferred, drainPendingEvents, store: host.store, blob: handle => host.blob(handle),
+    ...(typeof plan === 'function' ? { planMinecraft: plan.bind(host) } : {}),
     get modelFacts() { return host.modelFacts; },
     reportUsage: (usage, options) => host.reportUsage(usage, options), log: host.log,
     // The standalone SDK owns these restricted ports. A direct World keeps
