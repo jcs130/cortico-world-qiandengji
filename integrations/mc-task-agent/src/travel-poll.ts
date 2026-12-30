@@ -196,6 +196,13 @@ class LegacyObservationDisclosure {
 
 // Prefer the engine's fresh-evidence and repeat policy. The fallback keeps
 // old installations working until their next SDK upgrade.
+/** An SDK agent name is not the foreground session role. Pass the host role
+ * only for direct observation, never from a tool argument or a delegated task. */
+export function observationCaller(role:unknown, tool:string, delegated:boolean) {
+  if (role==='dream') return {callerRole:'dream' as const};
+  return role==='main' && tool==='mc_observe' && !delegated ? {callerRole:'main' as const} : {};
+}
+
 /** The live event tail can advance during inference. Only trust the frozen
  * decision frame from the host. Older hosts keep the existing queue contract. */
 export function receiptFrameForDecision(ctx:unknown,source:string,session:string,now=Date.now()) {

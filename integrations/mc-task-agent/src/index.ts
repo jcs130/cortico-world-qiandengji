@@ -1,5 +1,5 @@
 import { personalActivity, personalStart, splitGameSpeech } from './personal-activity.ts';
-import { receiptFrameForDecision, presentDecisionRead, runningQueueSubscription, ObservationDisclosure, rotatedRead, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
+import { observationCaller, receiptFrameForDecision, presentDecisionRead, runningQueueSubscription, ObservationDisclosure, rotatedRead, travelPoll, movingSummaryPoll, repeatReadKey, pendingEventKey } from './travel-poll.ts';
 import { createHash } from 'node:crypto';
 import { blockedWorkProjection } from './blocked-work.ts';
 import { blockedIdleDecision, type RecentBlock } from './idle-readiness.ts';
@@ -1346,7 +1346,7 @@ const definition = (hostBody?: HostBody) => ({
               requestId: ctx.callId,
               signal: ctx.signal,
               turnId,
-              ...(ctx.role === 'dream' ? { callerRole: ctx.role } : {}),
+              ...observationCaller(ctx.role,tool.name,!!owner || !!instance.workerOrigin),
             });
             const reply = await (instance.worker && tool.name === 'mc_do' && args.queue === 'now'
               ? instance.foreground.dispatch(instance.worker, generation,
