@@ -95,6 +95,48 @@ it('delivers repeated undecided idle combat through the real World event stream 
 });
 
 describe('Mymc World contract', () => {
+  it('bridges only the SDK planning capability and round-trips its analysis receipt', async () => {
+    const fake = fakeEngine(), outer = fakeHost();
+    const advice = { next: 'Inspect the shop', verify: 'Verify the trade', alternative: 'Try another supplier' };
+    const plan = vi.fn(async function (this: unknown, _input: unknown, _signal: AbortSignal) {
+      expect(this).toBe(outer.host);
+      return advice;
+    });
+    Object.defineProperty(outer.host, 'planMinecraft', { value: plan });
+    const world = new MymcWorld({ cfg: structuredClone(MYMC_DEFAULTS), sdkHosted: true, receiptPrefix: 'mc' }, fake.engine);
+    try {
+      await world.start(outer.host);
+      const port = fake.bridge() as unknown as { planMinecraft: typeof plan };
+      const request = { trigger: 'repeated-block', position: [1, 64, 3], attempts: [] };
+      const signal = new AbortController().signal;
+      await expect(port.planMinecraft(request, signal)).resolves.toEqual(advice);
+      expect(plan).toHaveBeenCalledTimes(1);
+      expect(plan).toHaveBeenCalledWith(request, signal);
+      expect(port).not.toHaveProperty('cognition');
+      const analysis = { kind: 'planning', status: 'completed', jobId: 'fixture' };
+      const result = await fake.bridge().pushEvent({
+        ts: new Date().toISOString(), source: 'minecraft', type: 'minecraft.analysis',
+        text: '[planning completed] fixture', meta: { analysis },
+      }, { trigger: 'debounce' });
+      expect(outer.stored.at(-1)).toMatchObject({ source: 'mymc', type: 'mymc.analysis', meta: { analysis } });
+      expect(result).toMatchObject({ source: 'minecraft', type: 'minecraft.analysis', meta: { analysis } });
+    } finally { await world.stop(); }
+  });
+
+  it('leaves planning absent for legacy SDKs and never reads a direct host planner', async () => {
+    for (const sdkHosted of [false, true]) {
+      const fake = fakeEngine(), outer = fakeHost();
+      if (!sdkHosted) Object.defineProperty(outer.host, 'planMinecraft', {
+        get() { throw new Error('direct world may not read the planner'); },
+      });
+      const world = new MymcWorld({ cfg: structuredClone(MYMC_DEFAULTS), sdkHosted }, fake.engine);
+      try {
+        await world.start(outer.host);
+        expect(fake.bridge()).not.toHaveProperty('planMinecraft');
+      } finally { await world.stop(); }
+    }
+  });
+
   it('preserves host-owned scene, chat and blueprint ports through the neutral event namespace', async () => {
     const fake = fakeEngine();
     const modelFacts = { model: () => 'fixture-provider', accepts: () => true, contextWindow: () => 32_000 };
