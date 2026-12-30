@@ -102,6 +102,22 @@ function bound(text: string, max: number): string {
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
 }
 
+// The SDK may end a refusal with one short argument example. Keep the
+// existing text as-is if the display limit would split that object. Never
+// create an example from world text or tail data after the object.
+function stepDetail(text:string, skill:string, outcome:string):string {
+  if(skill==='excavate' && /搬家需|原大箱已拆分|背包净增/u.test(text))return bound(text,420);
+  if((outcome==='fail'||outcome==='blocked')&&text.length>120&&text.length<=216){
+    const start=text.indexOf('{"skill":"');
+    if(start>=0&&start<119&&text.endsWith('}')){
+      const suffix=text.slice(start);
+      // Restrict the extra allowance to flat, non-prose parameters.
+      if(/^\{"skill":"[a-z_]{1,32}"(?:,"[A-Za-z_]{1,32}":(?:"[a-z0-9_:.-]{1,48}"|-?\d{1,10}|true|false)){1,5}\}$/u.test(suffix))return text;
+    }
+  }
+  return bound(text,120);
+}
+
 /** Keep actor, site IDs and coordinates out of the speech projection. */
 function buildReading(value:unknown):string|undefined {
   if (!value || typeof value!=='object') return;
@@ -293,7 +309,7 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
           ? { reason: step.decision.reason } : {}),
         ...(typeof step.detail?.text === 'string' && !/chat|say|command|voice/u.test(step.skill)
           && !authenticationCommand.test(step.detail.text)
-          ? { detail: bound(step.detail.text, step.skill === 'excavate' && /搬家需|原大箱已拆分|背包净增/u.test(step.detail.text) ? 420 : 120) } : {}),
+          ? { detail: stepDetail(step.detail.text,step.skill,step.outcome) } : {}),
       };
       const observedEffect = terminalEffect(step.observedEffect);
       return [{ summary, metadata: observedEffect ? { ...summary, observedEffect } : summary }];

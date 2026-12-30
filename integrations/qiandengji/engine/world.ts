@@ -8,6 +8,7 @@ import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival, stashTakeCommandIssue } from './storage-trade-query.ts';
+import { RecycleQuotes } from './recycle-quotes.ts';
 import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchases.ts';
 import { TrialEquipment } from './trial-equipment.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
@@ -227,6 +228,7 @@ protected readonly trialSearch = new TrialSearchState();
     return '个人箱可用 storage.find 按普通食物 ID 只读定位。仓库未取不计随身，紧急时可查本服饱食术及魔力。';
   }
   private readonly pendingPurchases = new PendingPurchases();
+  private readonly recycleQuotes = new RecycleQuotes();
   private readonly trialEquipment = new TrialEquipment();
   private trialGearCue(command=''){
     return this.trialEquipment?.advice(command,this.housingViewer(),this.bridge?.bot?.inventory,()=>this.goalTable().list);
@@ -1116,6 +1118,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       const who=this.cooperationIdentity();
       if(who)this.partySignal={scope:who.scope,at:Date.now(),destination};
     }
+    if(/\srecycle\s/iu.test(command))this.recycleQuotes?.submitted(command,this.housingViewer());
     if(/\s(?:recycle|stash|储物)\s/iu.test(command))this.trialEquipment?.submitted(command,this.housingViewer());
     if (isShopOrder(command)) this.pendingPurchases?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command, this.housingViewer());
@@ -1405,6 +1408,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       ??this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
     const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
+      ?? (/\srecycle\s/iu.test(command)?this.recycleQuotes?.hold(command,this.housingViewer())?.text:null)
       ?? (/\s(?:sell|buy)\s/iu.test(command)?this.trialGearCue?.(command):null)
       ?? (isShopOrder(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
     if (!denied) this.stashMaterials?.dispatch(command);
@@ -1758,6 +1762,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
             return {failed:true,text,data:{status:'not_dispatched',code:entry?'TRIAL_ENTRY_GUARD':'PARTY_ROSTER_GUARD',sent:false,terminal:true,retryable:false}};
           }
           if(entry)this.lastEntryDenial=undefined;
+          if(/\srecycle\s/iu.test(command)){
+            const prior=this.recycleQuotes?.hold(command,this.housingViewer());
+            if(prior)return prior;
+          }
           if(isShopOrder(command)&&this.pendingPurchases)
             return this.pendingPurchases.run(command,()=>this.housingViewer(),()=>tool.handler(args,ctx),ctx.signal);
           // "page" is an interactive container. Do not silently turn it into a
@@ -2608,6 +2616,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       else if(limit&&trip.scope===this.cooperationIdentity()?.scope)trip.until=now+Number(limit[1])*1000;
     }
     if(text.startsWith('MC_PROTECTION '))this.publicStructureDenial(text);
+    if(text.startsWith('MC_ARENA_ECONOMY '))this.recycleQuotes?.feedback(text,this.housingViewer());
     if(/^(?:chest 槽|【回收|MC_(?:TRIAL_|DUNGEON_START |STASH_|INVENTORY_))/u.test(text))
       this.trialEquipment?.feedback(text,this.housingViewer(),this.bridge?.bot?.username);
     if (text.startsWith('MC_TRAVEL ')) this.landings?.observe(text,Date.now(),this.housingViewer?.());
@@ -3053,6 +3062,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.initialPage = undefined;
     this.examPage = undefined;
     this.pendingPurchases?.clear();
+    this.recycleQuotes?.clear();
     this.trialEquipment?.clear();
     this.repairLookup?.clear();
     this.rationLookup?.clear();this.rationTicket=undefined;
@@ -3066,6 +3076,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   protected override attachExtension(bot: Bot) {
     this.peerPoses?.reset();
     this.pendingPurchases?.clear();
+    this.recycleQuotes?.clear();
     this.trialEquipment?.clear();
     this.repairLookup?.clear();
     this.rationLookup?.clear();this.rationTicket=undefined;
@@ -3224,6 +3235,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         ??(index===0?this.travelCycleIssue?.(command):null)??this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
         ??this.villageOrders?.admission(command,this.housingViewer())
         ??this.contractRelease?.admission(command,this.housingViewer())
+        ??(/\srecycle\s/iu.test(command)?this.recycleQuotes?.hold(command,this.housingViewer())?.text:null)
         ??(index===0&&isShopOrder(command)?this.pendingPurchases?.refusal(command,this.housingViewer())?.text:null)
         ??this.checkStore(command));
       if (denied) return `第 ${index + 1} 步${denied}`;

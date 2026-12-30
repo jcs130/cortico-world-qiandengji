@@ -61,5 +61,11 @@ test('only a capable SDK routes explicit planning and reports actual cost, witho
   const text=JSON.stringify(events);
   assert.match(text,/"cacheMissTokens":40/);
   assert.match(text,/mc-task-agent\.planning\.result/);
+  const bills=events.filter(e=>Array.isArray(e)&&typeof e[0]==='object'&&e[0]?.promptTokens===55);
+  assert.equal(bills.length,1);
+  const usage=events.filter(e=>Array.isArray(e)&&e[1]?.event==='mc-task-agent.planning.usage') as [string,{data:unknown}][];
+  assert.equal(usage.length,1);
+  assert.deepEqual(usage[0]![1].data,{model:'alternative',trigger:'repeated-block',
+    promptTokens:55,completionTokens:12,cacheHitTokens:15,cacheMissTokens:40});
   assert.doesNotMatch(text,/private advice|private reason|synthetic-plan-value/);
 });

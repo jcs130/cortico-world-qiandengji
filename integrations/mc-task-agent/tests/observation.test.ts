@@ -116,6 +116,24 @@ test('direct native action terminals retain the original wake and omit raw comma
   assert.equal(JSON.parse(blocked?.text ?? '{}').steps[0].detail.length, 120);
 });
 
+test('a cut through an SDK argument example keeps the complete correction within a bounded exception',()=>{
+  const show=(text:string,skill='use',outcome='fail')=>{
+    const result=minecraftObservation(event('minecraft.task',{execution:{
+      kind:'task',id:'run:14',terminal:true,phase:'blocked',goalCompleted:false,
+      evidence:{steps:[{skill,outcome,detail:{text}}]},
+    }}));
+    return JSON.parse(result?.text??'{}').steps[0].detail;
+  };
+  const body='x'.repeat(88)+' {"skill":"use","target":"player","entityId":72}';
+  assert.equal(show(body),body);
+  assert.equal(show(body,'use','ok').length,120);
+  assert.equal(show(body+' other').length,120);
+  assert.equal(show(body.replace('player','some prose')).length,120);
+  assert.equal(show('z'.repeat(108)+body).length,120);
+  assert.equal(show(body,'command'),undefined);
+  assert.equal(show('/login not-a-credential '+body),undefined);
+});
+
 test('only a native observed-effect boolean projection reaches terminal evidence metadata', () => {
   const summary = { skill: 'goto', outcome: 'fail', reason: 'pathfinder-no-path', detail: 'No confirmed route' };
   const privateMarker = 'PRIVATE-RAW-COMMAND-OR-SERVER-TEXT';
