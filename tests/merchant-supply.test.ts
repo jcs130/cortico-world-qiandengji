@@ -56,6 +56,20 @@ it('filters the credited job, avoids deep references, subtracts actual inventory
   expect(m.advise(view,order,now,undefined,[]).next).toBeUndefined();
   expect(m.advise(view,order,now,bag,[])).toEqual(a);
 });
+it('does not send a traveller hundreds of blocks back for a stale nearby offer',()=>{
+  const {m,order}=fixture();
+  const ready=[{name:'wheat',count:15}];
+  const far={...view,at:[700,65,40] as const};
+  const text=m.advise(far,order,now,ready,[]);
+  expect(text.next).toBeUndefined();
+  expect(text.text).toContain('远离');
+  expect(text.text).not.toContain('[20,65,3]');
+  expect(m.advise({...view,at:undefined},order,now,ready,[]).text).toContain('位置待同步');
+  expect(m.route(far,order,now,20,65,3)).toBeUndefined();
+  expect(m.advise({...view,at:[116,65,3]},order,now,ready,[]).next?.at).toEqual([20,65,3]);
+  expect(m.advise({...view,at:[116,65,4]},order,now,ready,[]).next).toBeUndefined();
+  expect(m.advise(view,order,now,ready,[]).next?.job).toBe('farmer');
+});
 it('does not import a roster from an older job, player chat, stale status, another world or another owner',()=>{
   const {m,order}=fixture();
   for(const diff of [{connection:2},{revision:7},{ownerUuid:'other'},{worldKey:'minecraft:world_new'}])

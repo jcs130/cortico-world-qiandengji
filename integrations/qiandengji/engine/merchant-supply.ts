@@ -19,6 +19,9 @@ const jobId=(v:unknown)=>typeof v==='string'
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const identity=(v:Viewer)=>JSON.stringify([v.ownerUuid,v.worldKey,v.connection,v.revision]);
 const fresh=(at:number,now:number,ms=120000)=>at<=now&&now-at<ms;
+// Limit only incidental nearby recommendations. A known offer is still
+// queryable and never blocks deliberate long-distance travel.
+const nearbyOffer=(a:At,b:At)=>Math.hypot(a[0]-b[0],a[2]-b[2])<=96;
 const distance=(a:At,b:At)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
 const validItem=(id:unknown):id is string=>typeof id==='string'&&/^minecraft:[a-z_][a-z0-9_]{0,62}$/u.test(id)&&id!=='minecraft:emerald';
 const validCount=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>0&&n<=64;
@@ -192,8 +195,11 @@ export class MerchantSupply {
     if(order.progress&&!sold.length)return {text:label+'，尚不知已卖给哪些职业。先查 guild.status，勿照旧计划刷货。'};
     const first=label+(sold.length?'，已卖给'+sold.map(x=>jobs.get(x)).join('、')+'，勿为这单重复备货或再找同职业。':'。');
     const rows=this.viewer===identity(v)?this.offers.filter(o=>fresh(o.seen,now)&&!sold.includes(o.job)):[];
-    const near=rows.filter(o=>v.at&&Math.abs(o.at[1]-v.at[1])<=10);
-    if(!near.length)return {text:first+(rows.length?'有报价但高差大；先找通路或同层其他职业，勿直挖。':'查 /mycli village villagers 找其他职业，商店不保证计入。')};
+    if(rows.length&&!v.at)return {text:first+'当前位置待同步，勿按旧坐标赶路。'};
+    const local=rows.filter(o=>v.at&&nearbyOffer(o.at,v.at));
+    if(rows.length&&!local.length)return {text:first+'旧报价点已远离，查 /mycli village villagers 核当前附近职业，勿当作眼前村庄。'};
+    const near=local.filter(o=>v.at&&Math.abs(o.at[1]-v.at[1])<=10);
+    if(!near.length)return {text:first+(local.length?'有报价但高差大；先找通路或同层其他职业，勿直挖。':'查 /mycli village villagers 找其他职业，商店不保证计入。')};
     if(!bag)return {text:first+'背包数量待同步，勿按旧库存下单。'};
     const rank=near.map(o=>{
       const held=bag.filter(i=>i.name===o.item).reduce((n,x)=>n+x.count,0);
