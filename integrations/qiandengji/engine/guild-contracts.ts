@@ -13,6 +13,20 @@ type Contract = {
   partyObserved?:number;
 };
 const liveStates = new Set(['active','accepted','in_progress','paused','ready_to_claim','ready_to_turn_in','blocked']);
+// A missing profession list must not hide positive evidence from the
+// independent contract source. This exception is for supplies only. It
+// never makes a partial journal authoritative for absence, rewards or scope.
+function contractSupplyAvailable(page:Wire,counts:Wire|undefined):boolean{
+  if(counts?.sourcesPending===0)return true;
+  const rows=page.items as Wire[];
+  if(counts?.sourcesPending!==1||page.page!==1||page.pages!==1||
+     page.total!==rows.length||counts.accepted!==rows.length-1)return false;
+  const unavailable=rows.filter(item=>item.journalState==='source_unavailable');
+  if(unavailable.length!==1)return false;
+  const row=unavailable[0]!;
+  return row.readOnly===true&&row.group==='guild'&&row.sourceSystem==='native_task'&&
+    row.sourceId==='unavailable'&&row.itemId==='native_task:unavailable'&&row.available!==true;
+}
 const validKey = (key:unknown):key is string => typeof key==='string' && /^[\w:.-]{1,100}$/u.test(key);
 const recent = (time:number|undefined,now:number,ttl=120000) => time!==undefined && now>=time && now-time<=ttl;
 export const guildContractReleased=(text:string)=>text==='当前没有在办的委托。'||
@@ -410,7 +424,7 @@ export class GuildContracts {
       this.start(row,at,fullMine&&mine);
       if(mine&&this.active&&this.active.id===row.sourceId&&this.active.run===row.runId&&this.active.seen===at){
         if(this.donation?.personal&&this.donation.at<=at)this.donation=undefined;
-        if(v.storageUncertain===false&&counts?.sourcesPending===0&&row.itemId==='contract:'+row.sourceId&&
+        if(v.storageUncertain===false&&contractSupplyAvailable(v,counts)&&row.itemId==='contract:'+row.sourceId&&
            row.readOnly===true&&[row.state,row.phase,row.sourceState,row.journalState].every(x=>x===undefined||
              ['active','accepted','in_progress','ready_to_turn_in'].includes(String(x)))&&
            (row.journalState==='in_progress'||row.journalState==='ready_to_turn_in')&&row.deliveryRequirement!==undefined)
