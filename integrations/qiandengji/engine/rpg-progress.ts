@@ -5,7 +5,7 @@ import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedSh
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 import { TrialWallet } from './trial-wallet.ts';
-import { GuildContracts, draftPointsTo, guildContractGoal, guildDraft, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
+import { GuildContracts, draftPointsTo, losesContractTarget, lostContractReference, guildContractGoal, guildDraft, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
 
 type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:unknown;evidence?:unknown};
 type Goal={kind?:string|null;text:string;target?:string|null;at?:number;revisionStartedAt?:number;restartAttempt?:boolean;
@@ -831,13 +831,15 @@ export class RpgProgress {
       ??goals.find(g=>!guildDraft(g)&&guildContractGoal(g)&&this.contracts.match({...g,at:undefined},now));
     const target='contract:'+row.id;
     if(!slot){
-      const drafts=goals.filter(g=>draftPointsTo(g,row));
+      const drafts=goals.filter(g=>draftPointsTo(g,row)||lostContractReference(g,row));
       if(drafts.length>1)return '本人在办 '+target+'，有多条同名草稿。核对后只修订一个原槽，勿重复 add，草稿不计进度。';
+      if(drafts.length===1&&drafts[0].evidenceScope)return this.referenceAdvice(target,drafts[0],false);
       if(drafts.length===1)return '本人在办 '+target+'，核对草稿 #'+drafts[0].slot+' v'+(drafts[0].revision??1)+
         '。同一单用 revise 保留原槽，target:"'+target+'"、restartAttempt:true。勿重复 add，草稿不计进度。';
     }
     if(!slot)return '本人在办 '+target+'，本世界目标板缺这项。用 mc_goal add 保留 target 和待办，可暂放，不重复接单。';
     if(slot.evidenceScope&&this.belongs(row,slot.evidenceScope)){
+      if(lostContractReference(slot,row))return this.referenceAdvice(target,slot,true);
       const survey=this.survey;
       const blocked=this.blockedSurveyGoal(goals,this.subject??'',this.world,now);
       if(blocked?.inspection && blocked.portal){
@@ -856,6 +858,10 @@ export class RpgProgress {
       return;
     }
     return '本人在办 '+target+'，原槽 #'+slot.slot+' v'+(slot.revision??1)+' 绑定待核。核实后用 revise 保留原槽，target:"'+target+'"、restartAttempt:true；不继承旧成绩。';
+  }
+  private referenceAdvice(target:string,slot:ContractSlot,sameAttempt:boolean){
+    return '本人在办 '+target+'。核对原槽 #'+slot.slot+' v'+(slot.revision??1)+'，标题不能作凭证。确认同一事项再 revise 保留原槽，target:"'+target+'"'+
+      (sameAttempt?'，保留本场，不重开。':'、restartAttempt:true，不继承旧成绩。')+'勿重复 add，阻碍另核。';
   }
   contractDraftNote(goal:ContractGoal,now=Date.now(),others:readonly ContractSlot[]=[]){
     if(guildDraft(goal)){
@@ -888,6 +894,14 @@ export class RpgProgress {
   }
   contractAdmission(goal:ContractGoal,now=Date.now(),others:readonly ContractSlot[]=[]){
     if(guildDraft(goal)||!guildContractGoal(goal))return this.contractDraftNote(goal,now,others);
+    if(!goal.evidenceScope&&others.length){
+      const active=this.contracts.match({...goal,at:undefined},now);
+      if(active){
+        const prior=others.filter(g=>lostContractReference(g,active));
+        if(prior.length>1)return '已有多条同名原槽，核对本人日志和目标板，勿重复 add。';
+        if(prior.length===1)return this.referenceAdvice('contract:'+active.id,prior[0],this.belongs(active,prior[0].evidenceScope!));
+      }
+    }
     if(goal.restartAttempt){
       const active=this.contracts.match({...goal,at:undefined},now);
       if(active&&goal.target==='contract:'+active.id){
@@ -1032,7 +1046,7 @@ export class RpgProgress {
    * Never transfer a prior result (or an old slot binding) to the new run. */
   revisionConflict(original:Goal & {evidenceScope?:string},next:Goal){
     const kind=goalKind(next);
-    return !!(kind&&original.evidenceScope&&!original.evidenceScope.startsWith(kind+':'));
+    return losesContractTarget(original,next)||!!(kind&&original.evidenceScope&&!original.evidenceScope.startsWith(kind+':'));
   }
   examContinuity(rows:Progress[],goals:readonly (Goal & {slot:number;evidenceScope?:string;status?:string})[]){
     const exams=rows.filter(r=>r.kind==='exam'&&r.runId&&!inactive.has(r.phase)&&!['submitted','complete'].includes(r.phase)&&!r.verified);
@@ -1093,6 +1107,9 @@ export class RpgProgress {
     const draft=this.contractDraftNote(goal,now);
     if(draft)return draft;
     const kind=goalKind(goal);
+    // A lost label must not demote a server-verified job to an unguarded local goal.
+    if(binding?.startsWith('contract:')&&kind!=='contract')
+      return '原槽带公会场次，当前目标缺少对应委托。先查本人日志，经核对用 revise 恢复原 target，再验收。';
     const delivery=action==='milestone'
       ? [milestone,checkpoint?.do,checkpoint?.judgment,checkpoint?.claim].some(claimsDungeonDelivery)
       : claimsDungeonDelivery(goal.text)||!!goal.plan?.steps.some(s=>s.state!=='skipped'&&

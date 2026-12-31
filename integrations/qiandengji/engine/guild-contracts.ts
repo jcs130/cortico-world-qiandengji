@@ -39,6 +39,14 @@ function names(title:unknown) {
   const parts=normZh(title).split(/\s+·\s+(?:\d+\/\d+\s+)?/u);
   return parts.filter(x=>x.length>=2&&x.length<=64&&!/[\r\n]/u.test(x));
 }
+/** Editing the wording of a plan must not turn a server key into a label. */
+const canonicalTarget=/^contract:[\w.-]{1,100}(?:[:@][\w.-]{1,100})?$/u;
+const contractBinding=/^contract:[a-f0-9]{64}$/u;
+export function losesContractTarget(original:ContractGoal,next:ContractGoal){
+  return contractBinding.test(original.evidenceScope??'')&&canonicalTarget.test(original.target??'')
+    &&next.target!==undefined&&!canonicalTarget.test(next.target??'');
+}
+
 /** Only the guild's personal contract submissions share the same admission.
  * Never fold exam, commission or party commands into this lane. */
 export function submissionRef(line:string):{id?:string;run?:string;stage?:number}|undefined{
@@ -100,6 +108,16 @@ export function unboundContractTitle(g:ContractPlan){
   // Also observed as "title: ...". The exact prefix must still match a
   // separately authenticated row or a unique, already-bound board slot.
   return quotedContract(g)||/^([^:：，,。；;\r\n「」《》“”]{4,64})[：:]\s*\S/u.exec(g.text.trim())?.[1].trim();
+}
+// Old revisions sometimes wrote the display title into target. This clue can
+// only warn about duplicate plans on this board. Never use it for admission,
+// identity, movement, or progress. Require the title twice and a prior binding.
+export function lostContractReference(goal:ContractPlan,row:Pick<Contract,'id'|'names'>){
+  const title=row.names[0];
+  if(!title||title.length<4||!contractBinding.test(goal.evidenceScope??'')||
+     normZh(goal.target?.trim()??'')!==title||/\btm_[a-z0-9_]+\b/iu.test(goal.text))return false;
+  const label=unboundContractTitle({...goal,target:null,evidenceScope:undefined});
+  return !!label&&normZh(label)===title;
 }
 // A platform wait can be a free-form restatement of a specific co-op
 // assignment. Require one bound slot and one matching floor. This is a

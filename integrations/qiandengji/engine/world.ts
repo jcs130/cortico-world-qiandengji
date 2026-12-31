@@ -875,6 +875,8 @@ protected readonly trialSearch = new TrialSearchState();
         kind:current.kind,text:edit.text,target:edit.target===null||typeof edit.target==='string'?edit.target:current.target
       })){
         markPackRejection?.();
+        if(current.evidenceScope?.startsWith('contract:'))
+          return '#'+edit.slot+' 未修订：保留本人委托原 target，标题和路线写入 text。先核对原槽和本人日志，勿重复登记。';
         return '#'+edit.slot+' 未修订：原目标的服务器验收场次不能改成另一类任务。先核对当前目标和任务日志，再保留或撤下旧单，勿重复登记。';
       }
     }

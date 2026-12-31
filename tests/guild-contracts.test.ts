@@ -656,3 +656,60 @@ it('uses a fresh personal journey for terrain only when a pre-reconnect slot sti
   expect(advice({},2000)).toBeUndefined();
   expect(old.evidenceScope).toBe(attemptScope(world,'contract',id,'accept-1400'));
 });
+
+it('repairs a lost target only as a same-board hint and never as permission to finish',()=>{
+  const {r,feed}=fixture();
+  const stale={slot:4,revision:3,text:'灯台检查：登上平台',target:'灯台检查',status:'blocked',recheckHold:true,
+    evidenceScope:attemptScope(world,'contract',item.sourceId,'prior-run')};
+  const canonical={text:'查验灯台',target:'contract:fixture_lamp'};
+  expect(r.contractReminder([stale],1400)).toBeUndefined();
+  expect(r.rejection(stale,'done',none,undefined,stale.evidenceScope,1400)).toBeTruthy();
+  feed(page([item]),1500);
+  const hint=r.contractReminder([stale],1600);
+  expect(hint).toContain('#4 v3');
+  expect(hint).toContain('target:"contract:fixture_lamp"');
+  expect(hint).toContain('restartAttempt:true');
+  expect(hint).not.toContain('缺这项');
+  expect(r.contractAdmission(canonical,1600,[stale])).toContain('#4 v3');
+  expect(r.contractAdmission({...canonical,restartAttempt:true,evidenceScope:stale.evidenceScope},1600)).toBeNull();
+  expect(r.activeContractGoal([stale],me,world,1600)).toBeUndefined();
+  expect(r.rejection(stale,'milestone',none,'已完成',stale.evidenceScope,1600)).toBeTruthy();
+  expect(r.rejection(stale,'done',none,undefined,stale.evidenceScope,1600)).toBeTruthy();
+  const valid={...stale,evidenceScope:attemptScope(world,'contract',item.sourceId,item.runId)};
+  expect(r.contractReminder([valid],1600)).toContain('target:"contract:fixture_lamp"');
+  expect(r.contractReminder([valid],1600)).not.toContain('restartAttempt:true');
+  expect(r.contractReminder([stale,{...stale,slot:7}],1600)).toContain('多条');
+  expect(r.contractReminder([stale],121501)).toBeUndefined();
+  r.bind('minecraft:other');
+  expect(r.contractReminder([stale],1650)).toBeUndefined();
+});
+
+it('does not fold unrelated requests, partial titles, unbound notes or other references into a guild job',()=>{
+  const {r,feed}=fixture();
+  feed(page([item]),1500);
+  const stale={slot:4,text:'灯台检查：登上平台',target:'灯台检查',evidenceScope:attemptScope(world,'contract',item.sourceId,'prior-run')};
+  for(const patch of [{evidenceScope:'contract:oops'},{evidenceScope:undefined},{evidenceScope:attemptScope(world,'exam','fixture','prior')},
+    {text:'灯台检查：玩家委托'},{text:'灯台检查：村民委托'},{text:'灯台检查：另一个 tm_unrelated'},
+    {text:'其他目标：灯台检查'},{target:'灯台'},{projectId:'separate'},{kind:'build'}]){
+    const separate={...stale,...patch};
+    expect(r.contractReminder([separate],1600)).not.toContain('#4');
+    expect(r.contractAdmission({text:'查验灯台',target:'contract:fixture_lamp'},1600,[separate])).toBeNull();
+  }
+});
+
+it('keeps the journal reference when a plan revision is only changing a display title',()=>{
+  const {r}=fixture();
+  const bound={text:'检查',target:'contract:fixture_lamp',evidenceScope:attemptScope(world,'contract',item.sourceId,item.runId)};
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  engine.rpgProgress=r;
+  engine.goalTable=()=>({list:[{...bound,slot:4,revision:3}]});
+  let denied=0;
+  for(const target of [null,'灯台检查','查看灯台的情况','']){
+    const revise={slot:4,expectedRevision:3,text:'灯台检查：登上平台',target};
+    expect(engine.setGoal({revise},()=>denied++)).toContain('target');
+  }
+  expect(denied).toBe(4);
+  expect(r.revisionConflict(bound,{text:'更换路线'})).toBe(false);
+  expect(r.revisionConflict(bound,{text:'更换路线',target:bound.target})).toBe(false);
+  expect(r.revisionConflict({...bound,evidenceScope:undefined},{text:'行走',target:'平台'})).toBe(false);
+});
