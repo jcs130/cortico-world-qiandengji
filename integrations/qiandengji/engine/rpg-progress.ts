@@ -448,6 +448,10 @@ export class RpgProgress {
   ordinaryDelivery(owner:string,world:string,now=Date.now()){
     if(owner&&world&&this.subject===owner&&this.world===world)return this.contracts.donationNeed(now);
   }
+  deliveryDemand(owner:string,world:string,now:number){
+    const due=this.ordinaryDelivery(owner,world,now),active=this.contracts.current(now);
+    if(due&&active)return {...due,taskKey:'contract:'+active.id+':'+active.run};
+  }
   guildSupply(owner:string,world:string,now=Date.now()){
     if(owner&&this.subject===owner&&world&&this.world===world)return this.contracts.donationNeed(now)??this.receipts.supplyNeed(now);
   }
@@ -555,7 +559,7 @@ export class RpgProgress {
     if(this.records.size>=24)this.records.delete(this.records.keys().next().value!);
     this.records.set(key,row);
   }
-  observe(text:string,username:string,uuid:string|undefined,now=Date.now(),onSupply?:(delivery:SupplyDelivery)=>void){
+  observe(text:string,username:string,uuid:string|undefined,now=Date.now(),onSupply?:(delivery:SupplyDelivery)=>void,onActive?:(taskKey:string)=>void){
     if(!this.world||!uuid||!username||text.length>65536)return;
     if(this.subject&&this.subject!==uuid){const world=this.world;this.reset();this.bind(world);}
     this.subject=uuid;
@@ -567,7 +571,9 @@ export class RpgProgress {
       let row:unknown;
       try {row=JSON.parse(receipt[2]);} catch {return;}
       if(!obj(row)||row.type!=='MC_'+receipt[1]+'_RECEIPT')return;
+      const active=this.receipts.startsRead(row,uuid,this.world,now);
       this.receipts.supplyReceipt(row,uuid,this.world,now);
+      if(active){this.receipts.noteSession(row);onActive?.(active);}
       const proof=this.receipts.observe(row,uuid,this.world,now);
       if(proof?.state==='completed'){
         // Close only the exact admission entry. An old accepted row cannot
@@ -592,7 +598,7 @@ export class RpgProgress {
       if(delivered)this.recordDelivery(delivered,now);
       return;
     }
-    const wire=/^MC_(GUILD_EXAM|JOURNAL|TASK_STATE|SITE_DUNGEON_STATE|VILLAGE_GUILD|GUILD_CHEST_EVENT|LAND_ACCESS) (\{[^\r\n]*\})$/u.exec(text);
+    const wire=/^MC_(GUILD_STATUS|GUILD_EXAM|JOURNAL|TASK_STATE|SITE_DUNGEON_STATE|VILLAGE_GUILD|GUILD_CHEST_EVENT|LAND_ACCESS) (\{[^\r\n]*\})$/u.exec(text);
     if(!wire)return;
     let v:unknown;
     try{v=JSON.parse(wire[2]);}catch{return;}
@@ -606,6 +612,10 @@ export class RpgProgress {
       return;
     }
     if(v.schemaVersion!==1||v.worldKey!==undefined&&v.worldKey!==this.world)return;
+    if(wire[1]==='GUILD_STATUS'){
+      this.contracts.deliveryStatus(v,uuid,now);
+      return;
+    }
     if(wire[1]==='SITE_DUNGEON_STATE'){
       if(v.subjectUuid!==undefined&&v.subjectUuid!==uuid)return;
       const key=id(v.id);

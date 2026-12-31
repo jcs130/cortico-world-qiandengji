@@ -277,3 +277,40 @@ it('does not hold ordinary scouting, gathering or another type of contract',()=>
   expect(v.admission(accept,view,1400)).toContain('等回执');
   expect(v.admission(accept,view,15_000)).toBeNull();
 });
+
+const located=(patch:Record<string,unknown>={})=>({...order,location:{world:view.worldKey,x:-8,y:64,z:0,
+  deliverRadius:6,withinDeliverRadius:false,...patch}});
+const far={...view,gotoWithin:true,at:[2,64,0] as const},wall={...view,gotoWithin:true,at:[-4,64,-1] as const};
+it('uses a fresh personal issuer approach without assuming delivery or tunnelling through a wall',()=>{
+  const v=new VillageCommissions();
+  v.observe(line(1000,status([located()])),far,1000);
+  expect(v.hint(far,1001)).toContain('{"skill":"goto","at":[-8,64,0],"within":5,"walkOnly":true}');
+  expect(v.hint({...far,gotoWithin:false},1002)).toContain('交货半径 6 格');
+  expect(v.hint({...far,gotoWithin:undefined},1003)).not.toContain('"goto"');
+  expect(v.hint(wall,1200)).toContain('距离未确认');
+  expect(v.hint(wall,1200)).not.toContain('"goto"');
+  v.observe(line(2000,status([located({withinDeliverRadius:true})])),wall,2000);
+  expect(v.hint(wall,2100)).toContain('直接尝试交付');
+  expect(v.hint(wall,2100)).toContain('本人在办 0/3');
+  expect(v.hint(far,2200)).not.toContain('直接尝试');
+  expect(v.hint(wall,10_200)).not.toContain('直接尝试');
+  expect(v.hint(far,32_001)).not.toContain('within');
+  expect(v.hint({...far,revision:6},32_005)).toBeUndefined();
+});
+it('does not turn public, mismatched or old protocol rows into travel instructions',()=>{
+  for(const c of [order,located({deliverRadius:0}),located({x:4.4}),located({y:null}),
+        located({withinDeliverRadius:1}),located({deliverRadius:undefined}),located({z:2**27}),
+        located({world:'minecraft:other'}),{...located(),type:'kill'},{...located(),progress:order.quantity}]){
+    const v=new VillageCommissions();
+    v.observe(line(1000,status([c])),far,1000);
+    expect(v.hint(far,1100)??'').not.toMatch(/交货半径|within/u);
+  }
+  const v=new VillageCommissions();
+  v.observe(line(1000,{...detail('accepted'),card:located()}),far,1000);
+  expect(v.hint(far,1100)??'').not.toContain('within');
+  v.observe(line(2000,status([located()])),far,2000);
+  v.observe(line(3000,{action:'deliver',status:'issuer_out_of_reach',card:located()}),wall,3000);
+  expect(v.hint(wall,3100)).toContain('"within":4');
+  v.observe(line(4000,status([])),wall,4000);
+  expect(v.hint(far,4500)??'').not.toContain('within');
+});

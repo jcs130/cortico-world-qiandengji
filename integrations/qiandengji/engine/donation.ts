@@ -11,6 +11,21 @@ export function ordinaryDonation(v:Record<string, unknown>){
   if(m)return {item:m[1].toLowerCase(),need:Number(v.target)};
 }
 type Due = {item:string;need:number};
+
+// Called after the self/connection/run checks. Server progress is a snapshot
+// of ordinary carried items, not a debit. Recompute shortages from live slots.
+export function deliveryRequirement(row:Record<string,unknown>):Due|undefined{
+  const req=row.deliveryRequirement;
+  if(!req||typeof req!=='object'||Array.isArray(req))return;
+  const {itemId,quantity,progress,remaining,plainOnly,inventory}=req as Record<string,unknown>;
+  if(inventory!=='player_storage'||plainOnly!==true||typeof itemId!=='string'||
+    !/^minecraft:[a-z][a-z0-9_]{0,62}$/u.test(itemId)||itemId==='minecraft:air'||
+    !Number.isSafeInteger(quantity)||Number(quantity)<1||Number(quantity)>4096||
+    !Number.isSafeInteger(progress)||Number(progress)<0||Number(progress)>Number(quantity)||
+    remaining!==Number(quantity)-Number(progress)||row.target!==quantity||row.progress!==progress||
+    row.remaining!==undefined&&row.remaining!==remaining)return;
+  return {item:itemId.slice('minecraft:'.length),need:Number(quantity)};
+}
 type Entry = {name?:string;count?:number;nbt?:unknown;customName?:unknown;components?:unknown[];removedComponents?:unknown[];componentMap?:Map<string,unknown>};
 /** Use the same component test on player slots and live container stacks.
  * Inventory location is checked separately at claim time. */

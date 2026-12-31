@@ -1,4 +1,4 @@
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
 import { RepairLookup, type SupplyRead } from '../integrations/qiandengji/engine/stash-find.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
 import { attemptScope } from '../integrations/qiandengji/engine/rpg-progress.ts';
@@ -281,4 +281,98 @@ it('gives a page its own send budget but cancels before dispatch on an inventory
   await Promise.resolve();await Promise.resolve();
   expect(seen).toEqual([true,false,false]);
   expect(r.inFlight('fixture',Date.now())).toBe(false);
+});
+
+function provision(){
+  const e=Object.create(QiandengjiEngine.prototype),observed={...view};
+  const queries:{query:string;arguments:string[]}[]=[],chats:string[]=[],s=new StashMaterials();
+  const item='stone_button',due={item,need:3},slots=Array(46).fill(null);
+  const bot={inventory:{slots},chat:(command:string)=>chats.push(command),_client:{state:'play'}};
+  const taskKey='contract:sample:run';
+  const demand={...due,taskKey};
+  Object.assign(e,{bridge:{bot,invSynced:true},housingViewer:()=>observed,stashMaterials:s,deliveryLookup:new RepairLookup(),
+    cfg:{serverSafety:{commands:{mode:'allowlist',allow:['mycli']}}},surveyReads:new Map(),
+    rpgProgress:{deliveryDemand:()=>demand,ordinaryDelivery:()=>due},
+    queryServer:async(q:typeof queries[number],signal:AbortSignal|undefined,permit:{stillNeeded():boolean})=>{
+      if(permit.stillNeeded()&&!signal?.aborted)queries.push(q);
+      return {failed:false,data:{phase:'sent'}};
+    }});
+  return {e,observed,queries,chats,s,item,slots,demand,taskKey};
+}
+it('requests mine on fresh acceptance and rechecks the connection before any packet',async()=>{
+  vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']});
+  try{
+    const {e,observed,queries,taskKey}=provision();
+    e.rpgProgress.deliveryDemand=()=>undefined;
+    e.prepareDeliveryRead(taskKey);
+    observed.connection++;
+    await vi.advanceTimersByTimeAsync(380);
+    expect(queries).toEqual([]);
+    e.prepareDeliveryRead(taskKey);
+    e.prepareDeliveryRead(taskKey);
+    await vi.advanceTimersByTimeAsync(380);
+    e.prepareDeliveryRead(taskKey);
+    await vi.advanceTimersByTimeAsync(380);
+    expect(queries).toEqual([{query:'journal',arguments:['mine']}]);
+  }finally{vi.useRealTimers();}
+});
+it('locates plain personal stock once, shows only the missing amount and never transfers it',async()=>{
+  vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']});
+  try{
+    vi.setSystemTime(now-1000);
+    const {e,queries,chats,s,slots,item}=provision();
+    slots[36]={name:item,count:1};
+    slots[12]={name:item,count:2,customName:'not eligible'};
+    e.prepareDeliveryLookup();e.prepareDeliveryLookup();
+    await vi.advanceTimersByTimeAsync(235);
+    expect(chats).toHaveLength(1);
+    expect(chats[0]).toContain('help');
+    expect(queries).toEqual([]);
+    e.repairStock('help',help(),'delivery');
+    await vi.advanceTimersByTimeAsync(765);
+    expect(queries).toEqual([{query:'storage.find',arguments:[item]}]);
+    s.terminal(lookup(),view,'Agent');
+    expect(s.lookup(view,item,now)).toEqual({query:'storage.stash',arguments:['7']});
+    e.repairStock('receipt','','delivery');
+    await vi.advanceTimersByTimeAsync(30);
+    expect(queries[1]).toEqual({query:'storage.stash',arguments:['7']});
+    const page=detail([{id:'minecraft:'+item,slot:325,count:3}]);
+    expect(s.terminal(page,view,'Agent')).toBeTruthy();
+    const key=e.deliveryContext(now+30).key;
+    expect(e.deliveryLookup.confirmedPage(key,'7',page.sentAtMs,now+30)).toBe(true);
+    expect(e.deliveryCheck(now+30).hint).toContain('stash take 325 2');
+    expect(e.deliveryCheck(now+30).hint).toContain('1/3');
+    s.dispatch('/mycli arena stash take 325 2',now+31);
+    expect(e.deliveryCheck(now+32).hint).not.toContain('stash take');
+    await vi.advanceTimersByTimeAsync(65_000);
+    e.prepareDeliveryLookup();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(queries).toHaveLength(2);
+    expect(chats).toHaveLength(1);
+    slots[9]={name:item,count:2};
+    expect(e.deliveryCheck(Date.now()).hint).toContain('单独用 /mycli guild claim');
+    expect(e.deliveryCheck(Date.now()).hint).not.toContain('storage.find');
+  }finally{vi.useRealTimers();}
+});
+it('does not read across an actor, run, lifecycle, inventory, combat or connection boundary',async()=>{
+  vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']});
+  try{
+    for(const change of ['owner','connection','world','run','cleared','unsynced','enough','combat','denied','ended']){
+      const {e,observed,queries,chats,slots,demand,item}=provision();
+      e.prepareDeliveryLookup();
+      if(change==='owner')observed.ownerUuid=other;
+      if(change==='connection')observed.connection++;
+      if(change==='world')observed.worldKey='minecraft:other';
+      if(change==='run')demand.taskKey+='2';
+      if(change==='cleared')e.clearDeliveryReads();
+      if(change==='unsynced')e.bridge.invSynced=false;
+      if(change==='enough')slots[9]={name:item,count:3};
+      if(change==='combat')e.combat={active:true};
+      if(change==='denied')e.cfg.serverSafety.commands.allow=[];
+      if(change==='ended')e.rpgProgress.deliveryDemand=()=>undefined;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(queries,change).toEqual([]);
+      expect(chats,change).toEqual([]);
+    }
+  }finally{vi.useRealTimers();}
 });

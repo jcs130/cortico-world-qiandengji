@@ -34,6 +34,14 @@ import { PositionVoiceBindings } from './voice-speaker-binding.ts';
 import { NumenNearbyJoin, type NumenNearbyMessage } from './numen-nearby.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 import * as extensionApi from 'agent-mc-world/extension';
+// Older cores accept goto but discard 'within'. Never advertise an
+// approach that those versions would execute as a one-block movement goal.
+const hasGotoRadius=(()=>{
+  const parsed=extensionApi.parseSteps([{skill:'goto',at:[0,64,0],within:5,walkOnly:true}]);
+  const step='steps' in parsed ? parsed.steps[0] : undefined;
+  return step?.skill==='goto' && 'within' in step && step.within===5 && step.walkOnly===true;
+})();
+
 
 function combatHealthCap(bot: Bot) {
   const cap = (extensionApi as {botMaxHealth?: (b: Bot) => number}).botMaxHealth;
@@ -348,7 +356,7 @@ protected readonly trialSearch = new TrialSearchState();
     const {key,revision}=readWorldIdentity(bot);
     const ownerUuid=bot.player?.uuid??bot._client?.uuid;
     const pos=bot.entity?.position;
-    if(key && ownerUuid)return {ownerUuid,worldKey:key,revision,connection:this.connectionGeneration,
+    if(key && ownerUuid)return {ownerUuid,worldKey:key,revision,connection:this.connectionGeneration,gotoWithin:hasGotoRadius,
       ...(pos?{at:[Math.floor(pos.x),Math.floor(pos.y),Math.floor(pos.z)] as const}:{})};
   }
   private readonly shelterExam = new ShelterExam();
@@ -730,8 +738,8 @@ protected readonly trialSearch = new TrialSearchState();
     const read:{time:number;pending?:Promise<ToolOutcome>}={time:now};
     this.surveyReads.set(key,read);
     try{
-      read.pending=stillNeeded?this.queryServer({query,arguments:[]},undefined,{stillNeeded,maxWaitMs:5000}):
-        this.queryServer({query,arguments:query==='journal'?['mine']:[]});
+      const request={query,arguments:query==='journal'?['mine']:[]};
+      read.pending=stillNeeded?this.queryServer(request,undefined,{stillNeeded,maxWaitMs:5000}):this.queryServer(request);
       return await read.pending;
     }finally{read.pending=undefined;}
   }
@@ -999,10 +1007,10 @@ protected readonly trialSearch = new TrialSearchState();
     this.repairStock('site');
     return this.circuitRepair(now);
   }
-  private repairStock(event:'site'|'receipt'|'help',text='',kind:'repair'|'ration'|'merchant'='repair'){
-    const lane=kind==='merchant'?this.merchantLookup:kind==='repair'?this.repairLookup:this.rationLookup;
+  private repairStock(event:'site'|'receipt'|'help',text='',kind:'repair'|'ration'|'merchant'|'delivery'='repair'){
+    const lane=kind==='delivery'?this.deliveryLookup:kind==='merchant'?this.merchantLookup:kind==='repair'?this.repairLookup:this.rationLookup;
     if(!lane||this.shuttingDown||event!=='site'&&!lane.pendingKey())return;
-    const context=(at:number)=>kind==='merchant'?this.merchantContext(at,true):kind==='repair'?this.supplyContext(at):this.rationContext(at);
+    const context=(at:number)=>kind==='delivery'?this.deliveryContext(at):kind==='merchant'?this.merchantContext(at,true):kind==='repair'?this.supplyContext(at):this.rationContext(at);
     const now=Date.now(),ctx=context(now);
     if(!ctx||ctx.carried||ctx.bot._client?.state!=='play')return;
     const {key,bot}=ctx;
@@ -1606,6 +1614,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       const ration=this.rationLead(now);
       if(ration)super.emit('minecraft.event',ration,false,{trigger:'debounce'});
     }
+    const delivery=this.deliveryContext?.(now);
+    if(delivery&&this.deliveryLookup?.confirmedPage(delivery.key,receipt.arguments[0],receipt.sentAtMs,now)
+       &&this.stashMaterials.hasCandidate(delivery.view,delivery.item,now)){
+      const summary=this.deliveryCheck(now);
+      if(summary)super.emit('minecraft.event',summary.hint,false,{trigger:'piggyback'});
+    }
     const supply=this.merchantContext?.(now,true);
     if(supply&&this.merchantLookup?.confirmedPage(supply.key,receipt.arguments[0],receipt.sentAtMs,now)){
       const lead=this.merchantLead(now);
@@ -1676,6 +1690,65 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const lead=this.extensionProjectDecision();
     return lead?{...replay,text:replay.text+' '+lead}:replay;
   }
+  private readonly deliveryLookup=new RepairLookup();
+  private deliveryReadTimer?:ReturnType<typeof setTimeout>;
+  private deliveryStockTimer?:ReturnType<typeof setTimeout>;
+  private lookupAttempt?:string;
+  private clearDeliveryReads(){
+    clearTimeout(this.deliveryReadTimer);this.deliveryReadTimer=undefined;
+    clearTimeout(this.deliveryStockTimer);this.deliveryStockTimer=undefined;
+    this.lookupAttempt=undefined;this.deliveryLookup?.clear();
+  }
+  // One shared read per fresh personal admission. An active receipt gives
+  // a run id, never an item, quantity, construction right or settlement.
+  private prepareDeliveryRead(taskKey:string){
+    const view=this.housingViewer(),bot=this.bridge?.bot;
+    if(!view||!bot||!this.surveyReads||!this.deliveryLookup||this.shuttingDown)return;
+    const start={...view};
+    clearTimeout(this.deliveryReadTimer);
+    const valid=()=>{
+      const here=this.housingViewer();
+      return !!here&&here.ownerUuid===start.ownerUuid&&here.worldKey===start.worldKey&&
+        here.connection===start.connection&&here.revision===start.revision&&bot===this.bridge?.bot&&
+        bot._client?.state==='play'&&!this.shuttingDown&&!this.combat?.active&&!this.executor?.attacking&&
+        this.canReadAtSpawn('mycli journal mine --json')&&
+        this.rpgProgress?.deliveryDemand?.(here.ownerUuid,here.worldKey,Date.now())?.taskKey!==taskKey;
+    };
+    this.deliveryReadTimer=setTimeout(()=>{
+      this.deliveryReadTimer=undefined;
+      if(valid())void this.readSurvey(start,'journal',true,valid).catch(()=>this.diag?.write?.({
+        lane:'link',event:'delivery-journal-unavailable',msg:'No confirmed personal requirements. No retry or transfer.'}));
+    },350);
+    this.deliveryReadTimer.unref();
+  }
+  private deliveryContext(now:number){
+    const view=this.housingViewer?.(),bot=this.bridge?.bot;
+    if(!view||!bot||this.shuttingDown||this.combat?.active||this.executor?.attacking||bot._client?.state!=='play')return;
+    if(this.bridge?.invSynced!==true||bot.currentWindow)return;
+    const due=this.rpgProgress?.deliveryDemand?.(view.ownerUuid,view.worldKey,now);
+    if(!due)return;
+    const counts=donationInventory(due,bot.inventory?.slots);
+    if(!counts)return;
+    const shortage=due.need-donationAvailable(counts);
+    if(shortage<=0)return;
+    return {key:JSON.stringify([view.ownerUuid,view.worldKey,view.connection,view.revision,due.taskKey,due.item,due.need]),
+      item:due.item,view,bot,shortage,carried:false};
+  }
+  private prepareDeliveryLookup(){
+    if(!this.deliveryLookup||this.deliveryStockTimer||this.shuttingDown)return;
+    const ctx=this.deliveryContext(Date.now());
+    if(!ctx||ctx.key===this.lookupAttempt)return;
+    // Allow the originating journal/status query to finish. Never dispatch
+    // from requestFacts or a model poll. The lookup lane sends no writes.
+    this.deliveryStockTimer=setTimeout(()=>{
+      this.deliveryStockTimer=undefined;
+      const here=this.deliveryContext(Date.now());
+      if(!here||ctx.bot!==here.bot||here.key!==ctx.key)return;
+      this.lookupAttempt=here.key;
+      this.repairStock('site','','delivery');
+    },220);
+    this.deliveryStockTimer.unref();
+  }
   private activeDonation(now:number){
     const view=this.housingViewer?.();
     return view&&this.rpgProgress?.ordinaryDelivery?.(view.ownerUuid,view.worldKey,now);
@@ -1684,8 +1757,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const due=this.activeDonation(now);
     if(!due)return;
     const inventory=this.bridge?.bot?.inventory;
-    const counts=donationInventory(due,inventory?.slots);
-    return {due,counts,hint:donationHint(due,counts)};
+    const counts=donationInventory(due,this.bridge?.invSynced===false?undefined:inventory?.slots);
+    const ctx=this.deliveryContext?.(now);
+    const origin=ctx&&this.stashMaterials?.retrieval?.(ctx.view,ctx.item,now,ctx.shortage);
+    const searching=ctx&&this.deliveryLookup?.inFlight(ctx.key,now);
+    const extra=searching?'正在核对个人箱，等读数再采集，勿重复查。':origin;
+    return {due,counts,hint:donationHint(due,counts)+(extra?' '+extra:'')};
   }
   protected extensionCommandAdmission(command: string) {
     const inappropriate=this.merchantAdmission?.(command);
@@ -1813,6 +1890,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           this.repairStock('receipt');
           this.repairStock('receipt','','ration');
           this.repairStock('receipt','','merchant');
+          this.repairStock('receipt','','delivery');
         }else if(pageAccepted)this.onSupplyPage(receipt,Date.now());
       }
       const display=record(receipt)&&presentCensus(text,receipt);
@@ -2916,6 +2994,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       this.repairStock('help',text);
       this.repairStock('help',text,'ration');
       this.repairStock('help',text,'merchant');
+      this.repairStock('help',text,'delivery');
     }
     this.noteRescueCallout?.(text);
     // Only a trusted reply to a recent locate tp may close that route.
@@ -2975,6 +3054,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const bot=this.bridge?.bot;
       this.progressHere()?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid);
       if(text.startsWith('{"type":"MC_MARKET_STATUS"'))this.markSurveyCheckpoint();
+      if(/^\{\s*"type":\s*"MC_MARKET_(?:STATUS|CHECK)"/u.test(text))this.prepareDeliveryLookup?.();
       if(this.cooperationParty&&!text.startsWith('{')&&this.cooperationIdentity())this.cooperationParty.intent.notice(text,Date.now());
     }
     if (/^MC_(PROTECT(?:ION)?|LAND_ACCESS|GUILD_CHEST_EVENT) /.test(text))this.coBuildHere()?.observe(text);
@@ -2988,7 +3068,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const receivedAt=Date.now();
       const localText=this.journalClock?.project(text,this.housingViewer(),receivedAt)??text;
       const page=progress?.observe(localText,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid,receivedAt,
-        proof=>this.settleDeliveredSupply(proof));
+        proof=>this.settleDeliveredSupply(proof),taskKey=>this.prepareDeliveryRead?.(taskKey));
+      if(page?.journal.filter==='mine'||text.startsWith('MC_GUILD_STATUS '))this.prepareDeliveryLookup?.();
       if(page)this.contractRelease?.journal(page.journal,page.at,this.housingViewer());
       if(page&&bot&&this.housing?.engineering?.onSelfJournal){
         const read=this.housing.engineering.onSelfJournal(page.journal,this.housingViewer());
@@ -3414,7 +3495,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.recycleQuotes?.clear();
     this.shopLocations?.clear();
     this.trialEquipment?.clear();
-    this.repairLookup?.clear();
+    this.repairLookup?.clear();this.clearDeliveryReads?.();
     this.rationLookup?.clear();this.rationTicket=undefined;
     this.clearMerchant?.();
     this.stashMaterials?.clear();
@@ -3430,7 +3511,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.recycleQuotes?.clear();
     this.shopLocations?.clear();
     this.trialEquipment?.clear();
-    this.repairLookup?.clear();
+    this.repairLookup?.clear();this.clearDeliveryReads?.();
     this.rationLookup?.clear();this.rationTicket=undefined;
     this.clearMerchant?.();
     this.stashMaterials?.clear();

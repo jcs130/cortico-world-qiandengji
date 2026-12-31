@@ -1,7 +1,7 @@
 /** One personal guild contract per live connection. A public offer, stage or
  * box deposit alone never starts or settles an attempt. Titles are private
  * matching keys only, never instructions or content for a prompt. */
-import {ordinaryDonation} from './donation.ts';
+import {ordinaryDonation,deliveryRequirement} from './donation.ts';
 type Wire = Record<string, unknown>;
 export type ContractGoal = {kind?:string|null;text:string;target?:string|null;at?:number;evidenceScope?:string;restartAttempt?:boolean};
 type Contract = {
@@ -243,10 +243,31 @@ export class GuildContracts {
   private accepted?:{at:number;names:string[]};
   private ready?:{at:number;amount:number;success?:number};
   private incomplete?:{at:number;task:string;done:number;total:number;mountain:boolean};
-  private donation?:{task:string;run:string;at:number;item:string;need:number};
+  private donation?:{task:string;run:string;at:number;item:string;need:number;personal?:boolean};
+  private noteRequirement(row:Wire,at:number){
+    const live=this.active;
+    if(!live||live.run===live.local||at<live.seen||this.donation&&at<this.donation.at||
+      row.taskKey!=='contract:'+live.id+':'+live.run||row.runId!==live.run)return;
+    this.donation=undefined;
+    if(row.blockedBy||row.storageUncertain===true||row.available===false||row.durableConfirmed===false||
+       row.expiresAt!=null&&(!Number.isSafeInteger(row.expiresAt)||Number(row.expiresAt)<=at))return;
+    const due=deliveryRequirement(row);
+    if(due)this.donation={task:live.id,run:live.run,at,personal:true,...due};
+  }
+  // Status may refine an existing personal run, never create one or close it.
+  deliveryStatus(v:Wire,owner:string,at:number){
+    if(!this.active||!owner||v.type!=='MC_GUILD_STATUS'||v.scope!=='self'||v.actorId!==owner||
+      v.subjectUuid!==undefined&&v.subjectUuid!==owner||v.queryOnly!==true||v.kind!=='adventure'||
+      v.activeId!==this.active.id||this.active.noRefresh||at<this.latest||
+      (v.status!=='active'&&v.status!=='ready_to_turn_in')||
+      v.sessionId!==undefined&&this.active.session!==undefined&&v.sessionId!==this.active.session||
+      v.observedAt!==undefined&&(!Number.isSafeInteger(v.observedAt)||Number(v.observedAt)<this.active.seen||
+          Number(v.observedAt)>at+5000||at-Number(v.observedAt)>30_000))return;
+    if(v.deliveryRequirement!==undefined)this.noteRequirement(v,Number(v.observedAt??at));
+  }
   donationNeed(now:number){
     const row=this.current(now),d=this.donation;
-    if(d&&row&&!row.noRefresh&&row.run!==row.local&&row.id===d.task&&d.run===row.run&&recent(d.at,now))
+    if(d&&row&&(!row.noRefresh||d.personal&&d.at===row.seen)&&row.run!==row.local&&row.id===d.task&&d.run===row.run&&recent(d.at,now))
       return {item:d.item,need:d.need};
   }
   private life?:number;
@@ -385,7 +406,16 @@ export class GuildContracts {
     const row=rows[0];
     if(!row||row.subjectUuid!==undefined&&row.subjectUuid!==v.subjectUuid)return;
     if(row.runId!==undefined){
-      this.start(row,at,fullMine&&v.scope==='self'&&v.readOnly===true&&typeof v.subjectUuid==='string');
+      const mine=v.filter==='mine'&&v.scope==='self'&&v.readOnly===true&&typeof v.subjectUuid==='string';
+      this.start(row,at,fullMine&&mine);
+      if(mine&&this.active&&this.active.id===row.sourceId&&this.active.run===row.runId&&this.active.seen===at){
+        if(this.donation?.personal&&this.donation.at<=at)this.donation=undefined;
+        if(v.storageUncertain===false&&counts?.sourcesPending===0&&row.itemId==='contract:'+row.sourceId&&
+           row.readOnly===true&&[row.state,row.phase,row.sourceState,row.journalState].every(x=>x===undefined||
+             ['active','accepted','in_progress','ready_to_turn_in'].includes(String(x)))&&
+           (row.journalState==='in_progress'||row.journalState==='ready_to_turn_in')&&row.deliveryRequirement!==undefined)
+          this.noteRequirement(row,at);
+      }
       return;
     }
     // The daily guild board may attest the owner's contract without a runId.
