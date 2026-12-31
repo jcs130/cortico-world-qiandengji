@@ -1,5 +1,5 @@
 import { listBlueprintCatalog, selectBlueprintCatalog, type BlueprintCatalogPlan } from 'agent-mc-world/extension';
-import { qiandengjiServerQueriesForPlayer, shelterCertificate, untimedShelterStatus } from './server-query.ts';
+import { knownShelterPolicy, shelterVisualPolicy, shelterVisualReady, qiandengjiServerQueriesForPlayer, shelterCertificate, untimedShelterStatus } from './server-query.ts';
 import { inspectShelter, type ShelterFit } from './shelter-plan.ts';
 import { examDeadline } from './rpg-progress.ts';
 
@@ -8,7 +8,7 @@ export type RoomChoice = {key:string; version:string; missing:string[]; source:'
 type Fixture='bed'|'door'|'window';
 type BedRule={step:'bed'|'cover'|'clearance'|'check';point?:[number,number,number]};
 export type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'|'filed'; version?:string; detail:boolean; placed?:number; selected?:RoomChoice; unfit?:RoomChoice;
-  roomOpen?:boolean; checks?:Partial<Record<Fixture,boolean>>; bedRule?:BedRule };
+  visual?:'waiting'|'review'|'ready'|'inspect'; roomOpen?:boolean; checks?:Partial<Record<Fixture,boolean>>; bedRule?:BedRule };
 const exam='shelter_basic';
 export const roomId='guild-cozy-room';
 const info='先用 mc_query {"query":"guild.exam.info","arguments":["shelter_basic"]} 读题，再选图。';
@@ -88,8 +88,13 @@ export class ShelterExam {
       Array.isArray(d.proofs)&&d.proofs.length===1&&d.proofs[0]==='shelter'&&a.evaluationPolicy==='direct_result_v1':
       !!(same&&prev.detail&&a.evaluationPolicy===undefined);
     const result=record(a.result)?a.result:undefined;
-    if(result?.policy!==undefined&&result.policy!=='bed_and_roof_v1')return this.clear();
-    const rule=result?.policy==='bed_and_roof_v1'?bedRule(result):same?prev.bedRule:undefined;
+    if(result?.policy!==undefined&&!knownShelterPolicy(result.policy))return this.clear();
+    const visual=result?.policy===shelterVisualPolicy
+      ? shelterVisualReady(result,started,now+5000)?'ready'
+        : result.reason==='review_pending'||record(result.visualReview)&&result.visualReview.status==='review_pending'?'waiting'
+        : result.ready===true||a.canSubmit===true||a.state==='ready'?'inspect':'review'
+      : same&&result?.policy===undefined?prev.visual:undefined;
+    const rule=result&&knownShelterPolicy(result.policy)?bedRule(result):same?prev.bedRule:undefined;
     const placed=result?.newStructuralBlocks;
     const checks:Card['checks']=same?{...prev.checks}:{};
     const roomOpen=!!live&&(a.houseReason==='room_open_or_over_225_cells'||result?.reason==='room_open_or_over_225_cells'
@@ -109,9 +114,9 @@ export class ShelterExam {
     }
     if(record(d)&&!detail)return this.clear(); // A different rubric cannot be evaluated here.
     this.scope=scope(v);
-    this.card={run,started,expires,version,detail,checks,roomOpen,bedRule:rule,selected:same&&detail&&!rule?prev.selected:undefined,
+    this.card={run,started,expires,version,detail,checks,roomOpen,visual,bedRule:rule,selected:same&&detail&&!rule?prev.selected:undefined,
       until:Math.min(now+600_000,expires||Infinity),
-      phase:!run?'preview':a.state==='ready'||a.canSubmit===true||result?.ready===true?'ready':
+      phase:!run?'preview':(!visual||visual==='ready')&&(a.state==='ready'||a.canSubmit===true||result?.ready===true)?'ready':
         live?'active':same?prev.phase:'unknown',
       placed:typeof placed==='number'&&Number.isSafeInteger(placed)&&placed>=0?placed:undefined};
   }
@@ -122,6 +127,8 @@ export function examCue(c:Card,now=Date.now(),local:readonly string[]=[]){
   if(c.phase==='filed')return '小屋安居｜本场床和屋顶已验，证书已入档。保留现房，无需返回、重建或重复交卷。下一段查 guild.exam.promotion。';
   const live=c.phase==='active'||c.phase==='ready';
   const head='小屋安居｜'+(live?'本场'+(c.expires?examDeadline(c.expires):'不限时')+'，勿重复报名。':'仅预选，先报名再施工。');
+  if(c.visual==='waiting')return head+'等待服务端四视图复核，保留现房，不重建。结果更新后再查 guild.exam.status。';
+  if(c.visual==='inspect')return head+'视觉回执不完整，保留现房，核实本场 guild.exam.status。';
   if(c.phase==='ready')return head+'核对交卷回执，待交卷不等于通过。';
   if(!c.detail)return head+info;
   if(c.bedRule){
@@ -131,7 +138,7 @@ export function examCue(c:Card,now=Date.now(),local:readonly string[]=[]){
       step==='cover'?'床已定位，在床头和床脚各留一格空气，再核对屋顶'+cell+'，仅补缺处。':
       step==='bed'?'附近未定位到完整床，先靠近自己屋内的床复验。确无床再亲手放床，屋顶尚未验。':
       '核对本人完整床、床头床脚上方各一格空气及两列屋顶。';
-    return head+'本场只验床与屋顶。'+action+'保留现房，不重建。验收坐标不是蓝图锚点。站到床边查 guild.exam.status。';
+    return head+(c.visual?'本场还需核对四视图。':'本场只验床与屋顶。')+action+'保留现房，不重建。验收坐标不是蓝图锚点。站到床边查 guild.exam.status。';
   }
   if(c.roomOpen)return head+'服务端从床出发扫描未闭合或过大。扫描边界不是施工坐标，勿拿它当蓝图锚点。先核床位、门洞和墙体缺口，保留现房。';
   const stage=c.placed?'已计'+c.placed+'格，先查缺补漏。':live?'本人新建，旧房不算。':'';

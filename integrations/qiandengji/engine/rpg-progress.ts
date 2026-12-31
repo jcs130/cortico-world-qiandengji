@@ -57,7 +57,7 @@ type Trial=ReturnType<TrialSearchState['facts']>;
 type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
 type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;liveExam?:boolean;
-  journalState?:string;startedAt?:number;needsCooperation?:boolean;companionWitness?:boolean;
+  journalState?:string;startedAt?:number;certificateOnly?:boolean;needsCooperation?:boolean;companionWitness?:boolean;
   progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
   issuer?:boolean;participant?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
@@ -118,6 +118,11 @@ function assertsTrialReady(text:string|null){
 }
 export function attemptScope(world:string,kind:Kind,key:string,run:string){
   return kind+':'+createHash('sha256').update(JSON.stringify([world,kind,key,run])).digest('hex');
+}
+// Keep full identifiers for matching. Do not render a numeric UUID head as a location.
+function displayAttempt(run:string,limit?:number) {
+  return /^\d{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu.test(run)
+    ? '编号…'+run.slice(-6)+'（非坐标）' : '@'+run.slice(0,limit);
 }
 const guildExamTarget=(goal:Goal)=>/^guild\.exam\.[a-z][a-z0-9_-]{0,63}$/u.test(goal.target?.trim()??'');
 const cooperationGoal=(goal:Goal)=>/守约协作(?:证书|考试|实操)/u.test(goal.text);
@@ -555,6 +560,7 @@ export class RpgProgress {
       const liveExam=wire[1]==='GUILD_EXAM'&&r.available===true&&!!runId&&(expiresAt?expiresAt>now:untimedShelterStatus(r))&&
         (r.state==='active'||r.state==='ready')&&!!started&&started<=now&&!inactive.has(phase);
       const row={kind,id:key,runId,phase,observedAt:at,expiresAt,...fields,...(liveExam?{liveExam:true}:{}),
+        ...(filed&&r.purpose==='certificate'?{certificateOnly:true}:{}),
         ...(liveExam&&awaitingCooperation(r)?{needsCooperation:true,...(companionRoute(r)?{companionWitness:r.companionCombatWitnessed===true}:{})}:{}),
         ...(wire[1]==='GUILD_EXAM'&&started&&started<=now?{startedAt:started}:{}),
         ...(page&&id(r.journalState)?{journalState:String(r.journalState)}:{}),
@@ -660,7 +666,7 @@ export class RpgProgress {
       const next=step?.judgment&&!step.blocker&&!steps?.some(s=>s.dependsOn)
         ? '按本人实证逐项登记 mc_goal milestone(slot='+goal.slot+',step='+(index+1)+',judgment)，本项：'+step.judgment.slice(0,58)
         : '核对原槽各项证据';
-      return ref+proof.id+'@'+proof.run.slice(0,8)+
+      return ref+proof.id+displayAttempt(proof.run,8)+
         (proof.source==='commit'?' 本人已交单。':' 本人原场次历史已完成。')+
         rewardReceiptSummary+next+'；齐后 done。勿返工、重交或另接。';
     }
@@ -878,6 +884,10 @@ export class RpgProgress {
     }
     return rows;
   }
+  routeIdentifiers(trial:Trial,now=Date.now()){
+    return this.facts(trial,now).flatMap(r=>r.runId&&!r.verified&&!inactive.has(r.phase)
+      &&!['complete','submitted','completed','passed'].includes(r.phase)?[r.runId]:[]);
+  }
   taskCounts(now=Date.now()){
     const page=this.journalPage;
     return page?.counts&&page.at<=now+5000&&now<page.validUntil?{...page.counts}:undefined;
@@ -907,7 +917,7 @@ export class RpgProgress {
         return s.at?' 参考点 ['+s.at.join(',')+']；先辨入口，进入新区段后再核计数':' 先找到实门并换界，再复核';
       return nextCue(r,rows,focus);
     };
-    const details=[...rows].sort((a,b)=>priority(a)-priority(b)).slice(0,4).map(r=>r.kind+':'+r.id+'@'+(r.runId??'场次待查')+
+    const details=[...rows].sort((a,b)=>priority(a)-priority(b)).slice(0,4).map(r=>r.kind+':'+r.id+(r.runId?displayAttempt(r.runId):'@场次待查')+
       (r.floor?' 第'+r.floor+'层':'')+' '+r.phase+(r.verified?' 已验':'')+
       (r.issuer?' 本人发布，等接单者交付':'')+(r.progress===undefined?'':' 进度'+r.progress+'/'+(r.target??'?'))+
       (r.currentStage?' 当前'+r.currentStage:r.stage===undefined?'':' 第'+r.stage+'/'+(r.stages??'?')+'段')+
@@ -945,7 +955,7 @@ export class RpgProgress {
     const conflicts=existing.filter(g=>g.evidenceScope&&g.evidenceScope!==binding);
     const current=existing.find(g=>g.evidenceScope===binding);
     const deadline=row.liveExam?(row.expiresAt?examDeadline(row.expiresAt):'不限时'):'';
-    return '[考试现场] '+(deadline?'服务端本场'+deadline+'。目标若写“已过期”，以本场回执为准。':'')+row.id+' @'+run.slice(0,12)+' '+row.phase+'，勿重复报名。'
+    return '[考试现场] '+(deadline?'服务端本场'+deadline+'。目标若写“已过期”，以本场回执为准。':'')+row.id+' '+displayAttempt(run,12)+' '+row.phase+'，勿重复报名。'
       +(row.needsCooperation?teamworkHint(row):'')
       +(conflicts.length?'#'+conflicts.map(g=>g.slot).join('/#')+' 绑定其他场次，勿继承旧阻塞或成绩。':'')
       +(current?'本场已登记 #'+current.slot+'，勿重建。'+(current.status==='blocked'?'核实障碍已解除才用 resume。':'')
@@ -1118,6 +1128,8 @@ export class RpgProgress {
         return '本场到达第'+row.floor+'层，尚无第'+floor+'层清场凭据。查 mc_query trial.status，须见本人同层 floorCleared=true，勿提前登记。';
     }
     if(!row?.runId||row.phase==='expired')return reject(kind==='exam'?'未匹配当前考试场次，蓝图名不是考题 ID，旧场次不可续用':'没有该目标的有效场次');
+    if(kind==='exam'&&row.certificateOnly&&/(?:成功晋[级升]|晋[级升](?:到|至|成功|下[一个]+段|[黄金铂银钻铜白]|[A-Z0-9])|升至.{0,6}段位)/u.test(text))
+      return reject('本场只确认拿证，晋级需另查 guild.exam.promotion 与当前段位');
     if(kind==='trial'&&row.verified&&!binding)return reject('试炼终局缺少原场次绑定');
     if(kind==='contract'&&(row.reward==='deposited'||row.verified&&goal.at!==undefined&&!binding))
       return reject('交付回执缺少原实例绑定');

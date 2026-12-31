@@ -220,12 +220,13 @@ export function wrapMinecraftDraftChat(
 type PlanningPort = MinecraftClientOptions['planning' & keyof MinecraftClientOptions];
 type PlanningFactory = (options:{
   url:string; apiKey?:string; model:string; reasoningEffort?:string;
+  budgetDir?:string;
   alternate?: {model:string; reasoningEffort?:string};
   onUsage(usage:Parameters<WorldHost['reportUsage']>[0], info:{model:string;trigger:string}):void;
   onResult(info:{model:string;trigger:string;status:string;elapsedMs:number;http?:number}):void;
 })=>PlanningPort;
 
-export function minecraftHostServices(host: WorldHost, secret: (name: string) => string):
+export function minecraftHostServices(host: WorldHost, secret: (name: string) => string, budgetDir?:string):
   Pick<MinecraftClientOptions, 'reviewScene' | 'cognition' | 'draftChat'> & {planning?:PlanningPort} {
   const get = (name: string) => secret(name)?.trim();
   const gateway = (base: string | undefined, keyEnv: string | undefined) => {
@@ -250,6 +251,8 @@ export function minecraftHostServices(host: WorldHost, secret: (name: string) =>
       const alternate=get('CORTICO_MINECRAFT_PLANNING_ALTERNATE');
       planning=factory({
         ...gateway(get('CORTICO_MINECRAFT_PLANNING_URL'),get('CORTICO_MINECRAFT_PLANNING_KEY_ENV')),
+        // One host budget survives reconnects and server switches. The SDK stores no game data here.
+        ...(budgetDir ? {budgetDir} : {}),
         model:primary,reasoningEffort:get('CORTICO_MINECRAFT_PLANNING_REASONING'),
         ...(alternate?{alternate:{model:alternate,reasoningEffort:get('CORTICO_MINECRAFT_PLANNING_ALTERNATE_REASONING')}}:{}),
         onUsage:(usage,{model,trigger})=>{
