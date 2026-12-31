@@ -409,7 +409,7 @@ export class RpgProgress {
   }
   // v1 has no shared snapshot revision. A page is a view, never a replacement
   // for the domain ledger and never a fragment to append to an earlier page.
-  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string;offers?:string[];mineAll:boolean};
+  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string;offers?:string[];mineAll:boolean;confirmedMine:boolean;emptyMine?:boolean};
   /** A journal summary can prompt a read, never stand in for a status receipt. */
   journalShelter(now=Date.now()){
     const page=this.journalPage;
@@ -464,6 +464,33 @@ export class RpgProgress {
     if(row?.id!=='tm_hill_walk')return;
     if(goals.some(g=>g.status!=='paused'&&g.target==='contract:'+row.id&&
       g.evidenceScope&&this.belongs(row,g.evidenceScope)))return {minimumY:120};
+  }
+  // A legacy acceptance may only have a local key after reconnect. The
+  // authenticated journal can still describe terrain for the live journey.
+  // This never rebinds a slot or authorizes credit, movement or a refresh.
+  terrainAim(goals:readonly (ContractGoal&{status?:string;recheckHold?:boolean})[],owner:string,world:string,now=Date.now()){
+    const bound=this.elevationAim(goals,owner,world,now);
+    if(bound)return bound;
+    if(world!=='minecraft:overworld'&&world!=='minecraft:aincrad')return;
+    const live=this.confirmedGuild(owner,world,now),page=this.journalPage;
+    if(live?.id!=='tm_hill_walk'||!page?.confirmedMine||page.at!==live.seen||page.at>now||now>=page.validUntil)return;
+    const target='contract:'+live.id,row=page.rows.get(target);
+    if(!row||row.runId!==live.run||row.observedAt!==page.at||row.blockedBy||row.verified||row.canSubmit||
+       row.journalState!=='in_progress'||row.next!=='/mycli guild status')return;
+    const active=goals.filter(g=>g.status==='active'&&g.target===target);
+    if(active.length!==1||active[0]!.recheckHold||!/^contract:[a-f0-9]{64}$/.test(active[0]!.evidenceScope??''))return;
+    return {minimumY:120};
+  }
+  // An old personal page can justify exactly one read, never navigation or credit.
+  terrainCheckAt(owner:string,world:string,now:number){
+    const p=this.journalPage;
+    if(!owner||owner!==this.subject||world!==this.world||!p?.confirmedMine||now<p.at||now-p.at>600_000)return;
+    const row=p.rows.get('contract:tm_hill_walk');
+    if(!row?.runId||row.verified||row.canSubmit||row.blockedBy||row.observedAt!==p.at||
+       row.journalState!=='in_progress'||row.expiresAt!==null&&now>=row.expiresAt)return;
+    const current=this.contracts.current(now);
+    if(current&&(current.noRefresh||current.run!==row.runId||current.id!==row.id))return;
+    return p.at;
   }
   otherAssignment(goal:ContractGoal,owner:string,world:string,now=Date.now()){
     if(!goal.evidenceScope||!/^contract:[a-f0-9]{64}$/.test(goal.evidenceScope)||
@@ -688,7 +715,11 @@ export class RpgProgress {
         r.journalState==='available'&&r.phase==='available'&&id(r.sourceId)&&
         (r.worldKey===undefined||r.worldKey===this.world)?[String(r.sourceId)]:[]);
       const mineAll=!newer&&(v.filter==='mine'||v.filter==='all');
-      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun,offers:newer?undefined:offers,mineAll};
+      const emptyMine=mineAll&&v.filter==='mine'&&v.pages===1&&v.page===1&&v.storageUncertain===false&&
+        counts?.accepted===0&&counts.sourcesPending===0&&Array.isArray(v.items)&&!v.items.length;
+      const confirmedMine=mineAll&&v.filter==='mine'&&v.readOnly===true&&v.scope==='self'&&v.subjectUuid===uuid&&
+        v.page===1&&v.pages===1&&v.storageUncertain===false&&counts?.sourcesPending===0;
+      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun,offers:newer?undefined:offers,mineAll,confirmedMine,emptyMine};
       if(!newer)return {journal:v,at};
     }
   }
@@ -712,6 +743,12 @@ export class RpgProgress {
       if(!proof){
         const recheck=this.recheckReceipt(goal,goal.evidenceScope,now);
         if(recheck&&!stale)stale=ref+recheck;
+        const page=this.journalPage;
+        if(!stale&&goal.status==='blocked'&&page?.emptyMine&&now>=page.at&&now<page.validUntil&&
+            !this.contracts.current(now)&&goal.at!==undefined&&goal.at<=page.at){
+          const request=this.receipts.recoveryRead(goal,(id,run)=>attemptScope(this.world,'contract',id,run));
+          if(request)stale=ref+'在办为空不证明交单。只查 mc_query '+JSON.stringify(request)+'，勿重复交付。';
+        }
         continue;
       }
       const steps=goal.plan?.steps;

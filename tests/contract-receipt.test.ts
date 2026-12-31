@@ -288,3 +288,47 @@ it('keeps historical reads market-only and rejects malformed daily commits',()=>
     expect(reason(9300,own,key)).toBeTruthy();
   }
 });
+
+it.each([live,past])('matches the saved @ spelling on $type only with the full bound run',receipt=>{
+  const {r,feed,reason}=fixture();
+  const saved={...goal,target:'contract:'+id+'@'+run};
+  feed(wire(receipt));
+  expect(reason(9200,saved)).toBeNull();
+  expect(r.settlementHint([saved],9200)).toContain(receipt===live?'本人已交单':'历史已完成');
+  expect(r.rejection(saved,'milestone',trial,'已取出奖励',scope,9200)).toBeTruthy();
+  for(const target of [saved.target.slice(0,-1),saved.target+':extra',saved.target.replace(run,other),
+      saved.target.replace(id,'tm_different'),'contract:'+id+'@'+run.slice(0,8)]){
+    expect(reason(9200,{...saved,target})).toBeTruthy();
+  }
+  expect(reason(9200,saved,attemptScope(world,'contract',id,other))).toBeTruthy();
+  expect(reason(9200,{...saved,text:goal.text+' @'+other})).toBeTruthy();
+  expect(reason(9200,{...saved,at:24000})).toBeTruthy();
+  expect(reason(129000,saved)).toContain('journal.receipt');
+  r.bind('minecraft:elsewhere');
+  expect(r.settlementHint([saved],9200)).toBeUndefined();
+});
+
+it('offers an exact read on an empty self journal without credit, and never re-prompts on a negative receipt',()=>{
+  const counts={accepted:0,in_progress:0,paused:0,ready_to_turn_in:0,ready_to_claim:0,blocked:0,closed:0,available:0,sourcesPending:0};
+  const empty={schemaVersion:1,type:'journal',scope:'self',subjectUuid:me,readOnly:true,sessionId,sequence:1,filter:'mine',
+    pageSize:7,page:1,pages:1,groups:['guild','skills'],counts,items:[],observedAt:8000,storageUncertain:false};
+  const saved={...goal,target:'contract:'+id+'@'+run,status:'blocked'};
+  const {r,feed,reason}=fixture();
+  const hint=(g=saved,now=8200)=>r.settlementHint([g],now);
+  expect(hint()).toBeUndefined();
+  expect(feed('MC_JOURNAL '+JSON.stringify(empty),8100)).toBeTruthy();
+  expect(hint()).toContain(JSON.stringify({query:'journal.receipt',arguments:[id,run]}));
+  expect(reason(8200,saved)).toBeTruthy();
+  expect(hint({...saved,target:common.taskKey})).toContain('journal.receipt');
+  expect(hint({...saved,target:common.taskKey.replace(run,other)})).toBeUndefined();
+  expect(hint({...saved,status:'paused'})).toBeUndefined();
+  expect(hint(saved,130000)).toBeUndefined();
+  for(const patch of [{counts:{...counts,sourcesPending:1}},{storageUncertain:true},{pages:2},{filter:'ready'},{subjectUuid:other}]){
+    const blocked=fixture();
+    blocked.feed('MC_JOURNAL '+JSON.stringify({...empty,...patch}),8100);
+    expect(blocked.r.settlementHint([saved],8200)).toBeUndefined();
+  }
+  feed(wire(past,{state:'cancelled'}));
+  expect(hint(saved,9200)).toBeUndefined();
+  expect(reason(9200,saved)).toBeTruthy();
+});

@@ -12,6 +12,11 @@ export function ordinaryDonation(v:Record<string, unknown>){
 }
 type Due = {item:string;need:number};
 type Entry = {name?:string;count?:number;nbt?:unknown;customName?:unknown;components?:unknown[];removedComponents?:unknown[];componentMap?:Map<string,unknown>};
+/** Use the same component test on player slots and live container stacks.
+ * Inventory location is checked separately at claim time. */
+export function ordinaryStack(s:Entry){
+  return !s.nbt && !s.customName && !s.components?.length && !s.removedComponents?.length && !s.componentMap?.size;
+}
 export function donationInventory(due:Due,slots:readonly (Entry|null|undefined)[]|undefined){
   if(!Array.isArray(slots)||slots.length<45)return;
   let plain=0,custom=0,bar=0;
@@ -19,19 +24,24 @@ export function donationInventory(due:Due,slots:readonly (Entry|null|undefined)[
     const s=slots[i];
     if(!s||s.name!==due.item)continue;
     if(!Number.isSafeInteger(s.count)||s.count<=0||s.count>99)return;
-    if(s.nbt||s.customName||s.components?.length||s.removedComponents?.length||s.componentMap?.size)custom+=s.count;
+    if(!ordinaryStack(s))custom+=s.count;
     else if(i>=36)bar+=s.count;
     else plain+=s.count;
   }
   return {plain,custom,bar};
 }
+// GuildManager.countPlainStorage iterates PlayerInventory.getStorageContents:
+// both the ordinary inventory and the hotbar, never armor or the offhand.
+export function donationAvailable(counts:ReturnType<typeof donationInventory>){
+  return counts ? counts.plain+counts.bar : 0;
+}
 export function donationHint(due:Due,counts:ReturnType<typeof donationInventory>){
   const intro='[公会交物] 普通 '+due.item+'×'+due.need+'，进度是交物，不是继续刷前一阶段。';
-  if(!counts)return intro+'库存待同步。实物放主背包，勿存箱。';
-  const {plain,custom,bar}=counts;
-  const gap=Math.max(0,due.need-plain);
-  const step=!gap?'单独用 /mycli guild claim 交付，等本人回执。':
-    (bar?'先把快捷栏普通货移入主背包。':'')+(bar<gap?'找普通货，先核库存或交易。':'');
-  return intro+'主背包普通候选 '+plain+'/'+due.need+(custom?'，特殊 '+custom+' 不计':'')+
-    (bar?'，快捷栏普通 '+bar:'')+'。勿存箱。'+step;
+  if(!counts)return intro+'库存待同步。背包和快捷栏可用，勿存箱。';
+  const {custom,bar}=counts;
+  const have=donationAvailable(counts);
+  const step=have>=due.need?'单独用 /mycli guild claim 交付，等本人回执。':
+    '还缺 '+(due.need-have)+'，先核库存或交易。';
+  return intro+'随身普通候选 '+have+'/'+due.need+(bar?'（含快捷栏 '+bar+'）':'')+
+    (custom?'，特殊 '+custom+' 不计':'')+'。勿存箱。'+step;
 }

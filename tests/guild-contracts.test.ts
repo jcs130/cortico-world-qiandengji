@@ -598,15 +598,61 @@ it('preflights a stow-then-claim batch and rechecks actual variants after a new 
   Object.defineProperty(e,'bridge',{value:{bot:{inventory:{slots}}},configurable:true});
   const claim={skill:'chat',text:'/mycli guild claim'};
   expect(e.deliveryCheck(now+100)).toMatchObject({counts:{plain:0,bar:1,custom:3}});
-  expect(e.extensionEligibleStock(now+100).get('cod')).toBe(0);
+  expect(e.extensionEligibleStock(now+100).get('cod')).toBe(1);
+  const rule=e.extensionTransferRule(now+100);
+  expect(rule).toMatchObject({item:'cod',need:3,mainOnly:false});
+  expect(rule.accepts(cod)).toBe(true);
+  for (const item of [slots[13],slots[14],slots[15],{...cod,removedComponents:['lore']}])
+    expect(rule.accepts(item)).toBe(false);
+  expect(e.extensionTransferRule(now+121_000)).toBeUndefined();
+  e.housingViewer=()=>({ownerUuid:me,worldKey:'minecraft:elsewhere'});
+  expect(e.extensionTransferRule(now+100)).toBeUndefined();
+  e.housingViewer=()=>({ownerUuid:me,worldKey:world});
   expect(e.extensionEligibleStock(now+121_000)).toBeUndefined();
   expect(e.extensionCommandAdmission(claim.text)).toContain('特殊 3 不计');
   expect(e.extensionAdmission([{skill:'stow',item:'cod',count:3},claim])).toContain('整单未执行');
-  slots[10]={...cod,count:3};
+  // Player storage spans 9..44. Do not leave qualifying items behind
+  // or ask for a redundant slot move when the last item is on the bar.
+  slots[10]={...cod,count:2};
+  expect(e.deliveryCheck(Date.now()).hint).toContain('3/3（含快捷栏 1）');
   expect(e.deliveryCheck(Date.now()).hint).toContain('单独用');
   expect(e.extensionEligibleStock(Date.now()).get('cod')).toBe(3);
   expect(e.extensionCommandAdmission(claim.text)).toBeFalsy();
   expect(e.extensionAdmission([{skill:'stow',item:'sand',count:3},claim])).toBeFalsy();
   slots[10]=null;
+  slots[44]={...cod,count:2};
+  expect(e.extensionEligibleStock(Date.now()).get('cod')).toBe(3);
+  expect(e.extensionCommandAdmission(claim.text)).toBeFalsy();
+  slots[44]=null;
   expect(e.extensionCommandAdmission(claim.text)).toContain('未发交付');
+});
+
+it('uses a fresh personal journey for terrain only when a pre-reconnect slot still carries a provisional key',()=>{
+  const {r,feed}=fixture(),id='tm_hill_walk';
+  const next={...item,itemId:'contract:'+id,sourceId:id,runId:'real-run-after-accept'};
+  const old={slot:5,revision:4,text:'计划',status:'active',target:'contract:'+id,
+    evidenceScope:attemptScope(world,'contract',id,'accept-1400')};
+  const advice=(change:object={},t=1600)=>r.terrainAim([{...old,...change}],me,world,t);
+  expect(advice()).toBeUndefined();
+  feed(page([next],{storageUncertain:true}),1450);
+  expect(advice({},1455)).toBeUndefined();
+  feed(page([next],{storageUncertain:false}),1500);
+  expect(r.elevationAim([old],me,world,1600)).toBeUndefined();
+  expect(advice()?.minimumY).toBe(120);
+  expect(r.contractReminder([old],1600)).toContain('restartAttempt:true');
+  expect(r.contractAdmission(old,1600)).toContain('场次已失效');
+  expect(r.activeContractGoal([old],me,world,1600)).toBeUndefined();
+  expect(r.rejection(old,'done',none,undefined,old.evidenceScope,1600)).toBeTruthy();
+  expect(r.scope({...old,restartAttempt:true},none,1600)).toBe(attemptScope(world,'contract',id,next.runId));
+  for(const change of [{status:'paused'},{status:'blocked'},{target:old.target+'@other-run'},{target:'different'},
+    {evidenceScope:undefined},{recheckHold:true}])expect(advice(change)).toBeUndefined();
+  expect(r.terrainAim([old,{...old,slot:2}],me,world,1600)).toBeUndefined();
+  expect(r.terrainAim([old],other,world,1600)).toBeUndefined();
+  expect(r.terrainAim([old],me,'minecraft:world_new',1600)).toBeUndefined();
+  expect(advice({},150000)).toBeUndefined();
+  feed(page([next],{filter:'all',storageUncertain:false}),1700);
+  expect(advice({},1800)).toBeUndefined();
+  feed(page([{...next,journalState:'ready_to_turn_in'}],{storageUncertain:false}),1900);
+  expect(advice({},2000)).toBeUndefined();
+  expect(old.evidenceScope).toBe(attemptScope(world,'contract',id,'accept-1400'));
 });
