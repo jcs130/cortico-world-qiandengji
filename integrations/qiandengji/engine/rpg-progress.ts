@@ -458,6 +458,20 @@ export class RpgProgress {
     const row=this.contracts.current(now);
     if(row&&!row.noRefresh&&row.run!==row.local)return row;
   }
+  // Only guide placement. A geometry match never updates journal progress.
+  needsStandingLight(goals:readonly (ContractGoal&{status?:string;recheckHold?:boolean})[],owner:string,world:string,now:number):boolean{
+    const live=this.confirmedGuild(owner,world,now),page=this.journalPage;
+    if(live?.id!=='tm_lantern_evening'||!page?.confirmedMine||page.at>now||now-page.at>=120000||
+       now>=page.validUntil||page.at>live.seen)return false;
+    const target='contract:'+live.id,row=page.rows.get(target);
+    if(!row||row.observedAt!==page.at||row.runId!==live.run||row.blockedBy||row.unavailable||row.verified||row.canSubmit||
+       row.phase!=='active'||row.journalState!=='in_progress'||row.stage!==2||
+       row.target===undefined||row.progress===undefined||row.progress>=row.target||
+       row.expiresAt!==null&&row.expiresAt<=now)return false;
+    const matches=goals.filter(g=>(g.status==='active'||g.status==='blocked')&&g.target===target);
+    const goal=matches[0];
+    return matches.length===1&&!!goal?.evidenceScope&&!goal.recheckHold&&this.belongs(live,goal.evidenceScope);
+  }
   elevationAim(goals:readonly (ContractGoal&{status?:string})[],owner:string,world:string,now=Date.now()){
     if(world!=='minecraft:overworld'&&world!=='minecraft:aincrad')return;
     const row=this.confirmedGuild(owner,world,now);
@@ -731,8 +745,11 @@ export class RpgProgress {
     // Only market orders support journal.receipt. A daily commit cannot be
     // re-read there and does not authorize re-submission or reward claims.
     if(r&&now-r.at>120_000&&r.id.startsWith('db_'))return '该日单本人交单回执已过复核时限；日单不支持历史原单查询。查 mc_query guild.board 核对当日状态，保留原记录，勿重交。';
-    if(r&&now-r.at>120_000)return '原单结算旁证过期，仅复核 mc_query '+JSON.stringify({
+    if(r&&now-r.at>120_000)return '原单结算旁证过期，arguments 只填两项，不重复命令。仅复核 mc_query '+JSON.stringify({
       query:'journal.receipt',arguments:[r.id,r.run]})+'，不要重交或用新单替代。';
+  }
+  canReconcileReceipt(goal:ContractGoal,now:number){
+    return !!this.settlement(goal,goal.evidenceScope,now);
   }
   settlementHint(goals:readonly ContractSlot[],now:number){
     let stale:string|undefined;
@@ -759,7 +776,8 @@ export class RpgProgress {
         : '核对原槽各项证据';
       return ref+proof.id+displayAttempt(proof.run,8)+
         (proof.source==='commit'?' 本人已交单。':' 本人原场次历史已完成。')+
-        rewardReceiptSummary+next+'；齐后 done。勿返工、重交或另接。';
+        rewardReceiptSummary+(goal.status==='blocked'?'原槽已受阻，仅恢复验收 mc_goal '+JSON.stringify({resume:goal.slot})+'，勿返工或重交。':
+          next+'；齐后 done。勿返工、重交或另接。');
     }
     return stale;
   }
@@ -917,7 +935,16 @@ export class RpgProgress {
     if(pending)return pending;
     const candidate=this.boundContractGoal(goal,goal.evidenceScope);
     const live=this.contracts.match(candidate,now);
-    if(live&&(!goal.evidenceScope||this.belongs(live,goal.evidenceScope)))return null;
+    if(live&&(!goal.evidenceScope||this.belongs(live,goal.evidenceScope))){
+      const page=this.journalPage,slot=page?.rows.get('contract:'+live.id);
+      if(page?.mineAll&&page.at<=now&&now<page.validUntil&&page.at===live.seen&&slot?.runId===live.run&&slot.stage){
+        for(const [ref] of goal.text.matchAll(/\bcontract:[\w.-]+:[\w.-]+:stage_[1-9]\d{0,4}\b/gu)){
+          if(!ref.endsWith(':stage_'+slot.stage))
+            return '本人当前委托是第 '+slot.stage+' 阶段。核对原单后在原槽 revise，保留 target；交付步骤用当前阶段，勿重领。';
+        }
+      }
+      return null;
+    }
     const closed=this.contracts.delivery(candidate,now);
     if(closed&&goal.evidenceScope&&this.belongs(closed,goal.evidenceScope))return null;
     const current=this.contracts.current(now);

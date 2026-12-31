@@ -156,3 +156,124 @@ it('separates a merchant settlement from the completion of an individual request
   }
   expect(wrongVillageSettlement({text:'卖给商人'},'村庄收购单已完成')).toBeUndefined();
 });
+
+const oldDelivery={text:'完成河畔村民的村庄委托：送3根木棍到 (12,64,-7)'};
+const handIn={...oldDelivery,target:order.id};
+const accept='/mycli guild village accept '+order.id;
+const personal='/mycli guild village status';
+it('returns the real guild syntax without silently committing a different operation',()=>{
+  const v=new VillageCommissions();
+  for (const verb of ['info','accept','deliver']) {
+    const denial=v.admission('/mycli village quest '+verb+' '+order.id,view,3000);
+    expect(denial).toContain('未发送');
+    expect(denial).toContain('/mycli guild village '+verb+' '+order.id);
+  }
+  expect(v.admission('/mycli village quest status',view,3000)).toContain(personal);
+  expect(v.admission('/mycli guild village info 1',view,3000)).toContain('/mycli guild village list');
+  for(const cmd of [personal,accept,'/mycli village threat','/mycli village support','/mycli village villagers',
+    '/say /mycli village quest status','/mycli quest status','/mycli guild village list 2'])
+    expect(v.admission(cmd,view,3100)).toBeNull();
+});
+it('never turns a board offer, bare destination, material count or an unacknowledged accept into a delivery trip',()=>{
+  const v=new VillageCommissions();
+  v.observe(line(1000,board),view,1000);
+  expect(v.dispatchIssue(oldDelivery,view,1100)).toContain('target');
+  expect(v.dispatchIssue(handIn,view,1100)).toContain(accept);
+  expect(v.admission(deliver,view,1100)).toContain('未交付');
+  expect(v.dispatchIssue({...handIn,text:'先接取村庄委托，再送材料'},view,1100)).toBeUndefined();
+  expect(v.dispatchIssue({text:'给村民盖小屋，自己送木棍给朋友'},view,1100)).toBeUndefined();
+  expect(v.dispatchIssue({text:'完成村庄收购单，送木棍'},view,1100)).toBeUndefined();
+  expect(v.dispatchIssue({text:'查询是否有村民委托'},view,1100)).toBeUndefined();
+  v.submitted(accept,view,1150);
+  expect(v.dispatchIssue(handIn,view,1200)).toContain(personal);
+  expect(v.admission(deliver,view,1200)).toContain('未交付');
+  v.observe(line(1300),view,1300);
+  expect(v.dispatchIssue(handIn,view,1500)).toBeUndefined();
+  expect(v.admission(deliver,view,1500)).toBeNull();
+  expect(v.dispatchIssue({...handIn,target:different},view,1500)).toContain(personal);
+  for(const other of [{...view,worldKey:'foreign'},{...view,connection:9},{...view,ownerUuid:'other'}])
+    expect(v.dispatchIssue(handIn,other,1500)).toContain(personal);
+  expect(v.dispatchIssue(handIn,view,1_000_000)).toContain(personal);
+});
+it('recovers a legacy destination using one personal read and no inference by issuer or coordinates',()=>{
+  const v=new VillageCommissions();
+  const t=v.initialRead([oldDelivery],view,1000)!;
+  expect(t.command).toBe(personal);
+  expect(v.initialRead([oldDelivery],view,1200)).toBeUndefined();
+  v.observe(line(1500,status()),view,1500);
+  expect(t.valid([oldDelivery],view,1600)).toBe(false);
+  expect(v.defer(oldDelivery,view,1600)).toContain('target');
+  expect(v.defer({...oldDelivery,status:'paused'},view,1600)).toBeUndefined();
+  expect(v.defer(handIn,view,1700)).toBeUndefined();
+  expect(villagePlanKey(oldDelivery)).toBeUndefined();
+});
+it('does not keep retrying an order declined by player_limit or mistake the active job for the other one',()=>{
+  const v=new VillageCommissions();
+  const active={...order,id:different};
+  v.observe(line(1000,status([active])),view,1000);
+  v.observe(line(1100,{status:'player_limit',card:{...order,status:'open'}}),view,1100);
+  expect(v.admission(accept,view,1300)).toContain('上限');
+  expect(v.admission(deliver,view,1400)).toContain('未交付');
+  expect(v.hint(view,1400)).toContain(different);
+  expect(v.admission('/mycli guild village deliver '+different,view,1400)).toBeNull();
+  expect(v.admission(accept,{...view,revision:4},1400)).toBeNull();
+  expect(v.admission(accept,view,200_000)).toBeNull();
+  v.observe(line(2000,status([])),view,2000);
+  expect(v.admission(accept,view,2100)).toBeNull();
+});
+
+const bread={...order,target:'minecraft:bread'};
+const sendBread={text:'村民委托：送3个面包',target:bread.id,at:1050,status:'active'};
+const done={action:'deliver',status:'completed',counted:3,card:{...bread,progress:3,status:'completed'}};
+it('binds delivery only before hand-in and matches a fresh counted receipt without claiming a reward',()=>{
+  const v=new VillageCommissions();
+  v.observe(line(1000,{card:bread}),view,1000);
+  const evidenceScope=v.binding(sendBread,view,1100);
+  expect(evidenceScope).toMatch(/^village:[a-f0-9]{64}$/);
+  const bound={...sendBread,evidenceScope};
+  expect(v.deliveryRejection(bound,view,1150,'done')).toBeTruthy();
+  expect(v.deliveryRejection(bound,view,1150,'milestone','备好粮食')).toBeUndefined();
+  expect(v.deliveryRejection(bound,view,1150,'milestone','交付3个面包')).toBeTruthy();
+  v.observe(line(1200,{action:'deliver',status:'issuer_out_of_reach',card:bread,counted:0}),view,1200);
+  expect(v.deliveryRejection(bound,view,1210,'done')).toBeTruthy();
+  v.observe(line(1300,done),view,1300);
+  expect(v.binding(sendBread,view,1400)).toBeUndefined();
+  expect(v.binding(bound,view,1400)).toBe(evidenceScope);
+  expect(v.deliveryRejection(bound,view,1400,'done')).toBeNull();
+  expect(v.deliveryRejection(bound,view,1400,'milestone','交付3个面包')).toBeNull();
+  expect(v.deliveryRejection(bound,view,1400,'milestone','交付并已领取奖励')).toBeTruthy();
+  expect(v.deliveryRejection({...bound,text:'交付面包并通关副本'},view,1400,'done')).toBeTruthy();
+  for(const other of [{...view,ownerUuid:'other'},{...view,connection:8},{...view,worldKey:'elsewhere'}])
+    expect(v.deliveryRejection(bound,other,1400,'done')).toBeTruthy();
+  for(const next of [sendBread,{...bound,target:different},{...bound,at:1500},{...bound,evidenceScope:'village:stale'}])
+    expect(v.deliveryRejection(next,view,1400,'done')).toBeTruthy();
+  expect(v.deliveryRejection(bound,view,1_500_000,'done')).toBeTruthy();
+  expect(v.deliveryRejection({text:'造小屋'},view,1400,'done')).toBeUndefined();
+});
+it('requires compatible prior personal assignment, full count and original order identity',()=>{
+  for(const partial of [{counted:0},{counted:4},{counted:null},{counted:1.5},{status:'observed'},
+    {card:{...done.card,target:'minecraft:stick'}},{card:{...done.card,progress:1}},
+    {card:{...done.card,quantity:4}},{card:{...done.card,deadlineAt:9_000_000}}]){
+    const v=new VillageCommissions();
+    v.observe(line(1000,status([bread])),view,1000);
+    const g={...sendBread,evidenceScope:v.binding(sendBread,view,1100)};
+    v.observe(line(1300,{...done,...partial}),view,1300);
+    expect(v.deliveryRejection(g,view,1400,'done')).toBeTruthy();
+  }
+  const v=new VillageCommissions();
+  v.observe(line(1000,{card:bread}),view,1000);
+  const g={...sendBread,evidenceScope:v.binding(sendBread,view,1100)};
+  v.reset();
+  v.observe(line(1300,done),view,1300);
+  expect(v.deliveryRejection(g,view,1400,'done')).toBeTruthy();
+});
+it('does not hold ordinary scouting, gathering or another type of contract',()=>{
+  const v=new VillageCommissions();
+  for(const text of ['查询村民委托是否已完成','查看村庄委托在办列表','为村民委托采集小麦','公会委托，送货给村民','村民委托的历史记录']){
+    expect(v.dispatchIssue({text},view,1000)).toBeUndefined();
+  }
+  expect(v.defer(sendBread,view,1200)).toContain(personal);
+  v.submitted(accept,view,1300);
+  expect(v.admission(accept,view,1400)).toContain('等回执');
+  expect(v.admission(accept,view,15_000)).toBeNull();
+});

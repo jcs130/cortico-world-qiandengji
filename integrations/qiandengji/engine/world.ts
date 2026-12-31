@@ -464,7 +464,13 @@ protected readonly trialSearch = new TrialSearchState();
   protected override async queryServer(args:Record<string,unknown>,signal?:AbortSignal,
     pending?:{stillNeeded:()=>boolean;maxWaitMs:number}):Promise<ToolOutcome>{
     const dispatch:typeof this.queryServer=super.queryServer.bind(this);
-    const result=displayQuery(await dispatch(args,signal,pending));
+    let result=displayQuery(await dispatch(args,signal,pending));
+    if(!result.failed&&result.data?.phase==='replied'&&!result.data.reused&&result.data.outcomeUnknown!==true&&
+       (args.query==='guild.status'||args.query==='housing.status'||args.query==='journal'&&
+        Array.isArray(args.arguments)&&args.arguments[0]==='mine')){
+      const light=this.lightingCue?.(Date.now(),true);
+      if(light)result={...result,text:light+'\n'+result.text};
+    }
     if(result.data?.sent===false&&result.data?.code==='query_arguments'&&args.query==='storage.stash'&&
       Array.isArray(args.arguments)&&args.arguments.length===1&&typeof args.arguments[0]==='string'&&
       /^(?:minecraft:)?[a-z][a-z0-9_]{0,62}$/u.test(args.arguments[0])){
@@ -710,8 +716,9 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly surveyReads=new Map<string,{time:number;pending?:Promise<ToolOutcome>}>();
   // Share entry, observed-page, active-goal and long-walk reads. A failed or
   // unanswered read consumes the same budget; it never arms a retry timer.
-  private async readSurvey(v:{connection:number;ownerUuid:string;worldKey:string},query:'journal'|'guild.status',arrival=false){
-    const now=Date.now(),key=JSON.stringify([v.connection,v.ownerUuid,v.worldKey,query]);
+  private async readSurvey(v:{connection:number;ownerUuid:string;worldKey:string;revision?:number},query:'journal'|'guild.status'|'housing.status',
+    arrival=false,stillNeeded?:()=>boolean){
+    const now=Date.now(),key=JSON.stringify([v.connection,v.ownerUuid,v.worldKey,query,query==='housing.status'?v.revision:null]);
     const arrivalKey=key+':arrival';
     for(const [k,read] of this.surveyReads)
       if(!read.pending&&now-read.time>=90_000)this.surveyReads.delete(k);
@@ -723,9 +730,28 @@ protected readonly trialSearch = new TrialSearchState();
     const read:{time:number;pending?:Promise<ToolOutcome>}={time:now};
     this.surveyReads.set(key,read);
     try{
-      read.pending=this.queryServer({query,arguments:query==='journal'?['mine']:[]});
+      read.pending=stillNeeded?this.queryServer({query,arguments:[]},undefined,{stillNeeded,maxWaitMs:5000}):
+        this.queryServer({query,arguments:query==='journal'?['mine']:[]});
       return await read.pending;
     }finally{read.pending=undefined;}
+  }
+  // A corroborated, unfinished personal objective permits one bounded read.
+  // Recheck the owner, connection and world when the command slot is released.
+  private checkLightPlot(){
+    const v=this.housingViewer(),bot=this.bridge?.bot;
+    if(!v||!bot||!this.surveyReads||!this.rpgProgress?.needsStandingLight)return;
+    const stillNeeded=()=>{
+      const now=Date.now(),here=this.housingViewer();
+      return !this.shuttingDown&&this.bridge?.bot===bot&&bot._client?.state==='play'&&!!here&&
+        here.connection===v.connection&&here.revision===v.revision&&here.ownerUuid===v.ownerUuid&&here.worldKey===v.worldKey&&
+        this.canReadAtSpawn('mycli housing status')&&!this.housing?.brief?.(v,now)&&
+        !this.housing?.engineering?.current?.(v,now)&&this.rpgProgress.needsStandingLight(this.goals().list,v.ownerUuid,v.worldKey,now);
+    };
+    if(!stillNeeded())return;
+    queueMicrotask(()=>{
+      if(stillNeeded())void this.readSurvey(v,'housing.status',false,stillNeeded).catch(()=>this.diag?.write?.({
+        lane:'link',event:'light-plot-read-unavailable',msg:'点灯地点尚未核实，不推断住宅范围。'}));
+    });
   }
   private surveyCandidate(v:{ownerUuid:string;worldKey:string}){
     const goals=this.goalTable().list,now=Date.now();
@@ -850,6 +876,9 @@ protected readonly trialSearch = new TrialSearchState();
     this.rpgProgress.bind(world??'');
     return world?this.rpgProgress:undefined;
   }
+  // A resume passes the actual stored slot through the synchronous admission
+  // hook. New/revised plans (copies) and regular scene projections stay gated.
+  private contractResume?:ContractGoal;
   protected override setGoal(...request:Parameters<TacticalMinecraftWorld['setGoal']>):string {
     // The optional refusal observer is call-local and absent on older SDKs.
     const [args,markPackRejection]=request as [Record<string,unknown>,(()=>void)?];
@@ -871,6 +900,13 @@ protected readonly trialSearch = new TrialSearchState();
     }
     if(record(edit)&&typeof edit.text==='string'&&typeof edit.slot==='number'){
       const current=this.goalTable().list.find(g=>g.slot===edit.slot);
+      if(current?.evidenceScope?.startsWith('village:')&&(current.revision??1)===edit.expectedRevision){
+        const next={text:edit.text,target:edit.target===null||typeof edit.target==='string'?edit.target:current.target};
+        if(!villagePlanKey(current)||villagePlanKey(next)!==villagePlanKey(current)){
+          markPackRejection?.();
+          return '[mc_goal 失败] #'+edit.slot+' 未修订：须保留原村民单编号。用 /mycli guild village status 核实，勿让另一单沿用旧进度。';
+        }
+      }
       if(current&&(current.revision??1)===edit.expectedRevision&&this.rpgProgress?.revisionConflict(current,{
         kind:current.kind,text:edit.text,target:edit.target===null||typeof edit.target==='string'?edit.target:current.target
       })){
@@ -886,7 +922,11 @@ protected readonly trialSearch = new TrialSearchState();
     const before=activeShelter(card)?new Map(this.goals().list.map(g=>[g.slot,g.revision??1])):undefined;
     const resuming=typeof args.resume==='number'&&Number.isSafeInteger(args.resume)
       ?this.goalTable().list.find(g=>g.slot===args.resume&&guildContractGoal(g)&&(g.status==='paused'||g.status==='blocked')):undefined;
-    const receipt=super.setGoal(...request);
+    const previous=this.contractResume;
+    this.contractResume=Object.keys(args).length===1?resuming:undefined;
+    let receipt:string;
+    try{receipt=super.setGoal(...request);}
+    finally{this.contractResume=previous;}
     // A site grant may have arrived while this precise goal was paused.
     // Reconcile committed state, never infer a resume from a requested edit.
     const restored=resuming&&this.resumeProjectRead(resuming.slot,Date.now());
@@ -896,14 +936,16 @@ protected readonly trialSearch = new TrialSearchState();
       if(linked)this.roomPreview(key,'goal',linked.slot);
     }
     const reminder=rosterHistoryHint(receipt);
-    const slot=record(args.milestone)?args.milestone.slot:args.done;
+    const slot=record(args.milestone)?args.milestone.slot:args.done??resuming?.slot;
     const current=typeof slot==='number'?this.goalTable().list.find(g=>g.slot===slot):undefined;
     const stale=current&&this.filedRoomRoute(current);
     const merchant=!Object.keys(args).length||typeof slot==='number'||resuming?this.merchantLead?.(Date.now())?.text:undefined;
-    return [merchant,drafts,reminder,stale,receipt,restored].filter(Boolean).join('\n');
+    const review=current&&(resuming||current.status==='blocked')&&guildContractGoal(current)
+      ?this.progressHere()?.settlementHint([current],Date.now()):undefined;
+    return [merchant,drafts,reminder,stale,receipt,restored,review].filter(Boolean).join('\n');
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
-    return this.progressHere()?.scope(goal,this.trialSearch.facts());
+    return this.villageOrders?.binding(goal,this.housingViewer(),Date.now())??this.progressHere()?.scope(goal,this.trialSearch.facts());
   }
   protected extensionGoalDropRejection(goal:ContractGoal & {slot?:number}){
     const rpg=this.progressHere();
@@ -1028,6 +1070,33 @@ protected readonly trialSearch = new TrialSearchState();
     if(!/床边|床位|回屋|到屋|进屋|放床|屋顶/u.test(pending.do))return;
     return '本服小屋证书已入档，无需重走旧床位。用 revise 更新原槽，保留晋级目标并查 guild.exam.promotion 核对段位。勿把拿证写成晋级。';
   }
+  protected extensionPlacementHintAllowed(cell:{x:number;y:number;z:number},material:string):boolean{
+    if(!/^(?:minecraft:)?(?:soul_|copper_)?torch$/u.test(material))return true;
+    const plot=this.housing?.lightPlot?.(this.housingViewer(),Date.now());
+    return !plot||plot.allows([cell.x,cell.y,cell.z]);
+  }
+  // Never scan blocks from requestFacts. Only sample nearby geometry on a
+  // fresh player query, and leave authorization and credit to the server.
+  private lightingCue(now:number,query=false){
+    if(!this.rpgProgress?.needsStandingLight)return;
+    const v=this.housingViewer();
+    if(!v||!this.rpgProgress.needsStandingLight(this.goals().list,v.ownerUuid,v.worldKey,now))return;
+    if(this.housing?.engineering?.current?.(v,now))return;
+    const plot=this.housing?.lightPlot?.(v,now);
+    if(!plot)return this.housing?.brief?.(v,now)?undefined:'[点灯] 先查 housing.status 核实可施工范围。已有灯不算新增。';
+    if(!v.at||!plot.inside(v.at))return '[点灯] 可回本人住宅地块内找空位，入口和公共道路不放灯。';
+    const bot=this.bridge?.bot;
+    type Position={x:number;y:number;z:number};
+    const candidates=(extensionApi as {standingLightCandidates?:(b:Bot,pos:Position,item:string,allow:(cell:Position)=>boolean)=>Position[]}).standingLightCandidates;
+    if(query&&bot&&candidates){
+      const [x,y,z]=v.at;
+      const found=candidates(bot,{x,y,z},'torch',p=>plot.allows([p.x,p.y,p.z]));
+      const slot=found[0];
+      if(slot)return '[点灯] 本人地块可见支撑有空位，可试 '+JSON.stringify({skill:'build',material:'torch',
+        on:[{at:[slot.x,slot.y-1,slot.z],face:'up'}]})+'。权限和计数以服端为准。';
+    }
+    return '[点灯] 火把 anchors 填地面上方空格，避开入口、农田和原灯。进度以服端为准。';
+  }
   protected extensionElevationAim(now:number){
     const view=this.housingViewer();
     if(view)return this.rpgProgress?.terrainAim?.(this.goals().list,view.ownerUuid,view.worldKey,now);
@@ -1078,18 +1147,23 @@ protected readonly trialSearch = new TrialSearchState();
     }};
   }
   protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[]){
-    const conflict=villageReferenceIssue(goal);
+    const conflict=villageReferenceIssue(goal)??this.villageOrders?.dispatchIssue(goal,this.housingViewer(),Date.now());
     if(conflict)return conflict;
     const owner=matchingContractSlot(goal,others);
     if(owner)return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+'，请核对后 revise，勿重复 add。';
     if(!guildContractGoal(goal)&&!guildDraft(goal)&&!unboundContractTitle(goal))return null;
     const progress=this.progressHere();
-    return progress?progress.contractAdmission(goal,Date.now(),others):'未连接到原世界，无法核实本人在办委托。';
+    const now=Date.now();
+    if(goal===this.contractResume&&progress?.canReconcileReceipt(goal,now))return null;
+    return progress?progress.contractAdmission(goal,now,others):'未连接到原世界，无法核实本人在办委托。';
   }
   protected extensionGoalRejection(goal:ContractGoal,action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
     const conflict=villageReferenceIssue(goal);
     if(conflict)return conflict;
     const now=Date.now();
+    const delivery=this.villageOrders?.deliveryRejection(goal,this.housingViewer(),now,action,
+      [milestone,checkpoint?.do,checkpoint?.judgment,checkpoint?.claim].filter(Boolean).join(' '));
+    if(delivery!==undefined)return delivery;
     const progress=this.progressHere();
     if(!goal.evidenceScope){
       const owner=matchingContractSlot(goal,this.goalTable().list);
@@ -2934,6 +3008,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
           }
         }
         this.refreshSurveyOnJournal();
+        this.checkLightPlot?.();
       }
       if(page&&this.cooperationParty){
         const who=this.cooperationIdentity();
@@ -3048,7 +3123,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const repair=!parked&&bot&&this.circuitRepair(sampledAt);
     const circuit=!parked&&!repair&&bot&&this.circuitReadout(sampledAt,false);
     const recovery=parked?undefined:this.housing?.engineering?.recovery?.(viewer,sampledAt);
-    const home=[repair,recovery&&circuit,parked??this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.housing?.brief(viewer)].filter(Boolean).join('\n');
+    const home=[repair,recovery&&circuit,parked??this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.lightingCue?.(sampledAt),this.housing?.brief(viewer)].filter(Boolean).join('\n');
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
     const preparedSkillWithoutRule=this.preparedRuleGap();
@@ -3484,6 +3559,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
       && report.steps){
       this.recheckTradeProgress?.(report.steps,report.taskId);
+      if(report.kind==='blocked'&&report.steps.some(s=>s.skill==='build'&&s.outcome==='fail'&&
+        /^放置未确认后的保护查询 deny: [^\r\n]{0,100}\bhousing_(?:outside_assigned_plot|public_road)\b/u.test(s.detail?.text??s.why??'')))
+        this.checkLightPlot?.();
       if(report.steps.some(s=>s.outcome==='ok'&&['build','dig','excavate','level','use'].includes(s.skill??'')))this.checks?.clear();
       const check=this.housing?.engineering?.changed(report.steps,this.housingViewer(),Date.now());
       const bot=this.bridge?.bot;

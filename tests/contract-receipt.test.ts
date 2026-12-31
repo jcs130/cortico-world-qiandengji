@@ -1,4 +1,5 @@
-import {it,expect} from 'vitest';
+import {it,expect,vi} from 'vitest';
+import {MYMC_DEFAULTS} from '../integrations/qiandengji/config.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
 import {RpgProgress,attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
@@ -320,6 +321,15 @@ it('offers an exact read on an empty self journal without credit, and never re-p
   expect(hint()).toContain(JSON.stringify({query:'journal.receipt',arguments:[id,run]}));
   expect(reason(8200,saved)).toBeTruthy();
   expect(hint({...saved,target:common.taskKey})).toContain('journal.receipt');
+  const compact={...saved,target:'contract:'+id,text:'本人委托 ID: contract:'+id+'@'+run+'，核对原单'};
+  expect(hint(compact)).toContain(JSON.stringify({query:'journal.receipt',arguments:[id,run]}));
+  expect(hint({...compact,text:common.taskKey+':stage_2'})).toContain('journal.receipt');
+  expect(r.canReconcileReceipt(compact,8200)).toBe(false);
+  for(const patch of [{text:common.taskKey+':'+other+' '+common.taskKey.replace(run,other)},
+    {text:common.taskKey.replace(run,other)},{target:'contract:tm_other'},{text:common.taskKey+'1'},
+    {text:common.taskKey.slice(0,-1)},{evidenceScope:attemptScope('elsewhere','contract',id,run)}]){
+    expect(hint({...compact,...patch})).toBeUndefined();
+  }
   expect(hint({...saved,target:common.taskKey.replace(run,other)})).toBeUndefined();
   expect(hint({...saved,status:'paused'})).toBeUndefined();
   expect(hint(saved,130000)).toBeUndefined();
@@ -330,5 +340,63 @@ it('offers an exact read on an empty self journal without credit, and never re-p
   }
   feed(wire(past,{state:'cancelled'}));
   expect(hint(saved,9200)).toBeUndefined();
+  expect(hint(compact,9200)).toBeUndefined();
   expect(reason(9200,saved)).toBeTruthy();
+});
+
+it.each([live,past])('allows a blocked, settled slot to resume evidence checks only ($type)',proof=>{
+  const {r,feed}=fixture();
+  feed(wire(proof));
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const saved={...goal,realTime:new Date(goal.at).toISOString(),day:null,status:'blocked',target:'contract:'+id,blockerReason:'现场待核',
+    plan:{steps:[{do:'到现场核对',state:'pending',judgment:'现场证据',blocker:'现场待核'},
+      {do:'交付委托',state:'pending',judgment:'本人交付回执'}]}};
+  const table={list:[saved]};
+  engine.goalTable=engine.goals=()=>table;
+  engine.rpgProgress=r;
+  engine.progressHere=()=>r;
+  const clock=vi.spyOn(Date,'now').mockReturnValue(9200);
+  try{
+    expect(r.settlementHint(table.list,9200)).toContain('{"resume":1}');
+    expect(engine.setGoal({done:1})).toContain('{"resume":1}');
+    expect(saved.status).toBe('blocked');
+    expect(engine.extensionGoalAdmission(saved,[],1)).toContain('交单已结束');
+    // Preview.357 does not invoke extensionGoalAdmission. Its fallback tests
+    // cover the pack contract directly, the consuming SDK exercises setGoal.
+    if(!('goalConflict' in engine)){
+      expect(r.canReconcileReceipt(saved,9200)).toBe(true);
+      expect(r.canReconcileReceipt({...saved,evidenceScope:attemptScope(world,'contract',id,other)},9200)).toBe(false);
+      expect(r.canReconcileReceipt(saved,129000)).toBe(false);
+      return;
+    }
+    expect(engine.setGoal({revise:{slot:1,expectedRevision:3,target:saved.target,text:'更改原委托',
+      reason:'查验旧任务',plan:[{do:'再交一次',judgment:'重新交付'}]}})).toContain('交单已结束');
+    const receipt=engine.setGoal({resume:1});
+    expect(receipt).toContain('勿返工');
+    expect(saved.status).toBe('active');
+    expect(saved.evidenceScope).toBe(scope);
+    expect(saved.plan.steps.map(s=>s.state)).toEqual(['pending','pending']);
+    expect(engine.extensionGoalAdmission(saved,[],1)).toContain('交单已结束');
+    expect(engine.setGoal({done:1})).toContain('还不能结案');
+    expect(table.list).toHaveLength(1);
+    expect(engine.setGoal({milestone:{slot:1,step:1,judgment:'奖励已取出'}})).toContain('另核');
+    expect(saved.plan.steps[0].state).toBe('pending');
+    saved.status='paused';
+    saved.evidenceScope=attemptScope(world,'contract',id,other);
+    engine.setGoal({resume:1});
+    expect(saved.status).toBe('paused');
+    saved.evidenceScope=scope;
+    clock.mockReturnValue(129000);
+    expect(engine.setGoal({resume:1})).toContain('journal.receipt');
+    expect(saved.status).toBe('paused');
+    feed(wire(past,{observedAt:129100,sequence:5}),129110);
+    clock.mockReturnValue(129150);
+    expect(engine.setGoal({resume:1})).toContain('勿返工');
+    engine.setGoal({milestone:{slot:1,step:1,judgment:'现场已核过路径，地面通行正常'}});
+    expect(saved.plan.steps[0].state).toBe('judged');
+    engine.setGoal({milestone:{slot:1,step:2,judgment:'本人同场次交付已确认'}});
+    expect(saved.plan.steps[1].state).toBe('judged');
+    engine.setGoal({done:1});
+    expect(table.list).toHaveLength(0);
+  }finally{clock.mockRestore();}
 });
