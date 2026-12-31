@@ -876,6 +876,9 @@ protected readonly trialSearch = new TrialSearchState();
     this.rpgProgress.bind(world??'');
     return world?this.rpgProgress:undefined;
   }
+  // A resume passes the actual stored slot through the synchronous admission
+  // hook. New/revised plans (copies) and regular scene projections stay gated.
+  private contractResume?:ContractGoal;
   protected override setGoal(...request:Parameters<TacticalMinecraftWorld['setGoal']>):string {
     // The optional refusal observer is call-local and absent on older SDKs.
     const [args,markPackRejection]=request as [Record<string,unknown>,(()=>void)?];
@@ -919,7 +922,11 @@ protected readonly trialSearch = new TrialSearchState();
     const before=activeShelter(card)?new Map(this.goals().list.map(g=>[g.slot,g.revision??1])):undefined;
     const resuming=typeof args.resume==='number'&&Number.isSafeInteger(args.resume)
       ?this.goalTable().list.find(g=>g.slot===args.resume&&guildContractGoal(g)&&(g.status==='paused'||g.status==='blocked')):undefined;
-    const receipt=super.setGoal(...request);
+    const previous=this.contractResume;
+    this.contractResume=Object.keys(args).length===1?resuming:undefined;
+    let receipt:string;
+    try{receipt=super.setGoal(...request);}
+    finally{this.contractResume=previous;}
     // A site grant may have arrived while this precise goal was paused.
     // Reconcile committed state, never infer a resume from a requested edit.
     const restored=resuming&&this.resumeProjectRead(resuming.slot,Date.now());
@@ -929,11 +936,13 @@ protected readonly trialSearch = new TrialSearchState();
       if(linked)this.roomPreview(key,'goal',linked.slot);
     }
     const reminder=rosterHistoryHint(receipt);
-    const slot=record(args.milestone)?args.milestone.slot:args.done;
+    const slot=record(args.milestone)?args.milestone.slot:args.done??resuming?.slot;
     const current=typeof slot==='number'?this.goalTable().list.find(g=>g.slot===slot):undefined;
     const stale=current&&this.filedRoomRoute(current);
     const merchant=!Object.keys(args).length||typeof slot==='number'||resuming?this.merchantLead?.(Date.now())?.text:undefined;
-    return [merchant,drafts,reminder,stale,receipt,restored].filter(Boolean).join('\n');
+    const review=current&&(resuming||current.status==='blocked')&&guildContractGoal(current)
+      ?this.progressHere()?.settlementHint([current],Date.now()):undefined;
+    return [merchant,drafts,reminder,stale,receipt,restored,review].filter(Boolean).join('\n');
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.villageOrders?.binding(goal,this.housingViewer(),Date.now())??this.progressHere()?.scope(goal,this.trialSearch.facts());
@@ -1144,7 +1153,9 @@ protected readonly trialSearch = new TrialSearchState();
     if(owner)return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+'，请核对后 revise，勿重复 add。';
     if(!guildContractGoal(goal)&&!guildDraft(goal)&&!unboundContractTitle(goal))return null;
     const progress=this.progressHere();
-    return progress?progress.contractAdmission(goal,Date.now(),others):'未连接到原世界，无法核实本人在办委托。';
+    const now=Date.now();
+    if(goal===this.contractResume&&progress?.canReconcileReceipt(goal,now))return null;
+    return progress?progress.contractAdmission(goal,now,others):'未连接到原世界，无法核实本人在办委托。';
   }
   protected extensionGoalRejection(goal:ContractGoal,action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
     const conflict=villageReferenceIssue(goal);

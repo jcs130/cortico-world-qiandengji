@@ -745,8 +745,11 @@ export class RpgProgress {
     // Only market orders support journal.receipt. A daily commit cannot be
     // re-read there and does not authorize re-submission or reward claims.
     if(r&&now-r.at>120_000&&r.id.startsWith('db_'))return '该日单本人交单回执已过复核时限；日单不支持历史原单查询。查 mc_query guild.board 核对当日状态，保留原记录，勿重交。';
-    if(r&&now-r.at>120_000)return '原单结算旁证过期，仅复核 mc_query '+JSON.stringify({
+    if(r&&now-r.at>120_000)return '原单结算旁证过期，arguments 只填两项，不重复命令。仅复核 mc_query '+JSON.stringify({
       query:'journal.receipt',arguments:[r.id,r.run]})+'，不要重交或用新单替代。';
+  }
+  canReconcileReceipt(goal:ContractGoal,now:number){
+    return !!this.settlement(goal,goal.evidenceScope,now);
   }
   settlementHint(goals:readonly ContractSlot[],now:number){
     let stale:string|undefined;
@@ -773,7 +776,8 @@ export class RpgProgress {
         : '核对原槽各项证据';
       return ref+proof.id+displayAttempt(proof.run,8)+
         (proof.source==='commit'?' 本人已交单。':' 本人原场次历史已完成。')+
-        rewardReceiptSummary+next+'；齐后 done。勿返工、重交或另接。';
+        rewardReceiptSummary+(goal.status==='blocked'?'原槽已受阻，仅恢复验收 mc_goal '+JSON.stringify({resume:goal.slot})+'，勿返工或重交。':
+          next+'；齐后 done。勿返工、重交或另接。');
     }
     return stale;
   }

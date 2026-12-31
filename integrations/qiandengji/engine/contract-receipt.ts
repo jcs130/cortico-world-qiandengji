@@ -178,7 +178,15 @@ export class ContractReceipts {
    * journal row cannot close, rebind or resubmit an order. */
   recoveryRead(goal:Goal,binding:(id:string,run:string)=>string){
     if(!goal.evidenceScope||goal.restartAttempt||!goal.target||!validTime(goal.at))return;
-    const m=/^contract:(tm_[a-z0-9_]{1,60})[:@]([a-f0-9-]{36})$/u.exec(goal.target);
+    let m:RegExpMatchArray|null=/^contract:(tm_[a-z0-9_]{1,60})[:@]([a-f0-9-]{36})$/u.exec(goal.target);
+    // A compact board target can retain the original full task key in its
+    // title. This recovers a read pointer only. The persisted world/attempt
+    // binding below must independently verify it, even on a cold reconnect.
+    if(!m&&/^contract:tm_[a-z0-9_]{1,60}$/u.test(goal.target)){
+      const ids=[...goal.text.matchAll(/\bcontract:(tm_[a-z0-9_]{1,60})[:@]([a-f0-9-]{36})(?![\w.-])/gu)];
+      if(!ids.length||ids.some(x=>'contract:'+x[1]!==goal.target||x[2]!==ids[0]![2]))return;
+      m=ids[0]!;
+    }
     if(!m||!receiptRequest([m[1],m[2]])||this.checked.has(m[1]+':'+m[2])||
         binding(m[1],m[2])!==goal.evidenceScope||!compatibleReceipt(goal,m[1],m[2]))return;
     return {query:'journal.receipt',arguments:[m[1],m[2]]};
