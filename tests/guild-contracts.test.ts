@@ -795,6 +795,41 @@ it('never turns stale, public, partial or inconsistent requirements into stock r
     expect(r.ordinaryDelivery(me,world,130_100),JSON.stringify(extra)).toBeUndefined();
   }
 });
+// Native professions may be temporarily offline while the guild source
+// has already returned a fully identified personal delivery.
+const nativePending={itemId:'native_task:unavailable',group:'guild',sourceSystem:'native_task',
+  sourceId:'unavailable',journalState:'source_unavailable',state:'unavailable',available:false,
+  readOnly:true,nextCommand:'/mycli tasks status'};
+const alongsidePending=(patch:object={},row:object=nativePending,delivery:object=deliveryRow)=>
+  page([delivery,row],{storageUncertain:false,total:2,counts:{...counts,sourcesPending:1},...patch});
+it('retains the positive delivery proof when only professions are unavailable',()=>{
+  const {r,feed}=fixture();
+  feed(alongsidePending(),1400);
+  expect(r.ordinaryDelivery(me,world,1500)).toEqual({item:'stone_bricks',need:24});
+  expect(r.deliveryDemand(me,world,1500)?.taskKey).toBe(deliveryRow.taskKey);
+  expect(r.ordinaryDelivery(other,world,1500)).toBeUndefined();
+  expect(r.ordinaryDelivery(me,'minecraft:other',1500)).toBeUndefined();
+  feed(alongsidePending({},{...nativePending},{...deliveryRow,deliveryRequirement:undefined}),1800);
+  expect(r.ordinaryDelivery(me,world,1900)).toBeUndefined();
+});
+it('keeps a pending source isolated from missing, incomplete, stale or ambiguous donation records',()=>{
+  for (const raw of [
+    alongsidePending({total:3}),alongsidePending({pages:2}),alongsidePending({storageUncertain:true}),
+    alongsidePending({counts:{...counts,sourcesPending:2}}),
+    alongsidePending({counts:{...counts,sourcesPending:1,accepted:2,paused:1}}),
+    alongsidePending({}, {...nativePending,readOnly:false}),
+    alongsidePending({}, {...nativePending,journalState:'paused'}),
+    alongsidePending({}, {...nativePending,sourceSystem:'contract',itemId:'contract:unavailable'}),
+    alongsidePending({},nativePending,{...deliveryRow,taskKey:'contract:other:1'}),
+    alongsidePending({},nativePending,{...deliveryRow,phase:'paused'}),
+    alongsidePending({},nativePending,{...deliveryRow,blockedBy:'pending'}),
+    alongsidePending({},nativePending,{...deliveryRow,remaining:3}),
+    alongsidePending({},nativePending,{...deliveryRow,expiresAt:1300})
+  ]){
+    const {r,feed}=fixture();feed(raw,1400);
+    expect(r.ordinaryDelivery(me,world,1500),raw).toBeUndefined();
+  }
+});
 it('maintains a ready personal delivery as a reservation only, not a completion',()=>{
   const {r,feed}=fixture();
   feed(personalPage({...deliveryRow,journalState:'ready_to_turn_in',progress:24,remaining:0,
