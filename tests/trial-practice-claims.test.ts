@@ -124,3 +124,67 @@ it('does not promote incomplete, invalidated or foreign payouts',()=>{
   r.bind('minecraft:elsewhere');r.bind(world);tower(2,4,1010,true);
   expect(check('第2层金币到账7枚',practiceAny,'金币到账','金币回执')).toBeTruthy();
 });
+
+it('treats a tower direction or departure point as a landmark even during another run',()=>{
+  const {r,s}=scene(),trial=s.facts(1002);
+  for(const goal of [
+    {text:'沿试炼塔方向核对返程路线，以到达和脚下支撑验收',
+     plan:{steps:[{do:'向试炼塔入口方向走一段现有通路',judgment:'落脚处有支撑'}]}},
+    {text:'从试炼塔入口沿小路返回营地，核对落脚点'},
+    {text:'确认已返回营地',target:'检查从试炼塔入口沿现有道路返回小屋的路线'},
+    {text:'补足干粮，核对现有库存',target:'确认从试炼塔方向返回林间小屋的落脚点'},
+    {text:'核对试炼塔方向到小屋的返程路线',plan:{steps:[{do:'查看附近路标'}]}}
+  ]){
+    expect(r.scope(goal,trial,1002),goal.text).toBeUndefined();
+    expect(r.rejection(goal,'milestone',trial,'核对脚下支撑',undefined,1002,
+      {do:'核对脚下支撑',judgment:'可站立',claim:'已在路面站稳'})).toBeNull();
+    expect(r.rejection(goal,'done',trial,undefined,undefined,1002)).toBeNull();
+  }
+});
+
+it('keeps explicit tower identifiers, bound runs and claims on the trial evidence path',()=>{
+  const {r,s,binding}=scene(),trial=s.facts(1002),route={text:'沿试炼塔方向核对返程路线'};
+  for(const goal of [
+    {...route,kind:'trial'}, {...route,target:'trial_tower'}, {...route,target:'试炼塔'},
+    {...route,evidenceScope:binding}, {...route,text:route.text+'，再进塔清场'},
+    {...route,text:route.text+'，挑战试炼塔'}, {...route,text:'试炼塔入口集合，准备通关'},
+    {...route,text:'沿试炼塔方向回营地，领取奖励'}, {...route,text:'前往试炼塔入口'},
+    {...route,plan:{steps:[{do:'核对记录',evidence:{note:'金币已到账'}}]}},
+    {...route,plan:{steps:[{do:'过关',judgment:'本层清场'}]}},
+    {...route,plan:{steps:[{do:'核对脚下支撑',evidence:{note:'组队击败守卫并获得奖励'}}]}}
+  ])expect(r.scope(goal,trial,1002),JSON.stringify(goal)).toBe(binding);
+  expect(r.rejection(route,'done',trial,undefined,binding,1002)).toBeTruthy();
+  expect(r.rejection(route,'milestone',trial,'核对回程',undefined,1002,
+    {do:'核对回程',judgment:'实际回到营地',claim:'第2层清场，已领奖'})).toBeTruthy();
+  expect(r.rejection({...route,plan:{steps:[{do:'核对落脚点',evidence:{note:'本人收到本层奖励'}}]}},
+    'done',trial,undefined,undefined,1002)).toBeTruthy();
+});
+
+it('separates route evidence about the entrance and non-participation from a tower result',()=>{
+  const {r,s}=scene(),trial=s.facts(1002);
+  const goal={text:'沿试炼塔方向回家',target:'从试炼塔入口沿原路返回据点',
+    plan:{steps:[{do:'从试炼塔入口向林间方向出发',judgment:'实际抵达',
+      evidence:{note:'已到试炼塔入口。试炼管理员有提示，尚未参赛，未继续开场。'}}]}};
+  expect(r.scope(goal,trial,1002)).toBeUndefined();
+  expect(r.rejection(goal,'done',trial,undefined,undefined,1002)).toBeNull();
+  const check=(claim:string)=>r.rejection(goal,'milestone',trial,'检查返程路线 '+claim,undefined,1002,
+    {do:'检查返程路线',judgment:'路面可用',claim});
+  expect(check('前往试炼塔途中，看见入口路标；本人未参赛。')).toBeNull();
+  for(const claim of ['未参赛，仍声称通关第1层','成功通过试炼','试炼塔已完成','已入场，canStart=true','获得金币']){
+    expect(check(claim),claim).toBeTruthy();
+    expect(r.rejection({...goal,plan:{steps:[{do:'沿途记录',judgment:claim}]}},'done',trial,undefined,undefined,1002),claim).toBeTruthy();
+  }
+});
+
+it('only advises a review of a stale route hold and never resumes or completes a goal on its own',()=>{
+  const r=new RpgProgress();r.bind(world);
+  const base={slot:4,status:'blocked',target:'确认从试炼塔入口沿路返回营地',text:'补给核实',blockerReason:'结案时没有该目标的有效场次'};
+  const snap=Object.freeze({...base});
+  expect(r.brief([],1000,undefined,[snap])).toContain('{"resume":4}');
+  expect(snap.status).toBe('blocked');
+  for(const g of [{...base,status:'active'},{...base,blockerReason:'路面中断'},
+    {...base,text:'实际进塔清场'},{...base,target:'trial_tower'},{...base,evidenceScope:'trial:old'},
+    {...base,plan:{steps:[{do:'完成试炼'}]}}]){
+    expect(r.brief([],1000,undefined,[g])).not.toContain('{"resume"');
+  }
+});

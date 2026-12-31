@@ -176,7 +176,28 @@ function towerPractice(text:string){
   const title=text.replace(/(?:非|不(?:是|含|包括|包含)|排除)\s*试炼|试炼(?:密室|钥匙|刷怪笼|之地)/gu,'');
   return /(?:单人|单刷|独自|普通(?:难度)?|末日(?:难度)?|冲层|清层|通关|挑战)\s*试炼|试炼\s*(?:单人练习|单刷|冲层|清层|第\s*[一二三四五六七八九十\d]+\s*层)/u.test(title);
 }
-function goalKind(goal:Goal):Kind|undefined{
+// The title/target can use the tower as a wayfinding landmark. Only this
+// narrow, unbound route case is local. Notes may describe the entrance and
+// a lack of participation, but cannot waive a real tower objective or claim.
+function towerLandmarkOnly(goal:Goal,title:string,claims:readonly string[]){
+  if(goal.kind||goal.evidenceScope||goal.restartAttempt)return false;
+  const route=[goal.target,title].join(' ');
+  if(!/返程|回程|回家|返回|回到|回营|落脚|路线|通路|路标/u.test(route))return false;
+  const rest=route.replace(/试炼塔(?:入口|门口)?方向|(?:从|由|自|经)试炼塔(?:入口|门口)/gu,'');
+  if(/试炼塔|trial_tower/iu.test(rest))return false;
+  const parts=[rest,...claims];
+  for(const step of goal.plan?.steps??[]){
+    const note=obj(step.evidence)?step.evidence.note:undefined;
+    parts.push(step.do,step.judgment??'',typeof note==='string'?note:'');
+  }
+  return parts.every(p=>{
+    const s=p.replace(/未(?:继续|实际)?(?:参赛|开场|入场)/gu,'');
+    return !assertsTrialReady(s)&&!trialRewardClaim(s)&&!towerPractice(s)
+      &&!/进塔|入塔|登塔|爬塔|打塔|开塔|上塔|冲塔|开场|开战|入场|参赛|挑战|组队|同场|协作|救起|层|清场|通关|过关|击杀|击败|领奖|奖励|凭证|trial|arena|canStart|participant|runId|floor|reward/iu.test(s)
+      &&!/(?:参加|参与|完成|通过|打完|进入|开始|赢得|拿下).{0,4}试炼|试炼(?:塔)?.{0,4}(?:已过|成功|胜利|通过|完成)/u.test(s);
+  });
+}
+function goalKind(goal:Goal,claims:readonly string[]=[]):Kind|undefined{
   const value=[goal.kind,goal.target,goal.text].join(' ');
   // A trial can be a condition of a contract. A floor receipt is never
   // evidence that the contract was accepted, delivered or rewarded.
@@ -184,7 +205,8 @@ function goalKind(goal:Goal):Kind|undefined{
   // "副本探险（非试炼塔）" excludes the tower. Only remove explicit
   // exclusions in prose, never a typed target or a failed tower objective.
   const included=goal.text.replace(/(?:非|不(?:是|含|包括|包含)|排除)\s*(?:试炼塔|trial_tower\b)/gu,'');
-  if(/trial_tower|试炼塔/.test([goal.kind,goal.target,included].join(' ')))return 'trial';
+  if(/trial_tower|试炼塔/.test([goal.kind,goal.target,included].join(' '))
+    &&!towerLandmarkOnly(goal,included,claims))return 'trial';
   // A hyphenated design key is not an assessment. A postmortem without an
   // acceptance claim has its own local completion criteria.
   if(guildExamTarget(goal)||/公会(?:晋升|晋级)?(?:实操)?考试|公会实操|晋级考|(?<![\w.-])(?:exam|assessment)(?![\w.-])/iu.test(value)){
@@ -1034,7 +1056,7 @@ export class RpgProgress {
     const page=this.journalPage;
     return page?.counts&&page.at<=now+5000&&now<page.validUntil?{...page.counts}:undefined;
   }
-  brief(rows:Progress[],now=Date.now(),focus?:GoalFocus,goals:readonly ContractSlot[]=focus?.goals??[]){
+  brief(rows:Progress[],now=Date.now(),focus?:GoalFocus,goals:GoalFocus['goals']=focus?.goals??[]){
     const c=this.taskCounts(now);
     const offers=this.journalPage?.offers?.filter(id=>id!==this.contracts.current(now)?.id);
     const totals=c?'[本人任务] '+(c.sourcesPending?'暂见':'')+'已接 '+c.accepted+'（进行中 '+c.in_progress+
@@ -1044,7 +1066,11 @@ export class RpgProgress {
     const current=focus?.goals.find(g=>g.slot===focus.goal.slot);
     const repair=current&&current.status!=='paused'&&goalKind(current)==='trial'
       ?trialRepair(this.world,current,current.evidenceScope,rows.find(r=>r.kind==='trial')):undefined;
-    const summary=[totals,current&&repair?'[试炼目标 #'+current.slot+'] '+repair:''].filter(Boolean).join('\n');
+    const route=goals.find(g=>g.status==='blocked'&&/(?:无|没有|缺少)(?:该目标的?)?有效场次/u.test(g.blockerReason??'')
+      &&/试炼塔/u.test([g.target,g.text].join(' '))&&!g.evidenceScope&&!goalKind(g));
+    const summary=[totals,current&&repair?'[试炼目标 #'+current.slot+'] '+repair:'',
+      route?'[返程 #'+route.slot+'] 试炼塔只作路标。若只缺场次，核对原回执后用 mc_goal {"resume":'+route.slot+'} 并修订误加条件，不必重走或开塔。':''
+    ].filter(Boolean).join('\n');
     if(!rows.length)return summary;
     const priority=(r:Progress)=>r.issuer||inactive.has(r.phase)?3:r.canSubmit||r.journalState==='ready_to_claim'||r.journalState==='ready_to_turn_in'||
       r.kind==='contract'&&(r.verified||this.contracts.current(now)?.id===r.id)?0:r.kind==='main'?1:2;
@@ -1143,7 +1169,9 @@ export class RpgProgress {
   rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now(),checkpoint?:GoalCheckpoint){
     const draft=this.contractDraftNote(goal,now);
     if(draft)return draft;
-    const kind=goalKind(goal);
+    const kind=goalKind(goal,[binding??'',milestone??'',checkpoint?.do??'',checkpoint?.judgment??'',checkpoint?.claim??'']);
+    if(action==='milestone'&&kind==='trial'&&!binding&&goalKind(goal)!=='trial')
+      return '路线目标只能登记实际行程，不能凭途中见闻登记参赛、清层或奖励。试炼进度请按本人的场次核对。';
     // A lost label must not demote a server-verified job to an unguarded local goal.
     if(binding?.startsWith('contract:')&&kind!=='contract')
       return '原槽带公会场次，当前目标缺少对应委托。先查本人日志，经核对用 revise 恢复原 target，再验收。';
