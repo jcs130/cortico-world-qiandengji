@@ -1,6 +1,6 @@
 import * as sdk from 'agent-mc-world/client';
 import type { ClientEnvironment, EventEnvelope, MinecraftTaskOptions } from 'agent-mc-world/client';
-import { currentSceneParts, playerAccount } from './observation.ts';
+import { bound, currentSceneParts, playerAccount } from './observation.ts';
 
 // preview.357 has no body port. Keep its default export loadable and infer the
 // full BodyAdapter type from the public factory when that export is present.
@@ -43,7 +43,8 @@ export function bodyIntention(facts: Parameters<typeof currentSceneParts>[0]) {
   if (!facts?.world?.key?.trim() || facts.world.key === '*') return;
   const work = sdk.currentIdleWork(facts, Date.now());
   if (work && !work.goal && 'intention' in work && work.intention) {
-    return sdk.describeIdleWork(work)[0]?.slice(0, 240);
+    const note=sdk.describeIdleWork(work)[0];
+    return note&&bound(note,240);
   }
 }
 

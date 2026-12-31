@@ -128,7 +128,11 @@ test('a cut through an SDK argument example keeps the complete correction within
   assert.equal(show(body),body);
   assert.equal(show(body,'use','ok').length,120);
   assert.equal(show(body+' other').length,120);
-  assert.equal(show(body.replace('player','some prose')).length,120);
+  // The cap falls immediately after a space. Keep all meaningful text,
+  // without whitespace before the ellipsis or the rest of the prose.
+  const prose=body.replace('player','some prose');
+  assert.equal(show(prose),prose.slice(0,119).trimEnd()+'…');
+  assert.equal(show('x'.repeat(118)+'🧩more'),'x'.repeat(118)+'…');
   assert.equal(show('z'.repeat(108)+body).length,120);
   assert.equal(show(body,'command'),undefined);
   assert.equal(show('/login not-a-credential '+body),undefined);

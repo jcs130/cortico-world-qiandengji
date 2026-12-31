@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {VillageCommissions} from '../integrations/qiandengji/engine/village-commissions.ts';
+import {VillageCommissions,villagePlanKey,villageReferenceIssue} from '../integrations/qiandengji/engine/village-commissions.ts';
 
 const view={ownerUuid:'aaaaaaaa-0000-4444-abcd-aaaaaaaaaaaa',worldKey:'minecraft:custom',revision:3,connection:7};
 const order={id:'vq_abcd000012345678',deadlineAt:5_000_000,location:{world:view.worldKey},
@@ -9,6 +9,70 @@ const line=(observedAt:number,extra={})=>'MC_VILLAGE_GUILD '+JSON.stringify({sch
   source:'villager_quests',action:'accept',status:'accepted',observedAt,card:order,...extra});
 const status=(active:unknown[]=[order])=>({action:'status',status:'observed',active,card:undefined});
 const detail=(state='open')=>({action:'info',status:'observed',card:{...order,status:state}});
+
+const different='vq_ffff000012345678';
+const draft={text:'当前委托 '+order.id+' 需交付。',target:order.id};
+const board={action:'list',status:'observed',card:undefined,cards:[{...order,status:'open'}]};
+it('distinguishes an invitation from an assignment, an absence check, and an actual hand-in',()=>{
+  const v=new VillageCommissions();
+  v.observe(line(1000,board),view,1000);
+  expect(v.defer(draft,view,1100)).toContain('公开待接');
+  expect(v.defer({...draft,status:'paused'},view,1100)).toBeUndefined();
+  expect(v.defer({...draft,text:'查看是否可交付'},view,1100)).toBeUndefined();
+  expect(v.defer({...draft,text:'准备接受新订单',target:different},view,1100)).toBeUndefined();
+  expect(v.defer(draft,{...view,ownerUuid:'someone'},1100)).toBeUndefined();
+  expect(v.defer(draft,view,200_000)).toBeUndefined();
+  v.submitted('/mycli guild village accept '+order.id,view,2000);
+  expect(v.defer(draft,view,2000)).toBeUndefined();
+  expect(v.hint(view,2000)).toBeUndefined();
+  v.observe(line(3000,status([])),view,3000);
+  expect(v.defer(draft,view,3100)).toContain('未列入本人在办');
+  v.observe(line(4000,status()),view,4000);
+  v.observe(line(5000,board),view,5000);
+  expect(v.defer(draft,view,5000)).toBeUndefined();
+  expect(v.hint(view,5000)).toContain('本人在办');
+});
+
+it('does not infer a missing order from an incomplete, public, or cross-world list',()=>{
+  const v=new VillageCommissions();
+  for(const partial of [{...status([]),total:2},{...status([]),pages:2},{...status([]),hasMore:true},
+    {...status([]),truncated:true},{...status([]),subjectUuid:'wrong'}, {...board,cards:[{...order,status:'open',id:different}]},
+    {...board,cards:[{...order,status:'open',location:{world:'minecraft:elsewhere'}}]}]){
+    v.observe(line(1200,partial),view,1200);
+    expect(v.defer(draft,view,1200)).toBeUndefined();
+  }
+  v.observe(line(1300,status([])),view,1300);
+  expect(v.defer(draft,view,1300)).toContain('未列入本人在办');
+  expect(v.defer(draft,{...view,revision:12},1300)).toBeUndefined();
+  v.reset();
+  expect(v.defer(draft,view,1400)).toBeUndefined();
+});
+it('requests one read-only personal check for an unverified saved order and cancels stale tickets',()=>{
+  const v=new VillageCommissions();
+  expect(v.initialRead([{...draft,status:'paused'}],view,1000)).toBeUndefined();
+  expect(v.initialRead([{text:'找植物'}],view,1000)).toBeUndefined();
+  const t=v.initialRead([draft],view,1000)!;
+  expect(t.command).toBe('/mycli guild village status');
+  expect(t.valid([draft],view,1200)).toBe(true);
+  expect(t.valid([draft],view,8100)).toBe(false);
+  expect(t.valid([],view,1200)).toBe(false);
+  for(const change of [{ownerUuid:'someone'},{connection:8},{worldKey:'minecraft:overworld'},{revision:20}]){
+    expect(t.valid([draft],{...view,...change},1200)).toBe(false);
+  }
+  expect(v.initialRead([draft],view,2000)).toBeUndefined();
+  v.observe(line(3000,status()),view,3000);
+  expect(t.valid([draft],view,3000)).toBe(false);
+  expect(v.initialRead([draft],view,3000)).toBeUndefined();
+});
+it('uses exact IDs and diagnoses a disagreement without picking a public order by name',()=>{
+  expect(villagePlanKey(draft)).toBe('village:'+order.id);
+  expect(villagePlanKey({text:'本人委托 '+order.id})).toBe(villagePlanKey(draft));
+  expect(villageReferenceIssue({...draft,target:different})).toContain('编号冲突');
+  expect(villagePlanKey({...draft,target:different})).toBeUndefined();
+  expect(villageReferenceIssue({...draft,target:different,evidenceScope:'contract:another'})).toBeNull();
+  expect(villagePlanKey({text:'记录x'+order.id+'x'})).toBeUndefined();
+  expect(villagePlanKey({text:'同名村庄'})).toBeUndefined();
+});
 
 it('keeps an accepted order after rapid abandon attempts and requires a fresh personal check',()=>{
   const v=new VillageCommissions();

@@ -209,10 +209,10 @@ export class StashMaterials {
     return {query:'storage.find',arguments:[item]};
   }
 
-  retrieval(view:Viewer|undefined,item:string,now=Date.now()){
+  retrieval(view:Viewer|undefined,item:string,now=Date.now(),shortage=1){
     if(!view)return;
     const line=this.stock(view,now).find(s=>s.item===item);
-    if(line)return line.source.replace(/<数量1–\d+>/u,'1')+'，候选，核槽及物品组件，取后看随身增量。';
+    if(line)return line.source.replace(/<数量1–\d+>/u,String(Math.min(line.count,64,Number.isSafeInteger(shortage)&&shortage>0?shortage:1)))+'，候选，核槽及物品组件，取后看随身增量。';
     const index=this.index(view,item,now);
     if(!index?.pages.length&&index)return '上次个人箱未找到 '+item+'，可查配方。';
     if(index){
