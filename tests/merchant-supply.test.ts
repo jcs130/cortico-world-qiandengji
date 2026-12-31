@@ -159,6 +159,34 @@ function engineWithGoal(){
   return {engine,bot,goal,r};
 }
 
+it('postpones a conflicting village draft and rechecks only the owner at entry',async()=>{
+  const {engine,bot}=engineWithGoal();
+  const id='vq_0123456789abcdef';
+  const a={slot:7,text:'当前委托 '+id,target:'vq_aaaaaaaaaaaaaaaa'};
+  const b={...a,target:id};
+  engine.goalTable=()=>({list:[a]});
+  expect(engine.extensionGoalAdmission(a)).toContain('编号冲突');
+  expect(engine.extensionGoalRejection(a,'milestone')).toContain('编号冲突');
+  expect(engine.extensionGoalRejection(a,'done')).toContain('编号冲突');
+  expect(engine.extensionGoalIdentity(b)).toBe('village:'+id);
+  engine.bridge.connectionState={ready:true};
+  const send=vi.fn();
+  Object.assign(bot,{chat:send});
+  engine.canReadAtSpawn=()=>false;
+  engine.readVillageOnEntry(bot,view);
+  expect(send).not.toHaveBeenCalled();
+  engine.canReadAtSpawn=()=>true;
+  for(let i=0;i<3;i++)engine.readVillageOnEntry(bot,view);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(send.mock.calls).toEqual([['/mycli guild village status']]);
+  engine.extensionServerFeedback('MC_VILLAGE_GUILD '+JSON.stringify({schemaVersion:1,
+    status:'observed',subjectUuid:owner,source:'villager_quests',action:'status',active:[],observedAt:now}));
+  expect(engine.extensionGoalDeferral(b,now)).toContain('未列入本人在办');
+  expect(engine.extensionGoalDeferral({...b,status:'paused'},now)).toBeUndefined();
+  expect(engine.extensionGoalAdmission(b)).toBeNull();
+  expect(a.target).toBe('vq_aaaaaaaaaaaaaaaa');
+});
+
 it('uses real extension feedback and both command gates without making a purchase, releasing or editing a held goal',async()=>{
   const {engine,goal}=engineWithGoal();
   for(const line of [guild,sold,farmer,pit,cleric])engine.extensionServerFeedback(line);

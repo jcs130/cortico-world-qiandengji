@@ -21,11 +21,69 @@ function card(value:unknown,view:Viewer,now:number):Card|undefined{
     quantity:Number(value.quantity),progress:Number(value.progress)};
 }
 
+type Lead={text:string;target?:string|null;status?:string;evidenceScope?:string};
+// A draft may remember an old target after the planner changed only its
+// description. Never choose one of two identifiers by title, NPC or location.
+function ids(goal:Lead):string[] {
+  if (goal.evidenceScope && !goal.evidenceScope.startsWith('village:'))return [];
+  const explicit=goal.target?.trim().toLowerCase();
+  const refs=new Set<string>();
+  if(explicit&&/^vq_[a-f0-9]{16}$/.test(explicit))refs.add(explicit);
+  for (const m of (goal.text??'').matchAll(/\bvq_[a-f0-9]{16}\b/gi))refs.add(m[0].toLowerCase());
+  return [...refs];
+}
+export function villageReferenceIssue(goal:Lead){
+  if(ids(goal).length>1)return '村民单编号冲突。先查 '+status+'，核实本人在办后 revise 同时修订 target、text 与计划。未核实先 pause，不沿旧坐标找人。';
+  return null;
+}
+export function villagePlanKey(goal:Lead){
+  const refs=ids(goal);
+  return refs.length===1?'village:'+refs[0]:undefined;
+}
+
 export class VillageCommissions {
+  /** Only a complete personal response can attest absence. A public page
+   * can show an open offer, never assignment or completion. */
+  private personal?:{at:number;ids:Set<string>};
+  private board?:{at:number;open:Map<string,number>};
+  private queried?:string;
+  private known(id:string,view:Viewer,now:number){
+    if(session(view)!==this.scope)return;
+    const row=this.rows.get(id);
+    if(row&&fresh(row,now))return row.state;
+    const own=this.personal;
+    if(own&&now>=own.at-2000&&now-own.at<180_000&&!own.ids.has(id))return 'released';
+    const list=this.board;
+    if(list&&now>=list.at-2000&&now-list.at<180_000&&(list.open.get(id)??0)>now)return 'open';
+  }
+  defer(goal:Lead,view:Viewer|undefined,now:number){
+    if(!view||goal.status&&goal.status!=='active')return;
+    const refs=ids(goal);
+    if(refs.length!==1)return;
+    const state=this.known(refs[0],view,now);
+    if(state==='released' && !/(?:领取结果|核对是否|核实是否|曾经|历史|曾交付|核对奖励|查奖励)/u.test(goal.text))return '村民单未列入本人在办，保留记录，勿追旧落点。不能据此确认已交付。';
+    if(state==='unknown')return '归属变动待核。先查 '+status+'，勿重复接单或提交。';
+    // A plan to inspect or to accept an open offer is still legitimate.
+    if(state==='open'&&/(?:已接|在办|交付|交单|送达|送去|提交|当前委托|本人委托)/u.test(goal.text)
+      &&!/(?:是否|尚未|先接|尝试接|待接|查询|查看|核对能否)/u.test(goal.text))
+      return '这是公开待接单，不在本人名下。核对 '+status+'，要做需先接取，勿直接跑交付。';
+  }
+  /** One optional private status read per connection on entry, never from
+   * prompt generation. Only a matching goal can authorize this observation. */
+  initialRead(goals:readonly Lead[],view:Viewer|undefined,now:number){
+    if(!view||!view.ownerUuid||!view.worldKey||this.queried===session(view))return;
+    const pending=(plans:readonly Lead[],at:number)=>plans.some(g=>
+      (!g.status||g.status==='active') && ids(g).some(id=>!this.known(id,view,at)));
+    if(!pending(goals,now))return;
+    const key=this.queried=session(view);
+    return {command:status,valid:(latest:readonly Lead[],current:Viewer|undefined,t:number)=>
+      !!current&&this.queried===key&&session(current)===key&&t>=now&&t-now<=5000&&pending(latest,t)};
+  }
+
   private scope='';
   private latest=0;
   private readonly rows=new Map<string,Order>();
-  reset(){this.scope='';this.latest=0;this.rows.clear();}
+  reset(){this.scope='';this.latest=0;this.rows.clear();this.board=undefined;this.personal=undefined;this.queried=undefined;}
   /** Called only on the server feedback channel, after chat provenance checks. */
   observe(text:string,view?:Viewer,now=Date.now()){
     if(!view||!text.startsWith('MC_VILLAGE_GUILD '))return;
@@ -37,6 +95,21 @@ export class VillageCommissions {
     const at=Number(v.observedAt),scope=session(view);
     if(at>now+2000||at<now-90_000||scope===this.scope&&at<this.latest)return;
     const personal=v.action==='status'&&v.status==='observed'&&Array.isArray(v.active);
+    if(v.action==='list'&&v.status==='observed'&&Array.isArray(v.cards)){
+      // Do not clobber a newer or personal record, including unacknowledged
+      // acceptance. A page reports only the IDs actually seen on that page.
+      if(v.cards.length>64||this.scope===scope&&this.board&&at<this.board.at)return;
+      const open=new Map<string,number>();
+      for(const x of v.cards){
+        const c=card(x,view,now);
+        if(c?.status==='open')open.set(c.id,c.deadlineAt);
+      }
+      if(scope!==this.scope){this.reset();this.scope=scope;}
+      this.board={at,open};
+      return;
+    }
+    if(personal&&(v.pages!==undefined&&v.pages!==1||v.page!==undefined&&v.page!==1||
+      v.total!==undefined&&v.total!==(v.active as unknown[]).length||v.truncated===true||v.hasMore===true))return;
     const input=personal?v.active as unknown[]:[v.card];
     if(input.length>64)return;
     const orders:Card[]=[];
@@ -55,6 +128,7 @@ export class VillageCommissions {
     }
     if(scope!==this.scope){this.reset();this.scope=scope;}
     this.latest=at;
+    if(personal)this.personal={at,ids:new Set(orders.map(c=>c.id))};
     for(const [id,row] of this.rows){
       if(!fresh(row,now))this.rows.delete(id);
       else if(personal&&row.state==='mine'&&!orders.some(c=>c.id===id))
@@ -103,6 +177,16 @@ export class VillageCommissions {
     return null;
   }
   submitted(command:string,view?:Viewer,now=Date.now()){
+    const take=/^\/mycli\s+(?:guild|公会|工会)\s+village\s+accept\s+(vq_[a-f0-9]{16})(?:\s|$)/iu.exec(command.trim())?.[1]?.toLowerCase();
+    if(take&&view&&this.scope===session(view)){
+      // Never convert a submission into ownership. An older negative
+      // observation is equally insufficient until the server answers.
+      this.board?.open.delete(take);
+      if(this.personal)this.personal=undefined;
+      const row=this.rows.get(take);
+      if(row?.state==='open'||row?.state==='released')this.rows.set(take,{...row,state:'unknown',seen:now});
+      return;
+    }
     const m=target.exec(command.trim());
     if(!m||!view||this.scope!==session(view))return;
     const row=this.match(m[2],now);

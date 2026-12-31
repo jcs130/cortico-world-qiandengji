@@ -19,7 +19,7 @@ import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL, housingLessonIssue, type CircuitProbe } from './housing.ts';
 import { Vec3 } from 'vec3';
 import { ContractRelease } from './contract-release.ts';
-import { VillageCommissions } from './village-commissions.ts';
+import { VillageCommissions, villagePlanKey, villageReferenceIssue } from './village-commissions.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { deliveredSupplyGoal } from './daily-supply.ts';
@@ -876,7 +876,7 @@ protected readonly trialSearch = new TrialSearchState();
     return rejection&&goal.slot ? rejection+' 暂缓写 {"pause":'+goal.slot+'}，不要重复撤销。' : rejection;
   }
   protected extensionGoalIdentity(goal:ContractGoal){
-    return guildContractGoal(goal)||guildDraft(goal)?this.progressHere()?.contractPlanKey(goal):undefined;
+    return villagePlanKey(goal)??(guildContractGoal(goal)||guildDraft(goal)?this.progressHere()?.contractPlanKey(goal):undefined);
   }
   private projectParked(task:string,run:string,world:string,now:number){
     const scope=attemptScope(world,'contract',task,run);
@@ -992,6 +992,8 @@ protected readonly trialSearch = new TrialSearchState();
     return '本服小屋证书已入档，无需重走旧床位。用 revise 更新原槽，保留晋级目标并查 guild.exam.promotion 核对段位。勿把拿证写成晋级。';
   }
   protected extensionGoalDeferral(goal:ContractGoal,now:number){
+    const village=this.villageOrders?.defer(goal,this.housingViewer(),now);
+    if(village)return village;
     const stale=this.filedRoomRoute(goal);
     if(stale)return stale;
     const here=this.merchantOrder?.(now);
@@ -1030,6 +1032,8 @@ protected readonly trialSearch = new TrialSearchState();
     }};
   }
   protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[]){
+    const conflict=villageReferenceIssue(goal);
+    if(conflict)return conflict;
     const owner=matchingContractSlot(goal,others);
     if(owner)return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+'，请核对后 revise，勿重复 add。';
     if(!guildContractGoal(goal)&&!guildDraft(goal)&&!unboundContractTitle(goal))return null;
@@ -1037,6 +1041,8 @@ protected readonly trialSearch = new TrialSearchState();
     return progress?progress.contractAdmission(goal,Date.now(),others):'未连接到原世界，无法核实本人在办委托。';
   }
   protected extensionGoalRejection(goal:ContractGoal,action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
+    const conflict=villageReferenceIssue(goal);
+    if(conflict)return conflict;
     const now=Date.now();
     const progress=this.progressHere();
     if(!goal.evidenceScope){
@@ -3037,11 +3043,23 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const matches=(key:string)=>['mycli',command].includes(key.toLowerCase());
     return !!policy&&!policy.block?.some(matches)&&(policy.mode!=='allowlist'||!!policy.allow?.some(matches));
   }
+  private readVillageOnEntry(bot:Bot,view:Viewer){
+    if(!this.villageOrders||!this.canReadAtSpawn('mycli guild village status'))return;
+    const read=this.villageOrders.initialRead(this.goalTable().list,view,Date.now());
+    if(!read)return;
+    void withCommandPacing(bot,undefined,()=>{
+      if(this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'
+        ||!this.bridge.connected||!this.bridge.connectionState?.ready||!this.canReadAtSpawn(read.command.slice(1)))return;
+      if(read.valid(this.goalTable().list,this.housingViewer(),Date.now()))bot.chat(read.command);
+    },5000).catch(()=>this.diag?.write?.({lane:'link',event:'village-read-unavailable',
+      msg:'Personal village status not confirmed. No automatic retry.'}));
+  }
   private async afterJournal(bot:Bot,start:Viewer|undefined){
     const view=this.housingViewer();
     if(!start||!view||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'
       ||start.connection!==view.connection||start.worldKey!==view.worldKey||start.revision!==view.revision
       ||start.ownerUuid!==view.ownerUuid)return;
+    this.readVillageOnEntry(bot,view);
     // A first page of 'all' can omit the live commission; use at most one
     // scoped 'mine' read in this case. A saved goal is never proof of a run.
     if(!this.surveyRead&&this.rpgProgress&&this.canReadAtSpawn('mycli guild status'))
