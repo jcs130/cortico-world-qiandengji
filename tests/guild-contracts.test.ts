@@ -757,3 +757,80 @@ it('limits a light placement cue to the verified unfinished personal stage, incl
   feed(page([{...entry,stage:1}],{storageUncertain:false}),2100);
   expect(available({},2200)).toBe(false);
 });
+
+const deliveryRequirement={itemId:'minecraft:stone_bricks',quantity:24,progress:7,remaining:17,inventory:'player_storage',plainOnly:true};
+const deliveryRow={...item,readOnly:true,taskKey:item.itemId+':'+item.runId,sourceState:'active',phase:'active',target:24,
+  progress:7,remaining:17,deliveryRequirement};
+const personalPage=(row:object=deliveryRow,extra={})=>page([row],{storageUncertain:false,...extra});
+it('binds a material requirement to a single self journal attempt and expires it on replacement',()=>{
+  const {r,feed}=fixture();
+  feed(personalPage(),1300);
+  expect(r.deliveryDemand(me,world,1301)).toEqual({item:'stone_bricks',need:24,taskKey:deliveryRow.taskKey});
+  expect(r.deliveryDemand(other,world,1301)).toBeUndefined();
+  expect(r.deliveryDemand(me,'minecraft:other',1301)).toBeUndefined();
+  expect(r.deliveryDemand(me,world,121301)).toBeUndefined();
+  feed(personalPage({...deliveryRow,deliveryRequirement:undefined}),1800);
+  expect(r.deliveryDemand(me,world,1801)).toBeUndefined();
+  feed(personalPage(),2000);
+  feed(personalPage({...deliveryRow,runId:'other-run',taskKey:item.itemId+':other-run',deliveryRequirement:undefined}),2200);
+  expect(r.ordinaryDelivery(me,world,2201)).toBeUndefined();
+  feed(personalPage(),2400);
+  r.bind('minecraft:other');
+  expect(r.ordinaryDelivery(me,world,2500)).toBeUndefined();
+});
+it('never turns stale, public, partial or inconsistent requirements into stock reservations',()=>{
+  const bad=(x:object)=>({deliveryRequirement:{...deliveryRequirement,...x}});
+  for(const patch of [bad({itemId:'mod:stone_bricks'}),bad({plainOnly:false}),bad({quantity:23}),bad({progress:0}),
+    bad({remaining:0}),bad({inventory:'stash'}),bad({itemId:'minecraft:stone bricks'}),bad({itemId:'minecraft:air'}),
+    {readOnly:false},{available:false},{blockedBy:'hold'},{subjectUuid:other},{worldKey:'minecraft:elsewhere'},
+    {taskKey:'mismatched'},{taskKey:undefined},{journalState:'ready_to_claim'}, {state:'paused'}]){
+    const {r,feed}=fixture();
+    feed(personalPage({...deliveryRow,...patch}),1400);
+    expect(r.ordinaryDelivery(me,world,1500),JSON.stringify(patch)).toBeUndefined();
+  }
+  for(const extra of [{storageUncertain:true},{filter:'all'},{filter:'available'},{readOnly:false},{subjectUuid:other},
+    {observedAt:1},{counts:{...counts,sourcesPending:1}}]){
+    const {r,feed}=fixture();
+    feed(personalPage(deliveryRow,extra),130_000);
+    expect(r.ordinaryDelivery(me,world,130_100),JSON.stringify(extra)).toBeUndefined();
+  }
+});
+it('maintains a ready personal delivery as a reservation only, not a completion',()=>{
+  const {r,feed}=fixture();
+  feed(personalPage({...deliveryRow,journalState:'ready_to_turn_in',progress:24,remaining:0,
+    deliveryRequirement:{...deliveryRequirement,progress:24,remaining:0}}),1300);
+  expect(r.ordinaryDelivery(me,world,1301)).toEqual({item:'stone_bricks',need:24});
+  expect(r.deliveryDemand(me,world,1301)?.taskKey).toBe(deliveryRow.taskKey);
+  feed(personalPage({...deliveryRow,journalState:'ready_to_claim'}),1400);
+  expect(r.ordinaryDelivery(me,world,1401)).toBeUndefined();
+});
+it('uses structured status only for the already bound actor and task, never as a new admission',()=>{
+  const {r,feed}=fixture();
+  const status=(patch={})=>'MC_GUILD_STATUS '+JSON.stringify({schemaVersion:1,scope:'self',type:'MC_GUILD_STATUS',
+    actorId:me,queryOnly:true,activeId:item.sourceId,kind:'adventure',status:'active',runId:item.runId,
+    taskKey:deliveryRow.taskKey,progress:7,target:24,deliveryRequirement,...patch});
+  feed(status(),1200);
+  expect(r.ordinaryDelivery(me,world,1201)).toBeUndefined();
+  feed(personalPage({...deliveryRow,deliveryRequirement:undefined}),1400);
+  for(const patch of [{actorId:other},{activeId:'other'},{runId:'different'},{observedAt:1300},{queryOnly:false},{scope:'public'},
+    {status:'expired'},{taskKey:'mismatch'},{worldKey:'minecraft:other'}]){
+    feed(status(patch),1500);
+    expect(r.ordinaryDelivery(me,world,1501)).toBeUndefined();
+  }
+  feed(status(),1600);
+  expect(r.ordinaryDelivery(me,world,1601)).toEqual({item:'stone_bricks',need:24});
+});
+it('only a fresh committed self admission may request a personal journal read and replays do not re-arm it',()=>{
+  const {r}=fixture(),reads:string[]=[],id='db_20260101_supply_test',run='00000000-0000-4000-8000-000000000003';
+  const admit=(patch={})=>'MC_GUILD_RECEIPT '+JSON.stringify({schemaVersion:1,kind:'guild_contract',type:'MC_GUILD_RECEIPT',
+    playerUuid:me,scope:'self',readOnly:false,sessionId:other,sequence:32,observedAt:50000,contractId:id,runId:run,
+    taskKey:'contract:'+id+':'+run,state:'active',goalCompleted:false,committed:true,...patch});
+  for(const patch of [{observedAt:20_000},{playerUuid:other},{taskKey:'oo'},{scope:'public'},{committed:false},
+      {readOnly:true},{worldKey:'minecraft:other'},{storageUncertain:true},{goalCompleted:true},{sequence:0}]){
+    r.observe(admit(patch),'fixture',me,50000,undefined,key=>reads.push(key));
+  }
+  expect(reads).toHaveLength(0);
+  for(const sequence of [32,32,31])r.observe(admit({sequence}),'fixture',me,50000,undefined,key=>reads.push(key));
+  expect(reads).toEqual(['contract:'+id+':'+run]);
+  expect(r.deliveryDemand(me,world,50001)).toBeUndefined();
+});

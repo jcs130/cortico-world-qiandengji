@@ -2,8 +2,10 @@ import {createHash} from 'node:crypto';
 
 /** Personal village orders are distinct from the public village board and
  * from regular guild contracts. Never promote a sighting to a personal order. */
-type Viewer={ownerUuid:string;worldKey:string;revision:number;connection:number};
-type Card={id:string;deadlineAt:number;status:string;type:string;quantity:number;progress:number;target?:string};
+type Point=readonly [number,number,number];
+type Viewer={ownerUuid:string;worldKey:string;revision:number;connection:number;at?:Point;gotoWithin?:boolean};
+type IssuerReach={at:Point;radius:number;near:boolean};
+type Card={id:string;deadlineAt:number;status:string;type:string;quantity:number;progress:number;target?:string;issuer?:IssuerReach};
 type Order={card:Card;state:'open'|'mine'|'unknown'|'released'|'complete';seen:number;
   asked?:number;checked?:number;away?:boolean;settlement?:string};
 const session=(v:Viewer)=>JSON.stringify([v.ownerUuid,v.worldKey,v.revision,v.connection]);
@@ -31,6 +33,30 @@ const acceptance=/^\/mycli\s+(?:guild|公会|工会)\s+village\s+accept\s+(vq_[a
 const delivery=/^\/mycli\s+(?:guild|公会|工会)\s+village\s+deliver\s+(vq_[a-f0-9]{16})(?:\s|$)/iu;
 const fresh=(row:Order,now:number)=>now<row.card.deadlineAt&&now>=row.seen-2000&&now-row.seen<900_000;
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+// A floored card coordinate is a navigation landmark, never delivery proof.
+// A moving issuer and a player's fractional position can change the answer.
+function issuerReach(location:Record<string,unknown>):IssuerReach|undefined{
+  const {x,y,z,deliverRadius,withinDeliverRadius}=location;
+  if(![x,y,z].every(Number.isSafeInteger)||Math.abs(Number(x))>30_000_000||Math.abs(Number(z))>30_000_000||
+     Math.abs(Number(y))>4096||typeof deliverRadius!=='number'||!Number.isFinite(deliverRadius)||
+     deliverRadius<2||deliverRadius>64||typeof withinDeliverRadius!=='boolean')return;
+  return {at:[Number(x),Number(y),Number(z)],radius:deliverRadius,near:withinDeliverRadius};
+}
+function reachHint(row:Order,view:Viewer,now:number){
+  const loc=row.card.issuer;
+  if(!loc||row.card.progress>=row.card.quantity||now-row.seen>30_000)return '';
+  const distance=view.at?Math.hypot(...loc.at.map((v,i)=>v-view.at![i]!)):Infinity;
+  const attempt='交货半径 '+loc.radius+' 格。';
+  if(!row.away&&loc.near&&distance<=loc.radius+1.75&&now-row.seen<8000)
+    return attempt+'回包时已在范围，备齐可直接尝试交付。';
+  // Leave a margin for the floored coordinates. If the server just refused
+  // a hand-in, don't recommend the same already-satisfied movement again.
+  const within=Math.min(16,Math.floor(loc.radius)-(row.away?2:1));
+  if(within<1||distance<=within)
+    return attempt+'已靠近但距离未确认，先查 '+status+'，勿追旧点。';
+  if(!view.gotoWithin)return attempt+'沿可通行处靠近后查本人委托确认范围。';
+  return attempt+'备齐后可走到附近 '+JSON.stringify({skill:'goto',at:loc.at,within,walkOnly:true})+'。';
+}
 function card(value:unknown,view:Viewer,now:number):Card|undefined{
   if(!object(value)||typeof value.id!=='string'||!/^vq_[a-f0-9]{16}$/.test(value.id)
     ||typeof value.status!=='string'||typeof value.type!=='string'||!object(value.location)
@@ -39,7 +65,7 @@ function card(value:unknown,view:Viewer,now:number):Card|undefined{
     ||!Number.isSafeInteger(value.quantity)||Number(value.quantity)<=0
     ||!Number.isSafeInteger(value.progress)||Number(value.progress)<0)return;
   return {id:value.id,status:value.status,type:value.type,deadlineAt:Number(value.deadlineAt),
-    quantity:Number(value.quantity),progress:Number(value.progress),
+    quantity:Number(value.quantity),progress:Number(value.progress),issuer:issuerReach(value.location),
     ...(typeof value.target==='string'&&value.target.length<=160?{target:value.target}:{})};
 }
 
@@ -246,6 +272,9 @@ export class VillageCommissions {
       const previous=this.rows.get(c.id);
       const state=c.status==='completed'?'complete':c.status==='open'?'open':
         v.action==='info'&&previous?.state!=='mine'?'unknown':'mine';
+      // Details can describe another holder. Use only this player's
+      // contract packet for the delivery-distance advice.
+      if(v.action==='info')delete c.issuer;
       const row:Order={card:c,state,seen:at,away:v.status==='issuer_out_of_reach'};
       if(state==='complete'&&c.type==='gather'&&c.target&&c.progress===c.quantity&&
         Number.isSafeInteger(v.counted)&&Number(v.counted)>0&&Number(v.counted)<=c.quantity&&
@@ -333,7 +362,7 @@ export class VillageCommissions {
       case 'unknown':return lead+'归属待核对，先查 '+status+'，不要直接追人或交付。';
       case 'complete':return lead+'交付已完成，奖励另核实。';
       case 'mine':return lead+'本人在办 '+c.progress+'/'+c.quantity+'。'+(c.type==='gather'?
-        (row.away?'上次交付距离不够。':'')+'村民会移动，绕路靠近即可，不必同格，勿拆围挡。备好后 /mycli guild village deliver '+c.id+'，以交付回执为准。':'');
+        (row.away?'上次交付距离不够。':'')+reachHint(row,view,now)+'村民会移动，不必同格，勿拆围挡。备好后 /mycli guild village deliver '+c.id+'，以交付回执为准。':'');
     }
   }
 }

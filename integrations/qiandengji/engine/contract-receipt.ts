@@ -144,6 +144,22 @@ export class ContractReceipts {
     this.delivery=undefined;
     this.latest={session,seq};
   }
+  // A fresh acceptance can request one personal inventory/requirements
+  // read. It is neither historical evidence nor a terminal receipt.
+  startsRead(v:Packet,owner:string,world:string,now:number){
+    const {contractId:id,runId:run,sessionId:session,sequence:seq,observedAt:at}=v;
+    if(v.type!=='MC_GUILD_RECEIPT'||v.kind!=='guild_contract'||v.schemaVersion!==1||v.scope!=='self'||
+      !world||v.worldKey!==undefined&&v.worldKey!==world||!uuid(owner)||v.playerUuid!==owner||
+      v.subjectUuid!==undefined&&v.subjectUuid!==owner||v.state!=='active'||v.goalCompleted!==false||
+      v.readOnly!==false||v.committed!==true||v.historical!==undefined||
+      v.storageUncertain!==undefined&&v.storageUncertain!==false||
+      typeof id!=='string'||!dailyCommit(id)&&!contractPattern.test(id)||!uuid(run)||
+      v.taskKey!=='contract:'+id+':'+run||!uuid(session)||!validTime(seq)||!validTime(at)||
+      at>now+5000||now-at>15_000||this.latest&&(session!==this.latest.session||seq<=this.latest.seq)||
+      this.checked.has(id+':'+run))return;
+    this.clearSupply();
+    return v.taskKey as string;
+  }
   observe(v:Packet,owner:string,world:string,now:number){
     const r=contractReceipt(v);
     if(!r||r.owner!==owner||!world||!validTime(now)||v.worldKey!==undefined&&v.worldKey!==world||
