@@ -554,7 +554,7 @@ export function tradeView(r:Record<string,unknown>):Display|null {
   }
   const text='['+label+'报价·非成交] '+JSON.stringify(r.query)+' 页'+r.page+'/'+r.pages+' 共'+r.total+'项/'+r.merchantCount+
     '商人 仅已加载，未报不可用，商店就绪 @'+r.observedAt+'\n'+lines.join('\n')+
-    '\n商人ID仅供 trade info/locate。到场右键，use 先近查 target 类型及整数 entityId，勿用商人ID或UUID。';
+    '\n商人ID仅供 trade info/locate。到场右键，use 先近查 target 类型及整数 entityId，勿用商人ID或UUID。#配方序号不能当槽号或直接作交易 index。';
   return text.length<=900?{text}:null;
 }
 

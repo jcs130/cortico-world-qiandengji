@@ -59,7 +59,7 @@ type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
 type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;liveExam?:boolean;
   journalState?:string;startedAt?:number;certificateOnly?:boolean;needsCooperation?:boolean;companionWitness?:boolean;
   progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
-  issuer?:boolean;participant?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
+  issuer?:boolean;participant?:boolean;unavailable?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
 const obj=(v:unknown):v is Row=>!!v && typeof v==='object' && !Array.isArray(v);
 const id=(v:unknown)=>typeof v==='string'&&/^[\w:.-]{1,100}$/u.test(v)?v:null;
@@ -430,6 +430,21 @@ export class RpgProgress {
       ...(row.companionWitness===undefined?{}:{companionWitness:row.companionWitness})};
   }
   private receipts=new ContractReceipts();
+  /** Only a self-scoped, active journal row identifies the attempt. A
+   * localized roster line or the title of an old goal must never do so. */
+  merchantOrder(owner:string,world:string,now=Date.now()){
+    if(!owner||owner!==this.subject||!world||world!==this.world)return;
+    const live=this.contracts.current(now),page=this.journalPage;
+    if(live?.id!=='trader_supply'||live.noRefresh||!live.run||live.run===live.local||
+       !page?.mineAll||now<page.at||now>=page.validUntil||page.at>live.seen)return;
+    const row=page.rows.get('contract:'+live.id);
+    if(!row||row.observedAt!==page.at||row.runId!==live.run||row.blockedBy||row.unavailable||row.verified||row.canSubmit||
+       row.phase!=='active'||row.journalState!=='in_progress'||row.target!==2||
+       row.progress!==0&&row.progress!==1||!row.acceptedAt||row.acceptedAt>page.at||
+       row.expiresAt!==null&&row.expiresAt<=now)return;
+    return {scope:attemptScope(world,'contract',live.id,live.run),run:live.run,
+      progress:row.progress,at:row.observedAt,acceptedAt:row.acceptedAt};
+  }
   guildSupply(owner:string,world:string,now=Date.now()){
     if(owner&&this.subject===owner&&world&&this.world===world)return this.receipts.supplyNeed(now);
   }
@@ -563,6 +578,7 @@ export class RpgProgress {
         ...(filed&&r.purpose==='certificate'?{certificateOnly:true}:{}),
         ...(liveExam&&awaitingCooperation(r)?{needsCooperation:true,...(companionRoute(r)?{companionWitness:r.companionCombatWitnessed===true}:{})}:{}),
         ...(wire[1]==='GUILD_EXAM'&&started&&started<=now?{startedAt:started}:{}),
+        ...(page&&r.available===false?{unavailable:true}:{}),
         ...(page&&id(r.journalState)?{journalState:String(r.journalState)}:{}),
         blockedBy,next:cmd(r.nextCommand),reward:reward(r),verified};
       if(!page){this.store(row);return;}

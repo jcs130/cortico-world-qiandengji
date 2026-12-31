@@ -12,6 +12,7 @@ import { ShopLocations } from './merchant-reads.ts';
 import { RecycleQuotes } from './recycle-quotes.ts';
 import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchases.ts';
 import { TrialEquipment } from './trial-equipment.ts';
+import { MerchantSupply, possibleSaleDraft } from './merchant-supply.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { RepairLookup, findHelp, type SupplyRead } from './stash-find.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
@@ -177,6 +178,109 @@ protected readonly trialSearch = new TrialSearchState();
   private readonly stations = new StationRecovery();
   private readonly stashMaterials = new StashMaterials();
   private readonly repairLookup = new RepairLookup();
+  private readonly merchantSupply = new MerchantSupply();
+  private readonly merchantLookup = new RepairLookup();
+
+  private merchantOrder(now:number){
+    if(!this.merchantSupply)return;
+    const view=this.housingViewer();
+    const order=view&&this.rpgProgress?.merchantOrder?.(view.ownerUuid,view.worldKey,now);
+    if(order&&view&&this.merchantSupply.current(view,order))return {view,order};
+  }
+  private merchantSlot(scope?:string){
+    const list=this.goalTable().list;
+    const owners=list.filter(g=>g.target==='contract:trader_supply'&&g.evidenceScope?.startsWith('contract:')&&
+      (!scope||g.evidenceScope===scope)&&g.status!=='paused'&& !('recheckHold' in g&&g.recheckHold));
+    if(owners.length!==1)return;
+    const owner=owners[0];
+    return {slot:owner.slot,scope:owner.evidenceScope,working:!owner.status||owner.status==='active'||
+      list.some(g=>(!g.status||g.status==='active')&&!('recheckHold' in g&&g.recheckHold)&&possibleSaleDraft(g))};
+  }
+  private merchantPage?:{scope:string;at:number;refreshing?:boolean};
+  private refreshSaleOnce(settling=false){
+    const owner=this.merchantSlot(),page=this.merchantPage;
+    if(!owner?.working||!page||page.scope!==owner.scope||page.refreshing&&!settling)return;
+    // One recheck for this observed page, not one per movement receipt.
+    // New pages may arm a new recheck. A missing reply never arms a timer.
+    page.refreshing=true;
+    this.merchantRead('journal',settling);
+  }
+  private merchantLead(now:number){
+    const here=this.merchantOrder(now),bot=this.bridge?.bot;
+    if(!here||!bot)return;
+    const {view,order}=here;
+    const bag=this.bridge?.invSynced===true&&!bot.currentWindow?bot.inventory?.items?.():undefined;
+    const known=this.stashMaterials?.stock?.(view,now)??[];
+    const advice=this.merchantSupply.advise(view,order,now,bag,known);
+    const next=advice.next;
+    const stored=next&&next.shortage>0&&next.stored>0?
+      this.stashMaterials.retrieval(view,next.item,now,next.shortage):undefined;
+    const slot=this.merchantSlot(order.scope)?.slot;
+    return {view,order,bot,next,text:(slot?'本人原槽 #'+slot+' · ':'')+advice.text+(stored?' '+stored:'')};
+  }
+  private merchantContext(now:number,lookup=false){
+    const lead=this.merchantLead(now);
+    if(!lead?.next||this.shuttingDown)return;
+    const {view,order,bot,next}=lead;
+    // A blocked attempt may check existing stock. It cannot reserve it, and
+    // deliberate pauses or a fresh-proof hold never start a material lookup.
+    if(!this.projectGoals(order.scope,now).some(g=>(!g.status||g.status==='active'||lookup&&g.status==='blocked')&&
+      !('recheckHold' in g&&g.recheckHold)))return;
+    const key=JSON.stringify([view.connection,view.revision,view.ownerUuid,order.scope,order.progress,next.job,next.item,next.need]);
+    return {view,scope:order.scope,bot,carried:next.shortage===0,key,item:next.item,need:next.need};
+  }
+  private merchantAdmission(command:string){
+    if(!/^\/mycli\s+(?:village\s+villagers|guild\s+claim|journal\s+submit)\b/iu.test(command))return;
+    const now=Date.now(),here=this.merchantOrder(now);
+    if(!here)return;
+    const hold=this.merchantSupply.command(command,here.view,here.order,now);
+    if(hold)return hold+' '+(this.merchantLead(now)?.text??'');
+  }
+
+  // No writes or navigation. Join the two halves of the legacy response
+  // only when the private journal corroborates its scope. Reuse the bounded
+  // survey lane and check the exact connection again before dispatch.
+  private merchantRead(query:'journal'|'guild.status',arrival=false){
+    const view=this.housingViewer(),bot=this.bridge?.bot;
+    if(!bot||!view||!this.surveyReads)return;
+    queueMicrotask(()=>{
+      const v=this.housingViewer();
+      if(!v||v.connection!==view.connection||v.ownerUuid!==view.ownerUuid||v.revision!==view.revision||
+        v.worldKey!==view.worldKey||bot!==this.bridge?.bot||this.shuttingDown||bot._client?.state!=='play'||
+        !this.canReadAtSpawn(query==='journal'?'mycli journal mine --json':'mycli guild status'))return;
+      const order=this.merchantOrder(Date.now())?.order;
+      if(query==='guild.status'&&(!order||this.merchantSupply.rosterKnown(v,order,Date.now())))return;
+      void this.readSurvey(v,query,arrival).catch(()=>this.diag?.write?.({
+        lane:'link',event:'merchant-read-unavailable',msg:'当前职业或进度未核实，不依据旧报价发起交易。'}));
+    });
+  }
+  private merchantFeedback(text:string){
+    const view=this.housingViewer(),now=Date.now();
+    if(!view||!this.merchantSupply)return;
+    const order=this.rpgProgress?.merchantOrder?.(view.ownerUuid,view.worldKey,now);
+    const observed=this.merchantSupply.observe(text,view,order,now);
+    if(observed==='journal')this.merchantRead('journal');
+    if(observed==='quotes'&&!order)this.refreshSaleOnce();
+    if((observed==='quotes'||observed==='roster')&&order){
+      // All rows of one response are emitted together. A single deferred
+      // lookup prevents one server read per crop / villager / line.
+      this.prepareMerchantLookup();
+    }
+  }
+  private merchantTimer?:ReturnType<typeof setTimeout>;
+  private prepareMerchantLookup(){
+    if(this.merchantTimer||this.shuttingDown)return;
+    this.merchantTimer=setTimeout(()=>{
+      this.merchantTimer=undefined;
+      this.repairStock('site','','merchant');
+    },180);
+    this.merchantTimer.unref();
+  }
+  private clearMerchant(){
+    clearTimeout(this.merchantTimer);this.merchantTimer=undefined;
+    this.merchantSupply?.clear();this.merchantLookup?.clear();this.merchantPage=undefined;
+  }
+
   private readonly rationLookup = new RepairLookup();
   private rationTicket?:{at:number; scope:string; key:string; item:string; announced:boolean};
   // Hunger, inventory eligibility and eating all belong to the SDK. This
@@ -366,6 +470,13 @@ protected readonly trialSearch = new TrialSearchState();
         JSON.stringify({query:'storage.find',arguments:[item]})+'，再读命中页核实全局槽及物品组件。'};
     }
     if(args.query==='journal'&&!result.failed&&result.data?.phase==='replied'&&!result.data.reused){
+      const receipt=result.data as {sentAtMs?:number;outcomeUnknown?:boolean;reply?:{data?:Record<string,unknown>}};
+      const page=receipt.reply?.data;
+      if(receipt.outcomeUnknown===false&&typeof receipt.sentAtMs==='number'&&page?.type==='journal'&&
+        page.scope==='self'&&page.filter==='mine'&&typeof page.observedAt==='number'){
+        const now=Date.now(),here=this.merchantOrder?.(now);
+        if(here&&here.view.ownerUuid===page.subjectUuid)this.merchantSupply.rechecked(here.view,here.order,receipt.sentAtMs,page.observedAt,now);
+      }
       const who=this.cooperationIdentity();
       const note=who&&this.cooperationParty?.intent.journalHint(result.data.reply,who.uuid,Date.now());
       if(note)return {...result,text:note+' '+result.text};
@@ -751,7 +862,8 @@ protected readonly trialSearch = new TrialSearchState();
     const slot=record(args.milestone)?args.milestone.slot:args.done;
     const current=typeof slot==='number'?this.goalTable().list.find(g=>g.slot===slot):undefined;
     const stale=current&&this.filedRoomRoute(current);
-    return [drafts,reminder,stale,receipt,restored].filter(Boolean).join('\n');
+    const merchant=!Object.keys(args).length||typeof slot==='number'||resuming?this.merchantLead?.(Date.now())?.text:undefined;
+    return [merchant,drafts,reminder,stale,receipt,restored].filter(Boolean).join('\n');
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
@@ -808,10 +920,10 @@ protected readonly trialSearch = new TrialSearchState();
     this.repairStock('site');
     return this.circuitRepair(now);
   }
-  private repairStock(event:'site'|'receipt'|'help',text='',kind:'repair'|'ration'='repair'){
-    const lane=kind==='repair'?this.repairLookup:this.rationLookup;
+  private repairStock(event:'site'|'receipt'|'help',text='',kind:'repair'|'ration'|'merchant'='repair'){
+    const lane=kind==='merchant'?this.merchantLookup:kind==='repair'?this.repairLookup:this.rationLookup;
     if(!lane||this.shuttingDown||event!=='site'&&!lane.pendingKey())return;
-    const context=(at:number)=>kind==='repair'?this.supplyContext(at):this.rationContext(at);
+    const context=(at:number)=>kind==='merchant'?this.merchantContext(at,true):kind==='repair'?this.supplyContext(at):this.rationContext(at);
     const now=Date.now(),ctx=context(now);
     if(!ctx||ctx.carried||ctx.bot._client?.state!=='play')return;
     const {key,bot}=ctx;
@@ -882,6 +994,10 @@ protected readonly trialSearch = new TrialSearchState();
   protected extensionGoalDeferral(goal:ContractGoal,now:number){
     const stale=this.filedRoomRoute(goal);
     if(stale)return stale;
+    const here=this.merchantOrder?.(now);
+    const change=here&&this.merchantSupply.stale(here.view,here.order,goal,now,
+      possibleSaleDraft(goal)?this.merchantSlot(here.order.scope)?.slot:undefined);
+    if(change)return change;
     if(!guildContractGoal(goal))return;
     const viewer=this.housingViewer();
     if(!viewer)return;
@@ -1362,6 +1478,11 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       const ration=this.rationLead(now);
       if(ration)super.emit('minecraft.event',ration,false,{trigger:'debounce'});
     }
+    const supply=this.merchantContext?.(now,true);
+    if(supply&&this.merchantLookup?.confirmedPage(supply.key,receipt.arguments[0],receipt.sentAtMs,now)){
+      const lead=this.merchantLead(now);
+      if(lead?.next?.stored)super.emit('minecraft.event',lead.text,false,{trigger:'piggyback'});
+    }
     const ctx=this.repairLead(now);
     if(!ctx||ctx.carried||!this.repairLookup?.confirmedPage(ctx.key,receipt.arguments[0],receipt.sentAtMs,now))return;
     const hint=this.circuitRepair(now);
@@ -1428,6 +1549,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     return lead?{...replay,text:replay.text+' '+lead}:replay;
   }
   protected extensionCommandAdmission(command: string) {
+    const inappropriate=this.merchantAdmission?.(command);
+    if(inappropriate)return inappropriate;
     if(/^\/mycli\s+guild\s+claim(?:\s+--(?:verbose|json))*$/iu.test(command.trim())){
       const view=this.housingViewer();
       const hold=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey);
@@ -1464,7 +1587,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       (task,run)=>this.projectParked(task,run,viewer.worldKey,Date.now()));
     const site=!held&&viewer ? this.housing?.engineering?.materialNeeds?.(viewer) ?? [] : [];
     const due=viewer&&this.rpgProgress?.guildSupply?.(viewer.ownerUuid,viewer.worldKey);
-    return due?[...site,due]:site;
+    const merchant=this.merchantContext?.(Date.now());
+    return [...site,...(due?[due]:[]),...(merchant?[{item:merchant.item,need:merchant.need}]:[])];
   }
   protected extensionMaterialStock() {
     const view=this.housingViewer();
@@ -1536,6 +1660,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         if(receipt.query==='storage.find'){
           this.repairStock('receipt');
           this.repairStock('receipt','','ration');
+          this.repairStock('receipt','','merchant');
         }else if(pageAccepted)this.onSupplyPage(receipt,Date.now());
       }
       const display=record(receipt)&&presentCensus(text,receipt);
@@ -2638,6 +2763,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if(text.startsWith('MC_CLI_HELP ')){
       this.repairStock('help',text);
       this.repairStock('help',text,'ration');
+      this.repairStock('help',text,'merchant');
     }
     this.noteRescueCallout?.(text);
     // Only a trusted reply to a recent locate tp may close that route.
@@ -2656,6 +2782,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if(now<trip.at||now-trip.at>5000||/^✦ 队友传送术已生效/u.test(text))this.locateTrip=undefined;
       else if(limit&&trip.scope===this.cooperationIdentity()?.scope)trip.until=now+Number(limit[1])*1000;
     }
+    if(/^(?:村民 |已向这些职业出售：|公会生活委托：|MC_TRADE )/u.test(text))this.merchantFeedback?.(text);
     if(text.startsWith('MC_PROTECTION '))this.publicStructureDenial(text);
     if(text.startsWith('MC_ARENA_ECONOMY '))this.recycleQuotes?.feedback(text,this.housingViewer());
     if(/^(?:chest 槽|【回收|MC_(?:TRIAL_|DUNGEON_START |STASH_|INVENTORY_))/u.test(text))
@@ -2713,7 +2840,21 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         const read=this.housing.engineering.onSelfJournal(page.journal,this.housingViewer());
         if(read&&this.canReadAtSpawn(read.command.slice(1)))this.scheduleEngineeringRead(bot,read);
       }
-      if(page && (page.journal.filter==='mine'||page.journal.filter==='all'))this.refreshSurveyOnJournal();
+      if(page && (page.journal.filter==='mine'||page.journal.filter==='all')){
+        const v=this.housingViewer(),now=Date.now();
+        if(v&&this.merchantSupply){
+          const order=progress?.merchantOrder?.(v.ownerUuid,v.worldKey,now);
+          this.merchantSupply.reconcile(v,order,now);
+          if(!order)this.merchantPage=undefined;
+          else if(this.merchantPage?.scope!==order.scope||order.at>this.merchantPage.at)
+            this.merchantPage={scope:order.scope,at:order.at};
+          if(order){
+            if(!this.merchantSupply.rosterKnown(v,order,now))this.merchantRead('guild.status');
+            else this.prepareMerchantLookup();
+          }
+        }
+        this.refreshSurveyOnJournal();
+      }
       if(page&&this.cooperationParty){
         const who=this.cooperationIdentity();
         if(who)this.cooperationParty.intent.journal(page.journal,page.at,who.world,who.uuid);
@@ -2853,7 +2994,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const activePlans=rpg?this.goalTable().list:[];
     const physical='readiness' in facts&&record(facts.readiness)?facts.readiness:undefined;
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),
+      parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),this.merchantLead?.(sampledAt)?.text,
         !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
@@ -3108,6 +3249,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.trialEquipment?.clear();
     this.repairLookup?.clear();
     this.rationLookup?.clear();this.rationTicket=undefined;
+    this.clearMerchant?.();
     this.stashMaterials?.clear();
     this.contractRelease?.reset();
     this.villageOrders?.reset();
@@ -3123,6 +3265,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     this.trialEquipment?.clear();
     this.repairLookup?.clear();
     this.rationLookup?.clear();this.rationTicket=undefined;
+    this.clearMerchant?.();
     this.stashMaterials?.clear();
     this.housing?.clear();
     this.voiceBindings?.close();
@@ -3234,11 +3377,21 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       else if(state.mana)this.combatSpells.noteMana(state.mana.current);
     });
   }
+  private recheckTradeProgress(steps:readonly {skill?:string;outcome?:string;observation?:{kind?:string}}[],task:number){
+    if(!this.merchantSupply||!steps.some(s=>['take','goto','use'].includes(s.skill??'')))return;
+    const now=Date.now(),here=this.merchantOrder(now),settling=steps.some(s=>s.observation?.kind==='merchant-trade');
+    if(here){
+      if(settling&&this.merchantSupply.sale(here.view,here.order,task,steps,now))this.merchantRead('journal',true);
+      else if(!this.merchantSupply.rosterKnown(here.view,here.order,now)&&this.merchantSlot(here.order.scope)?.working)
+        this.merchantRead('guild.status');
+    }else this.refreshSaleOnce(settling);
+  }
   protected override onTaskReport(report:Parameters<TacticalMinecraftWorld['onTaskReport']>[0]):void {
     const denied=deniedStation(report);
     super.onTaskReport(denied?{...report,text:stationAdvice+'\n'+report.text}:report);
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
       && report.steps){
+      this.recheckTradeProgress?.(report.steps,report.taskId);
       if(report.steps.some(s=>s.outcome==='ok'&&['build','dig','excavate','level','use'].includes(s.skill??'')))this.checks?.clear();
       const check=this.housing?.engineering?.changed(report.steps,this.housingViewer(),Date.now());
       const bot=this.bridge?.bot;
@@ -3263,6 +3416,16 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const page=stashPage(result.data.title);
     return page ? {...result,text:stashWindowHint(page)+'\n'+result.text} : result;
   }
+  private emptyQuoteBlock(step:SkillCall){
+    if(step.skill!=='use'||step.item||step.target||step.open!==undefined||step.sleep||step.text!==undefined||
+        step.sit!==undefined||!Array.isArray(step.at)||step.at.length!==3||!step.at.every(Number.isSafeInteger))return;
+    const at=step.at as [number,number,number];
+    const now=Date.now(),here=this.merchantOrder?.(now);
+    if(!here||!this.merchantSupply.location(here.view,here.order,at,now))return;
+    const block=this.bridge?.bot?.blockAt?.(new Vec3(...at));
+    if(!block||!['air','cave_air','void_air'].includes(block.name))return;
+    return '未执行。该收购报价指向实体，那个方块是空气。按现场实体类型和 entityId 用 use 查价，勿点报价坐标。'+(this.merchantLead(now)?.text??'');
+  }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
     for (const [index, step] of steps.entries()) {
       if(step.skill==='follow'||step.skill==='goto_player'){
@@ -3271,10 +3434,15 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         if(this.isCompanionTarget?.(step.name)) return companionMovementHint(index,step.skill);
       }
       const command = step.skill === 'chat' ? step.text : step.skill === 'server_travel' ? step.command : undefined;
+      if(step.skill==='use'&&steps.slice(0,index).every(s=>s.skill==='goto')){
+        const invalid=this.emptyQuoteBlock?.(step);
+        if(invalid)return '第 '+(index+1)+' 步不可用，整单'+invalid;
+      }
       const held=command?this.circuitAdmission(command):undefined;
       if(held&&index>0&&steps.slice(0,index).some(s=>s.skill==='build'||s.skill==='use'))
         return '第 '+(index+1)+' 步验收或交付受阻，整单未执行，前面的施工和操作也未发生。先单独提交合法 build，待成功后再分开操作开关，全部复位后另单验收。'+held;
       const denied = command && (held
+        ??this.merchantAdmission?.(command)
         ??(index===0?this.travelCycleIssue?.(command):null)??this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
         ??this.villageOrders?.admission(command,this.housingViewer())
         ??this.contractRelease?.admission(command,this.housingViewer())
@@ -3328,6 +3496,12 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const z = typeof zRaw === 'number' && Number.isFinite(zRaw) ? zRaw : null;
       if (x === null || z === null) continue;
       const dist = Math.hypot(x - pos.x, z - pos.z);
+      if(dist>5){
+        const now=Date.now(),here=this.merchantOrder?.(now);
+        const warning=here&&this.merchantSupply.route(here.view,here.order,now,x,
+          at.length===3&&typeof at[1]==='number'?at[1]:undefined,z);
+        if(warning)return warning+(this.merchantLead(now)?.text??'');
+      }
       if (dist > maxDist) maxDist = dist;
     }
     if (maxDist < 500 || this.extensionRouteReference?.()) return null;

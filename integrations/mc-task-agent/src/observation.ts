@@ -1,4 +1,5 @@
 import type { EventEnvelope, WorldRequestFacts } from 'agent-mc-world/client';
+import * as sdk from 'agent-mc-world/client';
 import type { MinecraftScope } from './scope.ts';
 
 export const OBSERVATION = 'mc-task-agent.observation';
@@ -98,8 +99,15 @@ export function nativeWorldTransition(event: Pick<EventEnvelope, 'type' | 'meta'
   return { from: transition.from, to: transition.to, dimensionType: transition.dimensionType };
 }
 
-function bound(text: string, max: number): string {
-  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+// Old public SDKs do not expose the evidence-aware cap. Prefer an
+// earlier complete line to forwarding a cut-through destination.
+const excerpt=(sdk as typeof sdk & {evidenceExcerpt?:(text:string,max:number)=>string}).evidenceExcerpt;
+export function bound(text: string, max: number): string {
+  if(text.length<=max)return text;
+  if(excerpt)return excerpt(text,max);
+  const head=text.slice(0,Math.max(0,max-1));
+  const line=Math.max(head.lastIndexOf('。'),head.lastIndexOf('\n'));
+  return (line>max/2?head.slice(0,line+1):head).replace(/[\uD800-\uDBFF]$/u,'').trimEnd()+'…';
 }
 
 // The SDK may end a refusal with one short argument example. Keep the
