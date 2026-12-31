@@ -1,3 +1,4 @@
+import * as client from 'agent-mc-world/client';
 import type { SupplyDelivery } from './contract-receipt.ts';
 import { attemptScope } from './rpg-progress.ts';
 
@@ -9,12 +10,38 @@ type Candidate = {
   plan:{steps:readonly Step[]};
 };
 
+
+// The final fishing-picnic step spends bread. The authoritative event
+// settles only that preparation, never the catch itself or a reward claim.
+// On an older SDK the optional helper is absent, so keep the checklist.
+type Spent = <T extends Candidate>(goals:readonly T[],proof:Readonly<{
+  scope:string;at:number;item:string;quantity:number;committed:true;complete:true;
+}>,accept:(goal:T)=>boolean)=>T|undefined;
+const spent=(client as {consumedPreparation?:Spent}).consumedPreparation;
+function picnicPlan(g:Candidate,amount:number,id:string,run:string){
+  if(g.kind&&!['contract','guild_contract'].includes(g.kind)||!g.target||
+    ![id,'contract:'+id,'contract:'+id+':'+run].includes(g.target))return false;
+  const clean=(s:string)=>s.replace(/\s+/gu,'');
+  const intent=/^(?:完成)?河边野餐(?:委托)?(?:的?阶段(?:2|二))?[：:，,·]?(?:分享野餐[，,：:])?(?:交付|提交|上交)(\d{1,4})个(?:普通)?面包[。！!]?$/u.exec(clean(g.text));
+  if(!intent||Number(intent[1])!==amount)return false;
+  const steps=g.plan.steps,last=steps.at(-1);
+  if(!last||!/^(?:用\/mycliguildclaim)?(?:交付|上交|提交)(?:普通)?面包$/u.test(clean(last.do))||
+     !/^(?:核对公会入口扣物并)?(?:确认|核实)?(?:委托|公会)?(?:阶段)?(?:成功交付|交付成功|完成|交付|已完成)[。！!]?$/u.test(clean(last.judgment??'')))return false;
+  return steps.slice(0,-1).every(step=>{
+    const m=/^(?:在主背包)?(?:准备|获取|备齐|合成|备好|制作)(?:(\d{1,4})个)?(?:普通)?面包$/u.exec(clean(step.do));
+    return !!m&&(!m[1]||Number(m[1])===amount);
+  });
+}
+
 // A guild outcome can retire a preparation checklist. It cannot verify its
 // steps. In particular, staged crafting may never hold all the ingredients
 // at once. Leave mixed goals, surplus stock and physical rewards alone.
 export function deliveredSupplyGoal<T extends Candidate>(goals:readonly T[],receipt:SupplyDelivery):T|undefined {
   const {id,run,world,amount,at}=receipt;
   const scope=attemptScope(world,'contract',id,run);
+  if(id==='tm_fishing_picnic'){
+    return spent?.(goals,{scope,at,item:'bread',quantity:amount,committed:true,complete:true},g=>picnicPlan(g,amount,id,run));
+  }
   const matching=goals.filter(g=>g.evidenceScope===scope);
   const g=matching[0];
   if(matching.length!==1||(g.status&&g.status!=='active'&&g.status!=='blocked')||

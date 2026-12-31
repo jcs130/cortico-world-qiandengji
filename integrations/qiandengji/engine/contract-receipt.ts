@@ -5,6 +5,15 @@ import {compatibleContractKeys, guildContractReleased, guildTaskProgress} from '
 // of the backpack, consumes an order or grants permission to send a claim.
 type Packet = Record<string, unknown>;
 const contractPattern=/^tm_[a-z0-9_]{1,60}$/u;
+// The board commits the same owner/run envelope as market orders.
+// The historical API accepts tm_ only. Never widen receiptRequest.
+function dailyCommit(id:string){
+  const date=/^db_(\d{4})(\d\d)(\d\d)_[a-z0-9_]{2,40}$/u.exec(id);
+  if(!date)return false;
+  const [,y,m,d]=date;
+  const day=new Date(Date.UTC(+y,+m-1,+d));
+  return day.getUTCFullYear()===+y&&day.getUTCMonth()===+m-1&&day.getUTCDate()===+d;
+}
 const uuidPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const uuid=(x:unknown):x is string=>typeof x==='string' && uuidPattern.test(x);
 const validTime=(x:unknown):x is number=>Number.isSafeInteger(x)&&Number(x)>0;
@@ -14,12 +23,12 @@ export function receiptRequest(args:readonly string[]) {
 
 export function contractReceipt(v:Packet) {
   const {contractId:id,runId:run,sessionId:session,observedAt:at,sequence:seq}=v;
-  if(v.schemaVersion!==1 || v.scope!=='self' || typeof id!=='string'||!contractPattern.test(id)||
+  if(v.schemaVersion!==1 || v.scope!=='self' || typeof id!=='string'||!(contractPattern.test(id)||v.type==='MC_GUILD_RECEIPT'&&dailyCommit(id))||
     !uuid(run)||v.taskKey!=='contract:'+id+':'+run||!uuid(session)||!validTime(at)||!validTime(seq))return;
   if(v.type==='MC_GUILD_RECEIPT' && v.kind==='guild_contract' && uuid(v.playerUuid) &&
     (v.subjectUuid===undefined || v.subjectUuid===v.playerUuid) && v.readOnly===false &&
     v.historical===undefined && v.committed===true && v.state==='completed' && v.goalCompleted===true &&
-    v.storageUncertain!==true){
+    (v.storageUncertain===undefined||v.storageUncertain===false)){
     return {id,run,session,at,seq,owner:v.playerUuid,source:'commit' as const,state:'completed' as const,ended:at};
   }
   if(v.type!=='MC_JOURNAL_RECEIPT'||!uuid(v.subjectUuid)||v.readOnly!==true||v.historical!==true||
@@ -33,8 +42,15 @@ export function contractReceipt(v:Packet) {
 }
 type Receipt=NonNullable<ReturnType<typeof contractReceipt>>;
 export type SupplyDelivery = { id:string; run:string; world:string; owner:string; at:number; amount:number };
-type Goal={text:string;target?:string|null;evidenceScope?:string;at?:number;restartAttempt?:boolean};
+type Goal={text:string;target?:string|null;evidenceScope?:string;at?:number;revisionStartedAt?:number;restartAttempt?:boolean};
+function compatibleReceipt(goal:Goal,id:string,run:string){
+  if (!compatibleContractKeys(goal,id,run)) return false;
+  // Never repair an explicit mismatch by matching a title or a prefix.
+  return ![...goal.text.matchAll(/\b(?:tm|db)_[a-z0-9_]+\b/gu)].some(([key])=>key!==id) &&
+    ![...goal.text.matchAll(/(?:\brunId\s*[:=：]?\s*|@)([\da-f-]{8,36})\b/giu)].some(([,ref])=>!run.startsWith(ref.toLowerCase()));
+}
 export class ContractReceipts {
+  private readonly checked=new Set<string>();
   private latest?:{session:string;seq:number};
   private proofs=new Map<string,Receipt>();
 
@@ -125,11 +141,12 @@ export class ContractReceipts {
   noteSession(v:Packet){
     const session=v.sessionId,seq=v.sequence;
     if(!uuid(session)||!validTime(seq)||this.latest&&(session!==this.latest.session||seq<=this.latest.seq))return;
+    this.delivery=undefined;
     this.latest={session,seq};
   }
   observe(v:Packet,owner:string,world:string,now:number){
     const r=contractReceipt(v);
-    if(!r||r.owner!==owner||!world||v.worldKey!==undefined&&v.worldKey!==world||
+    if(!r||r.owner!==owner||!world||!validTime(now)||v.worldKey!==undefined&&v.worldKey!==world||
       !Number.isFinite(now)||r.at>now+5000||now-r.at>30_000||
       this.latest&&(this.latest.session!==r.session||r.seq<=this.latest.seq))return;
     this.latest={session:r.session,seq:r.seq};
@@ -137,6 +154,15 @@ export class ContractReceipts {
     // evidence. No expiry extension on duplicate or out-of-order frames.
     const key=r.id+':'+r.run,prior=this.proofs.get(key);
     if(prior&&prior.at>r.at)return;
+    // Consume the normal ordered receipt before arming the one-shot pair.
+    // No daily-order sequence update here: observe() already advanced it.
+    if(r.id==='tm_fishing_picnic'&&r.source==='commit'&&r.state==='completed'&&
+        (v.storageUncertain===undefined||v.storageUncertain===false)&&validTime(now)){
+      this.delivery={id:r.id,run:r.run,world,owner,at:r.at,received:now};
+    }
+    this.checked.delete(key);
+    if(this.checked.size>=16)this.checked.delete(this.checked.values().next().value!);
+    this.checked.add(key);
     this.proofs.delete(key);
     if(r.state==='completed'){
       if(this.proofs.size>=8)this.proofs.delete(this.proofs.keys().next().value!);
@@ -148,18 +174,26 @@ export class ContractReceipts {
     const r=this.reference(goal,scope,now,binding);
     return r && now-r.at<=120_000?r:undefined;
   }
+  /** A persisted exact key may ask for a read after reconnect. A missing
+   * journal row cannot close, rebind or resubmit an order. */
+  recoveryRead(goal:Goal,binding:(id:string,run:string)=>string){
+    if(!goal.evidenceScope||goal.restartAttempt||!goal.target||!validTime(goal.at))return;
+    const m=/^contract:(tm_[a-z0-9_]{1,60})[:@]([a-f0-9-]{36})$/u.exec(goal.target);
+    if(!m||!receiptRequest([m[1],m[2]])||this.checked.has(m[1]+':'+m[2])||
+        binding(m[1],m[2])!==goal.evidenceScope||!compatibleReceipt(goal,m[1],m[2]))return;
+    return {query:'journal.receipt',arguments:[m[1],m[2]]};
+  }
   /** Same-session pointer for a fresh read, never evidence for closing a goal. */
   reference(goal:Goal,scope:string|undefined,now:number,binding:(id:string,run:string)=>string){
-    if(!scope||!goal.target||goal.restartAttempt||goal.evidenceScope&&goal.evidenceScope!==scope)return;
+    if(!scope||!validTime(now)||!goal.target||goal.restartAttempt||goal.evidenceScope&&goal.evidenceScope!==scope)return;
     for(const r of this.proofs.values()){
       const source='contract:'+r.id;
-      if(goal.target!==r.id&&goal.target!==source&&goal.target!==source+':'+r.run)continue;
-      if(!compatibleContractKeys(goal,r.id,r.run))continue;
-      if(now<r.at-5000||now-r.at>600_000||!r.ended||goal.at!==undefined&&goal.at>r.ended+5000||
+      if(goal.target!==r.id&&goal.target!==source&&goal.target!==source+':'+r.run&&goal.target!==source+'@'+r.run)continue;
+      if(!compatibleReceipt(goal,r.id,r.run))continue;
+      if(now<r.at-5000||now-r.at>600_000||!r.ended||goal.at!==undefined&&(!validTime(goal.at)||goal.at>r.ended+5000)||
+         (dailyCommit(r.id)&&(goal.at===undefined||goal.at>r.ended||goal.revisionStartedAt!==undefined&&
+           (!validTime(goal.revisionStartedAt)||goal.revisionStartedAt>r.ended)))||
          scope!==binding(r.id,r.run))continue;
-      // A conflicting explicit reference cannot be repaired by title match.
-      if([...goal.text.matchAll(/\btm_[a-z0-9_]+\b/gu)].some(([id])=>id!==r.id)||
-         [...goal.text.matchAll(/(?:\brunId\s*[:=：]?\s*|@)([\da-f-]{8,36})\b/giu)].some(([,run])=>!r.run.startsWith(run.toLowerCase())))continue;
       return r;
     }
   }

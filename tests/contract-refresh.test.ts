@@ -7,14 +7,14 @@ const me='00000000-0000-4000-8000-000000000001',world='minecraft:overworld',seen
 const item={group:'guild',sourceSystem:'contract',itemId:'contract:fixture_lamp',sourceId:'fixture_lamp',state:'active',
   runId:'first-run-123',title:'灯台检查',acceptedAt:1000,progress:0,target:1,available:true,
   journalState:'in_progress',nextCommand:'/mycli guild status'};
-const page=(extra:object={})=>'MC_JOURNAL '+JSON.stringify({
+const page=(extra:object={},pageFields:object={})=>'MC_JOURNAL '+JSON.stringify({
   schemaVersion:1,type:'journal',scope:'self',readOnly:true,subjectUuid:me,filter:'mine',groups:['guild','skills'],
   page:1,pages:1,pageSize:7,counts:{accepted:1,in_progress:1,paused:0,ready_to_turn_in:0,ready_to_claim:0,
-    blocked:0,closed:2,available:3,sourcesPending:0},items:[{...item,...extra}]});
-function fixture(extra:object={}){
+    blocked:0,closed:2,available:3,sourcesPending:0},items:[{...item,...extra}],...pageFields});
+function fixture(extra:object={},pageFields:object={}){
   const r=new RpgProgress();
   r.bind(world);
-  r.observe(page(extra),'fixture',me,seen);
+  r.observe(page(extra,pageFields),'fixture',me,seen);
   const goal={text:'交付公会委托「灯台检查」',target:item.itemId,slot:3,at:seen+1,revision:1,
     evidenceScope:attemptScope(world,'contract',item.sourceId,item.runId)};
   const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
@@ -471,4 +471,46 @@ it('recovers read-only return hints after respawn for the unique revised attempt
     expect(r.contractReminder(list,Date.now(),lead)).toBeUndefined();
     expect(r.blockedEntryRead(list,me,world,Date.now())).toBe(true);
   }finally{vi.useRealTimers();}
+});
+
+it('earns one read per personal journal by moving, without polling in place or continuing after a different assignment',async()=>{
+  const {engine,view,goal,r}=fixture(),sourceId='tm_hill_walk';
+  const exact={sourceId,itemId:'contract:'+sourceId,taskKey:'contract:'+sourceId+':'+item.runId};
+  const feed=(t:number)=>r.observe(page(exact,{storageUncertain:false}),'fixture',me,t);
+  const clock=vi.spyOn(Date,'now');
+  Object.assign(goal,{status:'active',target:exact.itemId,evidenceScope:attemptScope(world,'contract',sourceId,'accept-100')});
+  const arrive=(t:number,x:number)=>{
+    clock.mockReturnValue(t);Object.assign(view,{at:[x,90,5]});engine.checkTerrainJournal();
+  };
+  feed(seen+1);
+  arrive(seen+100,0);arrive(seen+70_000,88);arrive(seen+95_000,3);
+  expect(engine.queryServer).not.toHaveBeenCalled();
+  arrive(seen+97_000,45);
+  expect(engine.queryServer.mock.calls).toEqual([[{query:'journal',arguments:['mine']}]]);
+  await Promise.resolve();await Promise.resolve();
+  // A failure to refresh does not keep earning reads against the same sample.
+  arrive(seen+197_000,105);
+  expect(engine.queryServer).toHaveBeenCalledTimes(1);
+  feed(seen+200_000);
+  arrive(seen+201_000,100);arrive(seen+299_000,163);
+  expect(engine.queryServer).toHaveBeenCalledTimes(2);
+  await Promise.resolve();await Promise.resolve();
+  r.observe(page(),'fixture',me,seen+301_000);
+  arrive(seen+302_000,170);arrive(seen+420_000,230);
+  expect(engine.queryServer).toHaveBeenCalledTimes(2);
+});
+
+it('never earns a journey refresh across reconnection, pause, lack of permission or world changes',()=>{
+  const {engine,view,goal}=fixture({sourceId:'tm_hill_walk',itemId:'contract:tm_hill_walk'},{storageUncertain:false});
+  Object.assign(goal,{status:'active',target:'contract:tm_hill_walk'});
+  const clock=vi.spyOn(Date,'now');
+  const move=(t:number,x:number)=>{
+    clock.mockReturnValue(t);Object.assign(view,{at:[x,90,5]});engine.checkTerrainJournal();
+  };
+  move(seen,0);view.connection++;move(seen+99_000,50);
+  Object.assign(goal,{status:'paused'});move(seen+120_000,110);
+  Object.assign(goal,{status:'active'});move(seen+124_000,160);
+  engine.canReadAtSpawn=()=>false;move(seen+127_000,220);
+  view.worldKey='minecraft:world_new';engine.canReadAtSpawn=()=>true;move(seen+129_000,300);move(seen+227_000,420);
+  expect(engine.queryServer).not.toHaveBeenCalled();
 });

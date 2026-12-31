@@ -1,6 +1,6 @@
 import {expect,it} from 'vitest';
-import {GuildContracts, duplicateContractAdvice, guildDraft, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
-import {RpgProgress} from '../integrations/qiandengji/engine/rpg-progress.ts';
+import {submissionRef,GuildContracts, duplicateContractAdvice, guildDraft, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
+import {RpgProgress,attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
 import {MYMC_DEFAULTS} from '../integrations/qiandengji/config.ts';
@@ -472,4 +472,187 @@ it('keeps unbound wait variants linked to just the same board, exercise and floo
   }
   expect(duplicateContractAdvice(goals)).toContain('#1 v1、#2 v1');
   expect(goals).toEqual(before);
+});
+
+it('keeps inventory acquisition separate from a duplicate completion goal under any slot order',()=>{
+  const bound={slot:5,target:'contract:trader_supply:proof-one',text:'在办公会单',revision:5,
+    evidenceScope:'contract:'+'b'.repeat(64),status:'paused'};
+  for(const candidate of [
+    {text:'完成收购单第二笔：向第二位不同职业村民出售物资。'},
+    {text:'补足村庄收购单第二笔。先查价格。',target:'山地商人'},
+    {text:'村庄收购单第二笔：换个职业出售。'},
+  ]){
+    for(const target of [bound.target,'contract:trader_supply']){
+      const owner={...bound,target};
+      expect(matchingContractSlot(candidate,[owner])).toBe(owner);
+      expect(matchingContractSlot(candidate,[owner,{...owner,slot:4}])).toBeUndefined();
+      expect(matchingContractSlot(candidate,[{...owner,evidenceScope:undefined}])).toBeUndefined();
+      expect(matchingContractSlot(candidate,[{...owner,target:'contract:trader_supply_copy'}])).toBeUndefined();
+      for(const diff of [{text:candidate.text+'私人委托'},{target:'vq_0011223344556677'},{target:'s-00112233'},
+        {kind:'build'},{projectId:'other'},{blueprint:'build'},{evidenceScope:'different'}])
+        expect(matchingContractSlot({...candidate,...diff},[owner])).toBeUndefined();
+    }
+  }
+  for(const text of ['补足收购单第二笔所需小麦：先找食物','准备材料推进收购单第二笔：钓鱼','维护自家麦田并保证随身小麦','完成收购单第二笔：玩家委托收购'])
+    expect(matchingContractSlot({text},[bound])).toBeUndefined();
+});
+
+it('holds the old slot while a fresh owner journal has an exclusive, different attempt',()=>{
+  const {r,feed}=fixture();
+  const old={text:'旧任务',target:'contract:db_20260101_desk',evidenceScope:attemptScope(world,'contract','db_20260101_desk','old')};
+  const same={text:'本人在办',target:'contract:fixture_lamp',evidenceScope:attemptScope(world,'contract',item.sourceId,item.runId)};
+  expect(r.otherAssignment(old,me,world,1400)).toBeUndefined();
+  feed(page([item]),1500);
+  expect(r.otherAssignment(old,me,world,1600)).toContain('不补做');
+  expect(r.guildClaimHold(me,world,1600,'db_20260101_desk')).toContain('未发交付');
+  expect(r.guildClaimHold(me,world,1600,'fixture_lamp')).toBeUndefined();
+  expect(r.otherAssignment(same,me,world,1600)).toBeUndefined();
+  expect(r.otherAssignment({...old,target:undefined},me,world,1600)).toBeUndefined();
+  expect(r.otherAssignment({...old,evidenceScope:undefined},me,world,1600)).toBeUndefined();
+  expect(r.otherAssignment(old,me,'nether',1600)).toBeUndefined();
+  expect(r.otherAssignment(old,other,world,1600)).toBeUndefined();
+  expect(r.otherAssignment(old,me,world,130000)).toBeUndefined();
+  expect(r.guildClaimHold(me,world,130000,'db_20260101_desk')).toBeUndefined();
+});
+
+it('recognizes guild and journal submissions for the same attempt without conflating exam and village actions',()=>{
+  const {r,feed}=fixture();
+  feed(page([item]),1500);
+  for(const cmd of ['/mycli journal submit contract:db_20260101_lamp','/mycli guild claim db_20260101_lamp --json',
+      '/agentfriend:mycli guild submit db_20260101_lamp','/mycli journal submit contract:fixture_lamp:other']){
+    const ref=submissionRef(cmd)!;
+    expect(r.guildClaimHold(me,world,1600,ref.id,ref.run)).toContain('未发交付');
+  }
+  expect(submissionRef('/mycli guild claim --json')).toEqual({});
+  expect(submissionRef('/mycli journal submit contract:fixture_lamp:first-run-123')).toEqual({id:'fixture_lamp',run:'first-run-123'});
+  for(const cmd of ['/mycli guild village submit','/mycli journal submit exam:test','/mycli journal mine','/mycli guild claim --help'])
+    expect(submissionRef(cmd)).toBeUndefined();
+});
+
+it('hypsometry hints require a current personal attempt in an eligible world, not a title or a stale card',()=>{
+  const {r,feed}=fixture(),id='tm_hill_walk';
+  const summit={...item,itemId:'contract:'+id,sourceId:id};
+  const binding={text:'目标',target:'contract:'+id,evidenceScope:attemptScope(world,'contract',id,summit.runId)};
+  expect(r.elevationAim([binding],me,world,1300)).toBeUndefined();
+  feed(page([summit]),1500);
+  expect(r.elevationAim([binding],me,world,1600)?.minimumY).toBe(120);
+  expect(r.elevationAim([{...binding,status:'blocked'}],me,world,1600)?.minimumY).toBe(120);
+  expect(r.elevationAim([{...binding,status:'paused'}],me,world,1600)).toBeUndefined();
+  expect(r.elevationAim([{...binding,evidenceScope:undefined}],me,world,1600)).toBeUndefined();
+  expect(r.elevationAim([binding],other,world,1600)).toBeUndefined();
+  expect(r.elevationAim([binding],me,'elsewhere',1600)).toBeUndefined();
+  expect(r.elevationAim([binding],me,world,150_000)).toBeUndefined();
+  feed(page([item]),2500);
+  expect(r.elevationAim([binding],me,world,2700)).toBeUndefined();
+});
+
+const handIn = (patch:object={})=>JSON.stringify({
+  type:'MC_MARKET_STATUS',schemaVersion:1,phase:'perform_action',task:item.sourceId,
+  nextAction:'将 COD 备在本人随身背包，再用 /mycli guild claim 主动交付；普通材料和特色物品按原物品规则区分。需要补给先查看公会公共箱。',
+  command:'/mycli guild status',nextCommand:'/mycli guild status',progress:0,target:3,remaining:3,...patch
+});
+
+it('distinguishes an active hand-in from three catches, and expires on phase, login or attempt change',()=>{
+  const {r,feed}=fixture();
+  feed(handIn(),1300);
+  expect(r.ordinaryDelivery(me,world,1350)).toBeUndefined();
+  feed(page([item]),1400);
+  for(const patch of [{task:'some_other_order'},{playerUuid:other},{runId:'unrelated-run'},{worldKey:'minecraft:other'},
+    {nextAction:'亲自钓三条鱼'},{nextAction:'将 COD 备在本人随身背包，再用 /mycli guild claim 主动交付；发给其他人。'},
+    {target:0},{remaining:2},{progress:4}]) {
+    feed(handIn(patch),1500);
+    expect(r.ordinaryDelivery(me,world,1510)).toBeUndefined();
+  }
+  feed(handIn(),1600);
+  expect(r.guildSupply(me,world,1650)).toEqual({item:'cod',need:3});
+  expect(r.ordinaryDelivery(other,world,1650)).toBeUndefined();
+  expect(r.ordinaryDelivery(me,'minecraft:elsewhere',1650)).toBeUndefined();
+  expect(r.ordinaryDelivery(me,world,130000)).toBeUndefined();
+  feed('阶段已交付，继续：灯台检查 · 3/3 点亮。',1700);
+  expect(r.ordinaryDelivery(me,world,1710)).toBeUndefined();
+  feed(handIn(),1800);
+  feed(page([{...item,runId:'second-run-222',acceptedAt:1870}]),1900);
+  expect(r.ordinaryDelivery(me,world,1910)).toBeUndefined();
+  r.reset();
+  expect(r.ordinaryDelivery(me,world,2000)).toBeUndefined();
+});
+
+it('preflights a stow-then-claim batch and rechecks actual variants after a new acquisition',()=>{
+  const {r,feed}=fixture(),now=Date.now()-400;
+  feed(page([{...item,stage:2,stages:2}]),now);
+  const ref=submissionRef('/mycli journal submit contract:fixture_lamp:first-run-123:stage_1');
+  expect(ref).toEqual({id:item.sourceId,run:item.runId,stage:1});
+  expect(r.guildClaimHold(me,world,now+1,item.sourceId,item.runId,1)).toContain('第 2 阶段');
+  expect(r.guildClaimHold(me,world,now+1,item.sourceId,item.runId,2)).toBeUndefined();
+  feed(handIn({type:'MC_MARKET_CHECK',ready:false,reason:'action_progress_incomplete'}),now+50);
+  const e=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  e.rpgProgress=r;
+  e.housingViewer=()=>({ownerUuid:me,worldKey:world});
+  const slots=Array(46).fill(null);
+  const cod={name:'cod',count:1,components:[],componentMap:new Map()};
+  slots[45]={...cod,count:8}; // offhand
+  slots[36]=cod;
+  slots[13]={...cod,components:[{type:'custom_data'}]};
+  slots[14]={...cod,componentMap:new Map([['custom_name',{data:'trophy'}]])};
+  slots[15]={...cod,nbt:{tag:'named'}};
+  Object.defineProperty(e,'bridge',{value:{bot:{inventory:{slots}}},configurable:true});
+  const claim={skill:'chat',text:'/mycli guild claim'};
+  expect(e.deliveryCheck(now+100)).toMatchObject({counts:{plain:0,bar:1,custom:3}});
+  expect(e.extensionEligibleStock(now+100).get('cod')).toBe(1);
+  const rule=e.extensionTransferRule(now+100);
+  expect(rule).toMatchObject({item:'cod',need:3,mainOnly:false});
+  expect(rule.accepts(cod)).toBe(true);
+  for (const item of [slots[13],slots[14],slots[15],{...cod,removedComponents:['lore']}])
+    expect(rule.accepts(item)).toBe(false);
+  expect(e.extensionTransferRule(now+121_000)).toBeUndefined();
+  e.housingViewer=()=>({ownerUuid:me,worldKey:'minecraft:elsewhere'});
+  expect(e.extensionTransferRule(now+100)).toBeUndefined();
+  e.housingViewer=()=>({ownerUuid:me,worldKey:world});
+  expect(e.extensionEligibleStock(now+121_000)).toBeUndefined();
+  expect(e.extensionCommandAdmission(claim.text)).toContain('特殊 3 不计');
+  expect(e.extensionAdmission([{skill:'stow',item:'cod',count:3},claim])).toContain('整单未执行');
+  // Player storage spans 9..44. Do not leave qualifying items behind
+  // or ask for a redundant slot move when the last item is on the bar.
+  slots[10]={...cod,count:2};
+  expect(e.deliveryCheck(Date.now()).hint).toContain('3/3（含快捷栏 1）');
+  expect(e.deliveryCheck(Date.now()).hint).toContain('单独用');
+  expect(e.extensionEligibleStock(Date.now()).get('cod')).toBe(3);
+  expect(e.extensionCommandAdmission(claim.text)).toBeFalsy();
+  expect(e.extensionAdmission([{skill:'stow',item:'sand',count:3},claim])).toBeFalsy();
+  slots[10]=null;
+  slots[44]={...cod,count:2};
+  expect(e.extensionEligibleStock(Date.now()).get('cod')).toBe(3);
+  expect(e.extensionCommandAdmission(claim.text)).toBeFalsy();
+  slots[44]=null;
+  expect(e.extensionCommandAdmission(claim.text)).toContain('未发交付');
+});
+
+it('uses a fresh personal journey for terrain only when a pre-reconnect slot still carries a provisional key',()=>{
+  const {r,feed}=fixture(),id='tm_hill_walk';
+  const next={...item,itemId:'contract:'+id,sourceId:id,runId:'real-run-after-accept'};
+  const old={slot:5,revision:4,text:'计划',status:'active',target:'contract:'+id,
+    evidenceScope:attemptScope(world,'contract',id,'accept-1400')};
+  const advice=(change:object={},t=1600)=>r.terrainAim([{...old,...change}],me,world,t);
+  expect(advice()).toBeUndefined();
+  feed(page([next],{storageUncertain:true}),1450);
+  expect(advice({},1455)).toBeUndefined();
+  feed(page([next],{storageUncertain:false}),1500);
+  expect(r.elevationAim([old],me,world,1600)).toBeUndefined();
+  expect(advice()?.minimumY).toBe(120);
+  expect(r.contractReminder([old],1600)).toContain('restartAttempt:true');
+  expect(r.contractAdmission(old,1600)).toContain('场次已失效');
+  expect(r.activeContractGoal([old],me,world,1600)).toBeUndefined();
+  expect(r.rejection(old,'done',none,undefined,old.evidenceScope,1600)).toBeTruthy();
+  expect(r.scope({...old,restartAttempt:true},none,1600)).toBe(attemptScope(world,'contract',id,next.runId));
+  for(const change of [{status:'paused'},{status:'blocked'},{target:old.target+'@other-run'},{target:'different'},
+    {evidenceScope:undefined},{recheckHold:true}])expect(advice(change)).toBeUndefined();
+  expect(r.terrainAim([old,{...old,slot:2}],me,world,1600)).toBeUndefined();
+  expect(r.terrainAim([old],other,world,1600)).toBeUndefined();
+  expect(r.terrainAim([old],me,'minecraft:world_new',1600)).toBeUndefined();
+  expect(advice({},150000)).toBeUndefined();
+  feed(page([next],{filter:'all',storageUncertain:false}),1700);
+  expect(advice({},1800)).toBeUndefined();
+  feed(page([{...next,journalState:'ready_to_turn_in'}],{storageUncertain:false}),1900);
+  expect(advice({},2000)).toBeUndefined();
+  expect(old.evidenceScope).toBe(attemptScope(world,'contract',id,'accept-1400'));
 });

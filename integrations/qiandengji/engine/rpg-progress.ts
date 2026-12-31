@@ -409,7 +409,7 @@ export class RpgProgress {
   }
   // v1 has no shared snapshot revision. A page is a view, never a replacement
   // for the domain ledger and never a fragment to append to an earlier page.
-  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string;offers?:string[];mineAll:boolean};
+  private journalPage?:{at:number;rows:Map<string,Progress>;counts?:ReturnType<typeof journalCounts>;validUntil:number;shelterRun?:string;offers?:string[];mineAll:boolean;confirmedMine:boolean;emptyMine?:boolean};
   /** A journal summary can prompt a read, never stand in for a status receipt. */
   journalShelter(now=Date.now()){
     const page=this.journalPage;
@@ -445,11 +445,73 @@ export class RpgProgress {
     return {scope:attemptScope(world,'contract',live.id,live.run),run:live.run,
       progress:row.progress,at:row.observedAt,acceptedAt:row.acceptedAt};
   }
-  guildSupply(owner:string,world:string,now=Date.now()){
-    if(owner&&this.subject===owner&&world&&this.world===world)return this.receipts.supplyNeed(now);
+  ordinaryDelivery(owner:string,world:string,now=Date.now()){
+    if(owner&&world&&this.subject===owner&&this.world===world)return this.contracts.donationNeed(now);
   }
-  guildClaimHold(owner:string,world:string,now=Date.now()){
-    if(owner&&this.subject===owner&&world&&this.world===world)return this.contracts.actionHold(now);
+  guildSupply(owner:string,world:string,now=Date.now()){
+    if(owner&&this.subject===owner&&world&&this.world===world)return this.contracts.donationNeed(now)??this.receipts.supplyNeed(now);
+  }
+  // Exclusivity is a short-lived fact about the owner's current assignment.
+  // Suppress competing work, never infer a termination, reward, or new binding.
+  private confirmedGuild(owner:string,world:string,now:number) {
+    if(!owner||!world||owner!==this.subject||this.world!==world)return;
+    const row=this.contracts.current(now);
+    if(row&&!row.noRefresh&&row.run!==row.local)return row;
+  }
+  elevationAim(goals:readonly (ContractGoal&{status?:string})[],owner:string,world:string,now=Date.now()){
+    if(world!=='minecraft:overworld'&&world!=='minecraft:aincrad')return;
+    const row=this.confirmedGuild(owner,world,now);
+    if(row?.id!=='tm_hill_walk')return;
+    if(goals.some(g=>g.status!=='paused'&&g.target==='contract:'+row.id&&
+      g.evidenceScope&&this.belongs(row,g.evidenceScope)))return {minimumY:120};
+  }
+  // A legacy acceptance may only have a local key after reconnect. The
+  // authenticated journal can still describe terrain for the live journey.
+  // This never rebinds a slot or authorizes credit, movement or a refresh.
+  terrainAim(goals:readonly (ContractGoal&{status?:string;recheckHold?:boolean})[],owner:string,world:string,now=Date.now()){
+    const bound=this.elevationAim(goals,owner,world,now);
+    if(bound)return bound;
+    if(world!=='minecraft:overworld'&&world!=='minecraft:aincrad')return;
+    const live=this.confirmedGuild(owner,world,now),page=this.journalPage;
+    if(live?.id!=='tm_hill_walk'||!page?.confirmedMine||page.at!==live.seen||page.at>now||now>=page.validUntil)return;
+    const target='contract:'+live.id,row=page.rows.get(target);
+    if(!row||row.runId!==live.run||row.observedAt!==page.at||row.blockedBy||row.verified||row.canSubmit||
+       row.journalState!=='in_progress'||row.next!=='/mycli guild status')return;
+    const active=goals.filter(g=>g.status==='active'&&g.target===target);
+    if(active.length!==1||active[0]!.recheckHold||!/^contract:[a-f0-9]{64}$/.test(active[0]!.evidenceScope??''))return;
+    return {minimumY:120};
+  }
+  // An old personal page can justify exactly one read, never navigation or credit.
+  terrainCheckAt(owner:string,world:string,now:number){
+    const p=this.journalPage;
+    if(!owner||owner!==this.subject||world!==this.world||!p?.confirmedMine||now<p.at||now-p.at>600_000)return;
+    const row=p.rows.get('contract:tm_hill_walk');
+    if(!row?.runId||row.verified||row.canSubmit||row.blockedBy||row.observedAt!==p.at||
+       row.journalState!=='in_progress'||row.expiresAt!==null&&now>=row.expiresAt)return;
+    const current=this.contracts.current(now);
+    if(current&&(current.noRefresh||current.run!==row.runId||current.id!==row.id))return;
+    return p.at;
+  }
+  otherAssignment(goal:ContractGoal,owner:string,world:string,now=Date.now()){
+    if(!goal.evidenceScope||!/^contract:[a-f0-9]{64}$/.test(goal.evidenceScope)||
+       !goal.target?.startsWith('contract:'))return;
+    const row=this.confirmedGuild(owner,world,now);
+    if(!row||this.belongs(row,goal.evidenceScope))return;
+    return '公会当前只在办 '+row.id+'，此槽是另一场，保留原记录，不补做、不交单。';
+  }
+  guildClaimHold(owner:string,world:string,now=Date.now(),requested?:string,run?:string,stage?:number){
+    if(!owner||this.subject!==owner||!world||this.world!==world)return;
+    if(requested){
+      const row=this.confirmedGuild(owner,world,now);
+      const page=this.journalPage,slot=page?.rows.get('contract:'+requested);
+      if(stage&&run&&row?.run===run&&slot?.runId===run&&slot.stage&&slot.stage!==stage&&
+        page?.mineAll&&page.at<=now&&now<page.validUntil&&row.seen===page.at)
+        return '未发交付。本人当前委托是第 '+slot.stage+' 阶段，先核对本阶段条件。';
+      if(row&&(row.id!==requested||run&&row.run!==run))return '未发交付。本人在办 '+row.id+'，请求指向其他委托。保留原记录，不重交或重备旧材料。';
+    }
+    // A donation is a live stock check. A new pickup can make the very next
+    // claim valid; a cached action failure must not veto it.
+    if(!this.contracts.donationNeed(now))return this.contracts.actionHold(now);
   }
   private sequence=new Map<string,number>();
   private visits=new Map<string,{run:string;seen:number}>();
@@ -653,7 +715,11 @@ export class RpgProgress {
         r.journalState==='available'&&r.phase==='available'&&id(r.sourceId)&&
         (r.worldKey===undefined||r.worldKey===this.world)?[String(r.sourceId)]:[]);
       const mineAll=!newer&&(v.filter==='mine'||v.filter==='all');
-      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun,offers:newer?undefined:offers,mineAll};
+      const emptyMine=mineAll&&v.filter==='mine'&&v.pages===1&&v.page===1&&v.storageUncertain===false&&
+        counts?.accepted===0&&counts.sourcesPending===0&&Array.isArray(v.items)&&!v.items.length;
+      const confirmedMine=mineAll&&v.filter==='mine'&&v.readOnly===true&&v.scope==='self'&&v.subjectUuid===uuid&&
+        v.page===1&&v.pages===1&&v.storageUncertain===false&&counts?.sourcesPending===0;
+      this.journalPage={at,rows:page,counts:newer?undefined:counts,validUntil,shelterRun,offers:newer?undefined:offers,mineAll,confirmedMine,emptyMine};
       if(!newer)return {journal:v,at};
     }
   }
@@ -662,6 +728,9 @@ export class RpgProgress {
   }
   private recheckReceipt(goal:ContractGoal,scope:string|undefined,now:number){
     const r=this.receipts.reference(goal,scope,now,(id,run)=>attemptScope(this.world,'contract',id,run));
+    // Only market orders support journal.receipt. A daily commit cannot be
+    // re-read there and does not authorize re-submission or reward claims.
+    if(r&&now-r.at>120_000&&r.id.startsWith('db_'))return '该日单本人交单回执已过复核时限；日单不支持历史原单查询。查 mc_query guild.board 核对当日状态，保留原记录，勿重交。';
     if(r&&now-r.at>120_000)return '原单结算旁证过期，仅复核 mc_query '+JSON.stringify({
       query:'journal.receipt',arguments:[r.id,r.run]})+'，不要重交或用新单替代。';
   }
@@ -674,6 +743,12 @@ export class RpgProgress {
       if(!proof){
         const recheck=this.recheckReceipt(goal,goal.evidenceScope,now);
         if(recheck&&!stale)stale=ref+recheck;
+        const page=this.journalPage;
+        if(!stale&&goal.status==='blocked'&&page?.emptyMine&&now>=page.at&&now<page.validUntil&&
+            !this.contracts.current(now)&&goal.at!==undefined&&goal.at<=page.at){
+          const request=this.receipts.recoveryRead(goal,(id,run)=>attemptScope(this.world,'contract',id,run));
+          if(request)stale=ref+'在办为空不证明交单。只查 mc_query '+JSON.stringify(request)+'，勿重复交付。';
+        }
         continue;
       }
       const steps=goal.plan?.steps;

@@ -32,6 +32,21 @@ function ids(goal:Lead):string[] {
   for (const m of (goal.text??'').matchAll(/\bvq_[a-f0-9]{16}\b/gi))refs.add(m[0].toLowerCase());
   return [...refs];
 }
+/** Slot numbers are reusable. Another job's settlement must not dispose
+ * of a village request. A real dependency or a deliberate cancellation may
+ * mention both jobs without claiming this village request was completed. */
+export function wrongVillageSettlement(g:Lead,reason:string){
+  const keys=ids(g);
+  if(!keys.length)return;
+  const named=[...reason.matchAll(/\bvq_[a-f0-9]{16}\b/gi)].map(m=>m[0].toLowerCase());
+  if(named.some(id=>keys.includes(id)))return;
+  if(!/(?:村庄收购单|\bcontract:[\w.:-]+|\bvq_[a-f0-9]{16}\b)(?:[」”）)]?\s*)(?:已|已经)(?:完成|达成|交付|结束|领奖)/iu.test(reason))return;
+  if(/(?:此单|本单|验收条件|本目标|此目标|本人目标|目标\s*#?\d+)\s*(?:已|已经)(?:完成|达成|交付|结束|满足)/u.test(reason)||
+     /^(?:村庄收购单|\bcontract:[\w.:-]+|\bvq_[a-f0-9]{16})已(?:完成|达成|交付|结束|领奖)[。！!]?\s*$/iu.test(reason.trim())){
+    return '当前是村民委托，另一张委托的完成消息不能作为本单阻塞或取消的依据。用 '+status+' 核对本人编号与进度。';
+  }
+}
+
 export function villageReferenceIssue(goal:Lead){
   if(ids(goal).length>1)return '村民单编号冲突。先查 '+status+'，核实本人在办后 revise 同时修订 target、text 与计划。未核实先 pause，不沿旧坐标找人。';
   return null;

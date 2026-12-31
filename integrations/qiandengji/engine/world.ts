@@ -14,12 +14,13 @@ import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchase
 import { TrialEquipment } from './trial-equipment.ts';
 import { MerchantSupply, possibleSaleDraft } from './merchant-supply.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
+import { selectedStoreMatch } from './selected-store.ts';
 import { RepairLookup, findHelp, type SupplyRead } from './stash-find.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL, housingLessonIssue, type CircuitProbe } from './housing.ts';
 import { Vec3 } from 'vec3';
 import { ContractRelease } from './contract-release.ts';
-import { VillageCommissions, villagePlanKey, villageReferenceIssue } from './village-commissions.ts';
+import { VillageCommissions, villagePlanKey, villageReferenceIssue, wrongVillageSettlement } from './village-commissions.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { deliveredSupplyGoal } from './daily-supply.ts';
@@ -56,9 +57,11 @@ import { QiandengjiBridge } from './bridge.ts';
 import {publicDenial,sameBreak} from './public-structure.ts';
 import { NativeRpgState } from './native-rpg.ts';
 import {GuildEvidence} from './guild-evidence.ts';
-import {duplicateContractAdvice, guildContractGoal, guildDraft, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
+import {submissionRef, boundVillageSale, duplicateContractAdvice, guildContractGoal, guildDraft, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
 import {ChatPolicyState} from './chat-policy.ts';
 import { isProtectedCatch } from './catch-policy.ts';
+import { donationAvailable, donationInventory, donationHint, ordinaryStack } from './donation.ts';
+import { JournalClock } from './journal-clock.ts';
 import { ProtectionReads } from './protection-reads.ts';
 import { parseProtectReply, PROTECTION_CHANNEL } from './agentfriend-protection.ts';
 import { CombatSpells, type CombatSpell } from './combat-spells.ts';
@@ -189,7 +192,7 @@ protected readonly trialSearch = new TrialSearchState();
   }
   private merchantSlot(scope?:string){
     const list=this.goalTable().list;
-    const owners=list.filter(g=>g.target==='contract:trader_supply'&&g.evidenceScope?.startsWith('contract:')&&
+    const owners=list.filter(g=>boundVillageSale(g)&&
       (!scope||g.evidenceScope===scope)&&g.status!=='paused'&& !('recheckHold' in g&&g.recheckHold));
     if(owners.length!==1)return;
     const owner=owners[0];
@@ -687,6 +690,7 @@ protected readonly trialSearch = new TrialSearchState();
     });
   }
   private readonly rpgProgress = new RpgProgress();
+  private readonly journalClock = new JournalClock();
   // The base SDK reads these only for suspicious long-distance navigation.
   // Use a scoped card even if its journal entry has already aged out.
   protected extensionRouteIdentifiers():readonly string[] {
@@ -757,6 +761,30 @@ protected readonly trialSearch = new TrialSearchState();
       ref:{scope:string;slot:number;at:readonly number[]}){
     return JSON.stringify([view.connection,view.revision,view.ownerUuid,view.worldKey,ref.scope,ref.slot,ref.at]);
   }
+  private terrainCheck?:{key:string;seen:number;at:readonly [number,number,number]};
+  private terrainReadPage?:number;
+  // A long journey can outlive a journal page. Only actual completed motion
+  // may renew it. No timer, fact-read side effect, or retry on a failed read.
+  private checkTerrainJournal(){
+    const here=this.housingViewer(),bot=this.bridge?.bot,now=Date.now();
+    if(!here?.at||!this.surveyReads||this.shuttingDown||bot?._client?.state!=='play'||
+       !['minecraft:overworld','minecraft:aincrad'].includes(here.worldKey)||
+       !this.canReadAtSpawn('mycli journal mine --json')){this.terrainCheck=undefined;return;}
+    const seen=this.rpgProgress?.terrainCheckAt?.(here.ownerUuid,here.worldKey,now);
+    if(seen===undefined){this.terrainCheck=undefined;return;}
+    const targets=this.goalTable().list.filter(g=>g.status==='active'&&g.target==='contract:tm_hill_walk'&&
+      !('recheckHold' in g&&g.recheckHold)&&/^contract:[a-f0-9]{64}$/.test(g.evidenceScope??''));
+    if(targets.length!==1){this.terrainCheck=undefined;return;}
+    const slot=targets[0]!,key=JSON.stringify([here.ownerUuid,here.worldKey,here.connection,here.revision,slot.slot,slot.evidenceScope]);
+    const last=this.terrainCheck;
+    if(!last||last.key!==key||last.seen!==seen){
+      this.terrainCheck={key,seen,at:here.at};return;
+    }
+    if(this.terrainReadPage===seen||now-seen<95_000||Math.hypot(last.at[0]-here.at[0],last.at[2]-here.at[2])<32)return;
+    this.terrainReadPage=seen;
+    void this.readSurvey(here,'journal').catch(()=>this.diag?.write?.({
+      lane:'link',event:'terrain-read-failed',msg:'行程已变化，未取得本人委托新状态。'}));
+  }
   private checkSurveyArrival(){
     if(!this.surveyApproach)return;
     const here=this.housingViewer(),ref=this.extensionRouteReference();
@@ -826,6 +854,7 @@ protected readonly trialSearch = new TrialSearchState();
     // The optional refusal observer is call-local and absent on older SDKs.
     const [args,markPackRejection]=request as [Record<string,unknown>,(()=>void)?];
     const edit=args.revise;
+    // Reject unsupported roster claims before consulting the world-scoped goal store.
     for(const op of [args.block,edit,args.add]){
       if(!record(op))continue;
       for(const field of [op.reason,op.text]){
@@ -833,6 +862,12 @@ protected readonly trialSearch = new TrialSearchState();
         const issue=this.partyMemberIssue(field);
         if(issue){markPackRejection?.();return '[mc_goal 失败] 未写入。'+issue+' 受阻原因可只写未到场或待核。';}
       }
+    }
+    for(const change of [args.block,args.pause,args.drop]){
+      if(!record(change)||typeof change.slot!=='number'||typeof change.reason!=='string')continue;
+      const slot=this.goalTable().list.find(g=>g.slot===change.slot);
+      const conflict=slot&&wrongVillageSettlement(slot,change.reason);
+      if(conflict){markPackRejection?.();return '[mc_goal 失败] #'+change.slot+' 未改动。'+conflict;}
     }
     if(record(edit)&&typeof edit.text==='string'&&typeof edit.slot==='number'){
       const current=this.goalTable().list.find(g=>g.slot===edit.slot);
@@ -991,6 +1026,15 @@ protected readonly trialSearch = new TrialSearchState();
     if(!/床边|床位|回屋|到屋|进屋|放床|屋顶/u.test(pending.do))return;
     return '本服小屋证书已入档，无需重走旧床位。用 revise 更新原槽，保留晋级目标并查 guild.exam.promotion 核对段位。勿把拿证写成晋级。';
   }
+  protected extensionElevationAim(now:number){
+    const view=this.housingViewer();
+    if(view)return this.rpgProgress?.terrainAim?.(this.goals().list,view.ownerUuid,view.worldKey,now);
+  }
+  protected extensionOtherAssignment(goal:Readonly<ContractGoal>,now:number){
+    if(!goal.evidenceScope?.startsWith('contract:'))return;
+    const view=this.housingViewer();
+    if(view)return this.rpgProgress?.otherAssignment?.(goal,view.ownerUuid,view.worldKey,now);
+  }
   protected extensionGoalDeferral(goal:ContractGoal,now:number){
     const village=this.villageOrders?.defer(goal,this.housingViewer(),now);
     if(village)return village;
@@ -1122,7 +1166,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     // Qiandengji stationary village NPCs use plain CJK names (e.g. 诺蕾 / 珂萝 / 杉影 / 麦岚) while real players use ASCII/ag_ accounts.
     return /[^\x21-\x7e]/.test(username);
   }
-  protected override extensionInventoryArrival(command: string) { return stashTakeArrival(command); }
+  protected override extensionInventoryArrival(command: string) {
+    return stashTakeArrival(command)??(/\sstore\s/iu.test(command)?selectedStoreMatch(command,this.housingViewer()):undefined);
+  }
   // Older SDKs lack both the material ledger and dispatch hooks.
   private materialReservations() {
     return 'reservedGoalMaterials' in this && typeof this.reservedGoalMaterials === 'function'
@@ -1554,14 +1600,29 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const lead=this.extensionProjectDecision();
     return lead?{...replay,text:replay.text+' '+lead}:replay;
   }
+  private activeDonation(now:number){
+    const view=this.housingViewer?.();
+    return view&&this.rpgProgress?.ordinaryDelivery?.(view.ownerUuid,view.worldKey,now);
+  }
+  private deliveryCheck(now:number){
+    const due=this.activeDonation(now);
+    if(!due)return;
+    const inventory=this.bridge?.bot?.inventory;
+    const counts=donationInventory(due,inventory?.slots);
+    return {due,counts,hint:donationHint(due,counts)};
+  }
   protected extensionCommandAdmission(command: string) {
     const inappropriate=this.merchantAdmission?.(command);
     if(inappropriate)return inappropriate;
-    if(/^\/mycli\s+guild\s+claim(?:\s+--(?:verbose|json))*$/iu.test(command.trim())){
+    const claim=submissionRef(command);
+    if(claim){
       const view=this.housingViewer();
-      const hold=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey);
+      const hold=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey,Date.now(),claim.id,claim.run,claim.stage);
       if(hold)return hold;
-      const due=view&&this.rpgProgress?.guildSupply?.(view.ownerUuid,view.worldKey);
+      const delivery=this.deliveryCheck?.(Date.now());
+      if(delivery?.counts&&donationAvailable(delivery.counts)<delivery.due.need)
+        return '未发交付。'+delivery.hint;
+      const due=!delivery&&view&&this.rpgProgress?.guildSupply?.(view.ownerUuid,view.worldKey);
       if(due){
         // The SDK omits unconfirmed rows. A previous 6/6 may predate a meal.
         const row=this.materialReservations().find((v:{item:string;carried:number})=>v.item===due.item);
@@ -1586,6 +1647,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   protected extensionMealExcluded(stack:{name:string;count:number}) {
     return isProtectedCatch(stack);
+  }
+  protected extensionTransferRule(now:number){
+    const due=this.activeDonation(now);
+    return due && {item:due.item, need:due.need, mainOnly:false, accepts:ordinaryStack};
+  }
+  protected extensionEligibleStock(now:number){
+    const delivery=this.deliveryCheck?.(now);
+    return delivery && new Map([[delivery.due.item,donationAvailable(delivery.counts)]]);
   }
   protected extensionMaterialNeeds() {
     const viewer=this.housingViewer();
@@ -1644,6 +1713,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (type === 'minecraft.event' && options?.meta?.serverQuery) {
       const receipt = options.meta.serverQuery;
       const view = this.housingViewer();
+      this.journalClock?.sample(receipt,view,bot?.username,Date.now());
       this.trialEquipment?.terminal(receipt,view,bot?.username);
       if (this.initialPage && record(receipt) && receipt.query === 'storage.stash'
         && (!this.initialPage.id || this.initialPage.id===receipt.requestId)
@@ -2839,7 +2909,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (text.startsWith('MC_')) {
       const bot=this.bridge?.bot;
       const progress=this.progressHere();
-      const page=progress?.observe(text,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid,Date.now(),
+      const receivedAt=Date.now();
+      const localText=this.journalClock?.project(text,this.housingViewer(),receivedAt)??text;
+      const page=progress?.observe(localText,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid,receivedAt,
         proof=>this.settleDeliveredSupply(proof));
       if(page)this.contractRelease?.journal(page.journal,page.at,this.housingViewer());
       if(page&&bot&&this.housing?.engineering?.onSelfJournal){
@@ -3000,7 +3072,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const activePlans=rpg?this.goalTable().list:[];
     const physical='readiness' in facts&&record(facts.readiness)?facts.readiness:undefined;
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),this.merchantLead?.(sampledAt)?.text,
+      parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),this.deliveryCheck?.(sampledAt)?.hint,this.merchantLead?.(sampledAt)?.text,
         !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
@@ -3419,7 +3491,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
             this.scheduleEngineeringRead(bot,check);
         },1250).unref();
       }
-      if(report.kind==='done'&&report.steps.some(s=>s.skill==='goto'))this.checkSurveyArrival();
+      if(report.kind==='done'&&report.steps.some(s=>s.skill==='goto')){
+        this.checkSurveyArrival();
+        this.checkTerrainJournal();
+      }
     }
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
       && report.steps?.some(s=>s.skill==='craft')){
@@ -3455,6 +3530,18 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if(step.skill==='use'&&steps.slice(0,index).every(s=>s.skill==='goto')){
         const invalid=this.emptyQuoteBlock?.(step);
         if(invalid)return '第 '+(index+1)+' 步不可用，整单'+invalid;
+      }
+      const claim=command&&submissionRef(command);
+      if(claim){
+        const view=this.housingViewer?.(),now=Date.now();
+        const blocked=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey,now,claim.id,claim.run,claim.stage);
+        if(blocked)return '第 '+(index+1)+' 步，整单未执行。'+blocked;
+        // Do not let an impossible hand-in first empty the backpack.
+        // Acquiring or moving goods into the bag remains valid; check those
+        // at dispatch after the previous step's actual receipt.
+        const delivery=this.deliveryCheck?.(now);
+        if(delivery&&steps.slice(0,index).some(s=>s.skill==='stow'&&(!s.item||s.item.replace(/^minecraft:/u,'')===delivery.due.item)))
+          return '第 '+(index+1)+' 步交付与前置存物冲突，整单未执行。'+delivery.hint;
       }
       const held=command?this.circuitAdmission(command):undefined;
       if(held&&index>0&&steps.slice(0,index).some(s=>s.skill==='build'||s.skill==='use'))

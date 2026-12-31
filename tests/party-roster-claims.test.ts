@@ -11,7 +11,8 @@ function rig(){
   const party=new Cooperation(), players={Guest_A:{uuid:a},Guest_B:{uuid:b}};
   const w=Object.assign(Object.create(QiandengjiEngine.prototype),{
     bridge:{bot:{username:self.name,players}}, cooperationParty:party,
-    cooperationIdentity:()=>self,readPartyOnce:vi.fn(),checkStore:()=>null
+    cooperationIdentity:()=>self,readPartyOnce:vi.fn(),checkStore:()=>null,
+    goalTable:vi.fn(()=>({list:[{slot:1,text:'继续同行',target:'party'}]}))
   });
   const observe=(rows:any[]=[{name:'Guest_A',online:true,uuid:a}],attrs={})=>party.observe(
     'MC_PARTY_STATE '+JSON.stringify({schemaVersion:1,selfUuid:uuid,action:'status',success:true,inParty:true,
@@ -40,6 +41,7 @@ it('binds a present-tense second person roster assertion to the actual account, 
       expect(result).toContain('Guest_A');
     }
     expect(dispatch).not.toHaveBeenCalled();
+    expect(w.goalTable).not.toHaveBeenCalled();
     await chat.handler({to:'guest_A',text:claim},{});
     await voice.handler({action:'speak',text:'队伍名单里有 Guest_A。'},{});
     expect(save).not.toHaveBeenCalled();
