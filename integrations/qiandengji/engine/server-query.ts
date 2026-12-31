@@ -103,6 +103,20 @@ const talentTree: ServerQueryDefinition = {
 // The shared lane verifies server provenance/current connection/arrival; this
 // contract preserves subjectUuid but does not claim a separate UUID comparison
 // or unique request nonce. Never accept an unrelated mutation/error as a query.
+export const shelterVisualPolicy='goddess_shelter_v2';
+export function knownShelterPolicy(value:unknown) {
+  return value==='bed_and_roof_v1'||value===shelterVisualPolicy;
+}
+/** V2 verifies the actual build via server-side imagery as well as the physical
+ * checks. A pending or detached review never authorizes a success claim. */
+export function shelterVisualReady(result:Record<string,unknown>,started:unknown,until:unknown){
+  const v=result.visualReview;
+  const digest=(x:unknown)=>typeof x==='string'&&/^[a-f0-9]{64}$/i.test(x);
+  return result.policy===shelterVisualPolicy&&object(v)&&v.status==='ready'&&v.policy===result.policy
+    &&typeof v.worldUuid==='string'&&playerUuid.test(v.worldUuid)&&digest(v.imageSha256)&&digest(v.sceneSha256)
+    &&typeof v.reviewedAt==='number'&&Number.isSafeInteger(v.reviewedAt)
+    &&typeof started==='number'&&v.reviewedAt>=started&&typeof until==='number'&&v.reviewedAt<=until;
+}
 /** The clock can be absent only on the explicit untimed protocol. The caller
  * must already have authenticated this account's status via matchReply. */
 export function untimedShelterStatus(a:Record<string,unknown>){
@@ -112,7 +126,7 @@ export function untimedShelterStatus(a:Record<string,unknown>){
     &&object(d)&&d.id===a.examId&&d.primitive==='contract_record'&&d.enabled===true
     &&d.untimed===true&&d.timeLimitSeconds===0&&d.timeout===0&&d.version===a.version
     &&Array.isArray(d.proofs)&&d.proofs.length===1&&d.proofs[0]==='shelter'
-    &&object(a.result)&&a.result.policy==='bed_and_roof_v1';
+    &&object(a.result)&&knownShelterPolicy(a.result.policy);
 }
 
 /** "submitted" by itself is neither a pass nor a reason to resume building.
@@ -127,6 +141,7 @@ export function shelterCertificate(a:Record<string,unknown>,now:number){
     &&object(result)&&result.ready===true&&result.available===true&&result.actorUuid===a.subjectUuid
     &&result.runId===a.runId&&result.startedAt===a.startedAt&&typeof result.observedAt==='number'
     &&Number.isSafeInteger(result.observedAt)&&result.observedAt>=a.startedAt&&result.observedAt<=now+5000
+    &&(result.policy==='bed_and_roof_v1'||shelterVisualReady(result,a.startedAt,result.observedAt))
     &&empty(result.missingProofs)&&empty(result.unchecked)&&object(result.checks)&&result.checks.bed===true&&result.checks.roof===true
     &&object(result.placementProofs)&&result.placementProofs.bed===true&&result.placementProofs.roof===true;
 }

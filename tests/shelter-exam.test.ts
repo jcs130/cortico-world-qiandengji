@@ -176,6 +176,69 @@ const filed={...newRule,state:'submitted',reason:'submitted',phase:'complete',pr
   missingPracticeProofs:[],missingProofs:[],canSubmit:false,result:{...bed,issue:undefined,reason:'ready',
     actorUuid:player.ownerUuid,runId:current.runId,startedAt:current.startedAt,observedAt:Date.now(),ready:true,
     missingProofs:[],unchecked:[],checks:{bed:true,roof:true},placementProofs:{bed:true,roof:true}}};
+const v2='goddess_shelter_v2';
+const visualProof={policy:v2,status:'ready',worldUuid:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+  reviewedAt:current.startedAt+5,sceneSha256:'a'.repeat(64),imageSha256:'b'.repeat(64)};
+const fileV2={...filed,purpose:'certificate',result:{...filed.result,policy:v2,visualReview:visualProof}};
+it('distinguishes physical work, pending visual review, a filed credential and a promotion',()=>{
+  const e=engine(),s=e['shelterExam'],r=new RpgProgress(),trial=new TrialSearchState().facts();
+  const goal={kind:'quest',target:'guild.exam.shelter_basic',text:'通过公会考试'};
+  const live={...newRule,result:{...bed,policy:v2,visualReview:{policy:v2,status:'cover_bed'}},phase:'awaiting_structure'};
+  r.bind(player.worldKey);
+  const feed=(a:Record<string,unknown>)=>{
+    s.observe(wire(a),player,'example'); r.observe(wire(a),'example',player.ownerUuid);
+  };
+  feed(live);
+  const binding=r.scope(goal,trial);
+  expect(binding).toMatch(/^exam:/);
+  expect(examCue(s.current(player)!)).toContain('屋顶');
+  expect(examCue(s.current(player)!)).not.toContain('只验');
+  feed({...live,result:{...live.result,reason:'review_pending',checks:{bed:true,roof:true},
+    visualReview:{policy:v2,status:'review_pending'}}});
+  expect(examCue(s.current(player)!)).toContain('等待');
+  expect(examCue(s.current(player)!)).not.toContain('交卷');
+  for(const partial of [{status:'review_pending'},{worldUuid:'broken'},{reviewedAt:1},{reviewedAt:Date.now()+60000},
+    {policy:'unknown'},{sceneSha256:'invalid'},{imageSha256:undefined}]){
+    feed({...fileV2,result:{...fileV2.result,visualReview:{...visualProof,...partial}}});
+    expect(s.current(player)).toBeUndefined();
+    expect(r.facts(trial)[0].verified).toBe(false);
+  }
+  feed(fileV2);
+  expect(r.facts(trial)[0].verified).toBe(true);
+  expect(s.current(player)?.phase).toBe('filed');
+  const stale={...goal,text:'晋级前先完成 shelter_basic 实操考试',plan:{steps:[{state:'pending',do:'回旧床位核验'}]}};
+  expect(e['filedRoomRoute'](stale)).toContain('无需重走');
+  expect(e['filedRoomRoute']({...stale,plan:{steps:[{state:'pending',do:'执行 /mycli guild exam submit'}]}})).toContain('不重复交卷');
+  const command='/mycli guild exam submit';
+  expect(e['extensionCommandAdmission'](command)).toContain('未再交卷');
+  expect(e['extensionAdmission']([{skill:'chat',text:command}])).toContain('未再交卷');
+  expect(e['duplicateRoomSubmission']('/mycli guild exam status')).toBeNull();
+  expect(e['duplicateRoomSubmission']('/mycli guild exam submit other')).toBeNull();
+  expect(e['filedRoomRoute']({...stale,evidenceScope:'exam:old'})).toBeUndefined();
+  expect(e['filedRoomRoute']({...stale,plan:{steps:[{state:'pending',do:'核实段位'}]}})).toBeUndefined();
+  expect(r.rejection(goal,'done',trial,undefined,binding)).toBeNull();
+  expect(r.rejection({...goal,text:'晋升到下一段位'},'done',trial,undefined,binding)).toContain('晋级');
+  expect(s.current({...player,connection:12})).toBeUndefined();
+  expect(e['duplicateRoomSubmission'](command)).toBeNull();
+});
+it('provides opaque route IDs only for current, same-world attempts',()=>{
+  const e=engine(),s=e['shelterExam'];
+  const runId='39518842-a532-4567-aa1b-ffffff004321';
+  const data={...newRule,runId,startedAt:current.startedAt+1,result:{...bed,policy:v2}};
+  s.observe(wire(data),player,'example');
+  expect(e['extensionRouteIdentifiers']()).toContain(runId);
+  Object.assign(e,{housingViewer:()=>({...player,worldKey:'test:other'})});
+  expect(e['extensionRouteIdentifiers']()).not.toContain(runId);
+  const r=new RpgProgress(); r.bind(player.worldKey);
+  r.observe(wire({...data,phase:'awaiting_structure'}),'example',player.ownerUuid);
+  const trial=new TrialSearchState().facts(),rows=r.facts(trial);
+  expect(r.examContinuity(rows,[])).not.toContain('39518842');
+  expect(r.examContinuity(rows,[])).toContain('编号');
+  expect(r.brief(rows)).not.toContain('@39518842');
+  expect(r.routeIdentifiers(trial)).toContain(runId);
+  expect(r.routeIdentifiers(trial,Date.now()+121_000)).not.toContain(runId);
+});
+
 it('uses only the verified bed columns for the untimed rubric, avoiding scans and unrelated construction',()=>{
   const e=existingRooms(),s=e['shelterExam'];
   const show=(result:Record<string,unknown>)=>{

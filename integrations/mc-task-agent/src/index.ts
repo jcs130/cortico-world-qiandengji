@@ -452,7 +452,7 @@ const definition = (hostBody?: HostBody) => ({
         idleHeld = true;
         recentBlock = undefined;
       };
-      const services = minecraftHostServices(worldHost, context.secret);
+      const services = minecraftHostServices(worldHost, context.secret, join(context.dataDir,'mc-task-agent'));
       let practice: ReturnType<typeof practiceOptions>;
       try {
         practice = practiceOptions(context.botDir, options.dataDir, services.cognition, async event => {

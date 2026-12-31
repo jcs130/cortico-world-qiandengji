@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as sdk from 'agent-mc-world/client';
@@ -33,7 +36,7 @@ function fixture(){
   const host={log:{info:capture,warn:capture},reportUsage:capture} as unknown as Parameters<typeof minecraftHostServices>[0];
   const env:Record<string,string>={CORTICO_MINECRAFT_PLANNING_URL:'https://example.invalid/v1',
     CORTICO_MINECRAFT_PLANNING_KEY_ENV:'SERVICE_KEY', SERVICE_KEY:'synthetic-plan-value'};
-  return {env,events,attach:()=>minecraftHostServices(host,name=>env[name]??'')};
+  return {env,events,attach:(dir?:string)=>minecraftHostServices(host,name=>env[name]??'',dir)};
 }
 test('no implicit paid routes and no leakage of credentials on missing or legacy configuration',()=>{
   const {env,attach,events}=fixture();
@@ -44,6 +47,27 @@ test('no implicit paid routes and no leakage of credentials on missing or legacy
   assert.equal(attach().planning,undefined);
   assert.doesNotMatch(JSON.stringify(events),/synthetic-plan-value/);
 });
+test('planner quota and route cooling survive a World reattach without storing prompt text',async t=>{
+  if(!('createMinecraftPlanner' in sdk))return;
+  const dir=mkdtempSync(join(tmpdir(),'planning-bridge-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true,maxRetries:3}));
+  const {env,attach}=fixture();
+  Object.assign(env,{CORTICO_MINECRAFT_PLANNING_MODEL:'primary',CORTICO_MINECRAFT_PLANNING_ALTERNATE:'standby'});
+  const requests:string[]=[];
+  t.mock.method(globalThis,'fetch',async(_url:URL,request:RequestInit)=>{
+    const model=JSON.parse(String(request.body)).model; requests.push(model);
+    if(model==='primary')return new Response(null,{status:429});
+    return Response.json({status:'completed',model,output:[{type:'message',role:'assistant',
+      content:[{type:'output_text',text:JSON.stringify({next:'wait',verify:'check',alternative:'pause'})}]}]});
+  });
+  for(let i=0;i<2;i++){
+    const planner=attach(dir).planning as unknown as (task:unknown,signal:AbortSignal)=>Promise<unknown>;
+    await planner({trigger:'complex-goal',position:[0,60,0],attempts:[{skill:'use',blocked:'private reason'}]},new AbortController().signal);
+  }
+  assert.deepEqual(requests,['primary','standby','standby']);
+  assert.doesNotMatch(readFileSync(join(dir,'planning-budget-v1.sqlite'),'utf8'),/private reason|synthetic-plan-value/);
+});
+
 test('only a capable SDK routes explicit planning and reports actual cost, without disclosing content',async t=>{
   const {env,attach,events}=fixture();
   Object.assign(env,{CORTICO_MINECRAFT_PLANNING_MODEL:'review',CORTICO_MINECRAFT_PLANNING_REASONING:'low',

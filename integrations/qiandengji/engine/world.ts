@@ -576,6 +576,16 @@ protected readonly trialSearch = new TrialSearchState();
     });
   }
   private readonly rpgProgress = new RpgProgress();
+  // The base SDK reads these only for suspicious long-distance navigation.
+  // Use a scoped card even if its journal entry has already aged out.
+  protected extensionRouteIdentifiers():readonly string[] {
+    const view=this.housingViewer();
+    if(!view)return [];
+    const card=this.shelterExam?.current(view);
+    const current=this.progressHere()?.routeIdentifiers(this.trialSearch.facts())??[];
+    if(card?.run&&(card.phase==='active'||card.phase==='ready'))current.push(card.run);
+    return current;
+  }
   protected extensionRouteReference(){
     const view=this.housingViewer();
     if(!view||!this.rpgProgress?.routeReference)return;
@@ -738,7 +748,10 @@ protected readonly trialSearch = new TrialSearchState();
       if(linked)this.roomPreview(key,'goal',linked.slot);
     }
     const reminder=rosterHistoryHint(receipt);
-    return [drafts,reminder,receipt,restored].filter(Boolean).join('\n');
+    const slot=record(args.milestone)?args.milestone.slot:args.done;
+    const current=typeof slot==='number'?this.goalTable().list.find(g=>g.slot===slot):undefined;
+    const stale=current&&this.filedRoomRoute(current);
+    return [drafts,reminder,stale,receipt,restored].filter(Boolean).join('\n');
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.progressHere()?.scope(goal,this.trialSearch.facts());
@@ -851,7 +864,24 @@ protected readonly trialSearch = new TrialSearchState();
     if(event==='site')lane.begin(key,now,ports);
     else lane.advance(event==='help'?text:'storage.find',now,ports);
   }
+  private filedRoomRoute(goal:ContractGoal & {plan?:{steps:readonly {do:string;state:string}[]}|null}):string|undefined {
+    if(!/(?:\bshelter_basic\b|小屋安居)/iu.test(goal.text)&&goal.target!=='guild.exam.shelter_basic')return;
+    if(!/(?:实操|考试|交卷|证书|考题|晋[升级])/u.test(goal.text))return;
+    const view=this.housingViewer();
+    const card=this.shelterExam?.current(view);
+    if(!view||card?.phase!=='filed'||!card.run)return;
+    const key=attemptScope(view.worldKey,'exam','shelter_basic',card.run);
+    if(goal.evidenceScope&&goal.evidenceScope!==key)return;
+    const pending=goal.plan?.steps.find(s=>s.state==='pending');
+    if(!pending)return;
+    if(/guild\s+exam\s+submit|交卷|提交考试/iu.test(pending.do))
+      return '小屋证书已入档，不重复交卷。本场判断可据 guild.exam.status 核对，晋级另查 guild.exam.promotion 与实际段位。';
+    if(!/床边|床位|回屋|到屋|进屋|放床|屋顶/u.test(pending.do))return;
+    return '本服小屋证书已入档，无需重走旧床位。用 revise 更新原槽，保留晋级目标并查 guild.exam.promotion 核对段位。勿把拿证写成晋级。';
+  }
   protected extensionGoalDeferral(goal:ContractGoal,now:number){
+    const stale=this.filedRoomRoute(goal);
+    if(stale)return stale;
     if(!guildContractGoal(goal))return;
     const viewer=this.housingViewer();
     if(!viewer)return;
@@ -975,6 +1005,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   private materialReservations() {
     return 'reservedGoalMaterials' in this && typeof this.reservedGoalMaterials === 'function'
       ? this.reservedGoalMaterials() : [];
+  }
+  private duplicateRoomSubmission(command: string) {
+    if(!/^\/mycli\s+guild\s+exam\s+submit(?:\s+--(?:verbose|json))*$/iu.test(command.trim()))return null;
+    const card=this.shelterExam?.current(this.housingViewer());
+    if(card?.phase!=='filed'||!card.run)return null;
+    return '未再交卷。小屋证书已入档；如已换场，先查 guild.exam.status。晋级另查 guild.exam.promotion。';
   }
   private checkStore(command: string) {
     return storeAdmission(command, () => {
@@ -1412,7 +1448,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const gate=this.circuitAdmission(command)??this.travelCycleIssue?.(command)??this.villageOrders?.admission(command,this.housingViewer())
       ??this.contractRelease?.admission(command,this.housingViewer())??this.cooperationGate?.(command);
     if(gate)return gate;
-    const denied = stashTakeCommandIssue(command) ?? this.checkStore(command)
+    const denied = this.duplicateRoomSubmission(command) ?? stashTakeCommandIssue(command) ?? this.checkStore(command)
       ?? (/\srecycle\s/iu.test(command)?this.recycleQuotes?.hold(command,this.housingViewer())?.text:null)
       ?? (/\s(?:sell|buy)\s/iu.test(command)?this.trialGearCue?.(command):null)
       ?? (isShopOrder(command) ? this.pendingPurchases?.admit(command,this.housingViewer()) : null);
@@ -3244,7 +3280,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         ??this.contractRelease?.admission(command,this.housingViewer())
         ??(/\srecycle\s/iu.test(command)?this.recycleQuotes?.hold(command,this.housingViewer())?.text:null)
         ??(index===0&&isShopOrder(command)?this.pendingPurchases?.refusal(command,this.housingViewer())?.text:null)
-        ??this.checkStore(command));
+        ??this.duplicateRoomSubmission(command)??this.checkStore(command));
       if (denied) return `第 ${index + 1} 步${denied}`;
       if (step.skill === 'server_travel') {
         const issue = this.landings?.mismatch(step, readWorldIdentity(this.bridge?.bot).key ?? '');
