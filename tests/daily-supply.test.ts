@@ -92,3 +92,38 @@ it('keeps the checkpoint and other slots intact on write failure or a late world
   expect(emit.mock.calls[0][3].meta.guildSettlement.steps).toEqual(['pending','pending','pending']);
   stop();
 });
+
+import * as client from 'agent-mc-world/client';
+
+it('pairs the final picnic receipt only once and retires spent ingredients without crediting other goals',()=>{
+  const id='tm_fishing_picnic',key=attemptScope(world,'contract',id,run);
+  const commit={contractId:id,taskKey:'contract:'+id+':'+run};
+  const first=prepare('在主背包备好2个普通面包','bread',2);
+  const last={...give,do:'用 /mycli guild claim 交付面包',judgment:'核对公会入口扣物并确认委托完成'};
+  const picnic={...original,text:'完成河边野餐委托的阶段2：分享野餐，交付2个普通面包。',target:'contract:'+id,
+    evidenceScope:key,plan:{steps:[first,last]}};
+  const {recv,done}=setup();
+  recv(terminal(commit));recv(detail({amount:2}),5200);recv(detail({amount:2}),5201);
+  expect(done).toHaveBeenCalledOnce();
+  const proof=done.mock.calls[0][0];
+  if(!('consumedPreparation' in client)) {
+    expect(deliveredSupplyGoal([original,picnic],proof)).toBeUndefined();
+    return;
+  }
+  expect(deliveredSupplyGoal([original,picnic],proof)).toBe(picnic);
+  expect(first.state).toBe('pending');
+  expect(deliveredSupplyGoal([picnic,picnic],proof)).toBeUndefined();
+  for(const patch of [{text:picnic.text+'另给朋友做一份'},{plan:{steps:[first,{...last,judgment:'核实实际领奖'}]}},
+      {target:picnic.target+':'+other},{revisionStartedAt:5001},{status:'paused'},
+      {plan:{steps:[prepare('备好2个普通面包','wheat',2),last]}},{progress:{done:1}},
+      {plan:{steps:[first,prepare('备好2个普通面包','bread',2),last]}}]){
+    expect(deliveredSupplyGoal([{...picnic,...patch}],proof)).toBeUndefined();
+  }
+  expect(deliveredSupplyGoal([picnic],{...proof,amount:1})).toBeUndefined();
+  expect(deliveredSupplyGoal([picnic],{...proof,amount:3})).toBeUndefined();
+  for(const delta of [{storageUncertain:'false'},{historical:true},{state:'active'},{playerUuid:other},{sequence:0},
+      {contractId:'tm_other',taskKey:'contract:tm_other:'+run}]){
+    const {recv,done}=setup();recv(terminal({...commit,...delta}));recv(detail({amount:2}),5200);
+    expect(done).not.toHaveBeenCalled();
+  }
+});

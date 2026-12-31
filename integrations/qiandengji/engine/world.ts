@@ -14,12 +14,13 @@ import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchase
 import { TrialEquipment } from './trial-equipment.ts';
 import { MerchantSupply, possibleSaleDraft } from './merchant-supply.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
+import { selectedStoreMatch } from './selected-store.ts';
 import { RepairLookup, findHelp, type SupplyRead } from './stash-find.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL, housingLessonIssue, type CircuitProbe } from './housing.ts';
 import { Vec3 } from 'vec3';
 import { ContractRelease } from './contract-release.ts';
-import { VillageCommissions, villagePlanKey, villageReferenceIssue } from './village-commissions.ts';
+import { VillageCommissions, villagePlanKey, villageReferenceIssue, wrongVillageSettlement } from './village-commissions.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { deliveredSupplyGoal } from './daily-supply.ts';
@@ -56,9 +57,10 @@ import { QiandengjiBridge } from './bridge.ts';
 import {publicDenial,sameBreak} from './public-structure.ts';
 import { NativeRpgState } from './native-rpg.ts';
 import {GuildEvidence} from './guild-evidence.ts';
-import {duplicateContractAdvice, guildContractGoal, guildDraft, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
+import {submissionRef, boundVillageSale, duplicateContractAdvice, guildContractGoal, guildDraft, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
 import {ChatPolicyState} from './chat-policy.ts';
 import { isProtectedCatch } from './catch-policy.ts';
+import { donationInventory, donationHint } from './donation.ts';
 import { ProtectionReads } from './protection-reads.ts';
 import { parseProtectReply, PROTECTION_CHANNEL } from './agentfriend-protection.ts';
 import { CombatSpells, type CombatSpell } from './combat-spells.ts';
@@ -189,7 +191,7 @@ protected readonly trialSearch = new TrialSearchState();
   }
   private merchantSlot(scope?:string){
     const list=this.goalTable().list;
-    const owners=list.filter(g=>g.target==='contract:trader_supply'&&g.evidenceScope?.startsWith('contract:')&&
+    const owners=list.filter(g=>boundVillageSale(g)&&
       (!scope||g.evidenceScope===scope)&&g.status!=='paused'&& !('recheckHold' in g&&g.recheckHold));
     if(owners.length!==1)return;
     const owner=owners[0];
@@ -826,6 +828,12 @@ protected readonly trialSearch = new TrialSearchState();
     // The optional refusal observer is call-local and absent on older SDKs.
     const [args,markPackRejection]=request as [Record<string,unknown>,(()=>void)?];
     const edit=args.revise;
+    for(const change of [args.block,args.pause,args.drop]){
+      if(!record(change)||typeof change.slot!=='number'||typeof change.reason!=='string')continue;
+      const slot=this.goalTable().list.find(g=>g.slot===change.slot);
+      const conflict=slot&&wrongVillageSettlement(slot,change.reason);
+      if(conflict){markPackRejection?.();return '[mc_goal 失败] #'+change.slot+' 未改动。'+conflict;}
+    }
     for(const op of [args.block,edit,args.add]){
       if(!record(op))continue;
       for(const field of [op.reason,op.text]){
@@ -991,6 +999,15 @@ protected readonly trialSearch = new TrialSearchState();
     if(!/床边|床位|回屋|到屋|进屋|放床|屋顶/u.test(pending.do))return;
     return '本服小屋证书已入档，无需重走旧床位。用 revise 更新原槽，保留晋级目标并查 guild.exam.promotion 核对段位。勿把拿证写成晋级。';
   }
+  protected extensionElevationAim(now:number){
+    const view=this.housingViewer();
+    if(view)return this.rpgProgress?.elevationAim?.(this.goals().list,view.ownerUuid,view.worldKey,now);
+  }
+  protected extensionOtherAssignment(goal:Readonly<ContractGoal>,now:number){
+    if(!goal.evidenceScope?.startsWith('contract:'))return;
+    const view=this.housingViewer();
+    if(view)return this.rpgProgress?.otherAssignment?.(goal,view.ownerUuid,view.worldKey,now);
+  }
   protected extensionGoalDeferral(goal:ContractGoal,now:number){
     const village=this.villageOrders?.defer(goal,this.housingViewer(),now);
     if(village)return village;
@@ -1122,7 +1139,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     // Qiandengji stationary village NPCs use plain CJK names (e.g. 诺蕾 / 珂萝 / 杉影 / 麦岚) while real players use ASCII/ag_ accounts.
     return /[^\x21-\x7e]/.test(username);
   }
-  protected override extensionInventoryArrival(command: string) { return stashTakeArrival(command); }
+  protected override extensionInventoryArrival(command: string) {
+    return stashTakeArrival(command)??(/\sstore\s/iu.test(command)?selectedStoreMatch(command,this.housingViewer()):undefined);
+  }
   // Older SDKs lack both the material ledger and dispatch hooks.
   private materialReservations() {
     return 'reservedGoalMaterials' in this && typeof this.reservedGoalMaterials === 'function'
@@ -1554,14 +1573,26 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const lead=this.extensionProjectDecision();
     return lead?{...replay,text:replay.text+' '+lead}:replay;
   }
+  private deliveryCheck(now:number){
+    const view=this.housingViewer?.();
+    const due=view&&this.rpgProgress?.ordinaryDelivery?.(view.ownerUuid,view.worldKey,now);
+    if(!due)return;
+    const inventory=this.bridge?.bot?.inventory;
+    const counts=donationInventory(due,inventory?.slots);
+    return {due,counts,hint:donationHint(due,counts)};
+  }
   protected extensionCommandAdmission(command: string) {
     const inappropriate=this.merchantAdmission?.(command);
     if(inappropriate)return inappropriate;
-    if(/^\/mycli\s+guild\s+claim(?:\s+--(?:verbose|json))*$/iu.test(command.trim())){
+    const claim=submissionRef(command);
+    if(claim){
       const view=this.housingViewer();
-      const hold=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey);
+      const hold=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey,Date.now(),claim.id,claim.run);
       if(hold)return hold;
-      const due=view&&this.rpgProgress?.guildSupply?.(view.ownerUuid,view.worldKey);
+      const delivery=this.deliveryCheck?.(Date.now());
+      if(delivery?.counts&&delivery.counts.plain+delivery.counts.bar<delivery.due.need)
+        return '未发交付。'+delivery.hint;
+      const due=!delivery&&view&&this.rpgProgress?.guildSupply?.(view.ownerUuid,view.worldKey);
       if(due){
         // The SDK omits unconfirmed rows. A previous 6/6 may predate a meal.
         const row=this.materialReservations().find((v:{item:string;carried:number})=>v.item===due.item);
@@ -3000,7 +3031,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const activePlans=rpg?this.goalTable().list:[];
     const physical='readiness' in facts&&record(facts.readiness)?facts.readiness:undefined;
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),this.merchantLead?.(sampledAt)?.text,
+      parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),this.deliveryCheck?.(sampledAt)?.hint,this.merchantLead?.(sampledAt)?.text,
         !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
@@ -3455,6 +3486,18 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if(step.skill==='use'&&steps.slice(0,index).every(s=>s.skill==='goto')){
         const invalid=this.emptyQuoteBlock?.(step);
         if(invalid)return '第 '+(index+1)+' 步不可用，整单'+invalid;
+      }
+      const claim=command&&submissionRef(command);
+      if(claim){
+        const view=this.housingViewer?.(),now=Date.now();
+        const blocked=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey,now,claim.id,claim.run);
+        if(blocked)return '第 '+(index+1)+' 步，整单未执行。'+blocked;
+        // Do not let an impossible hand-in first empty the backpack.
+        // Acquiring or moving goods into the bag remains valid; check those
+        // at dispatch after the previous step's actual receipt.
+        const delivery=this.deliveryCheck?.(now);
+        if(delivery&&steps.slice(0,index).some(s=>s.skill==='stow'&&(!s.item||s.item.replace(/^minecraft:/u,'')===delivery.due.item)))
+          return '第 '+(index+1)+' 步交付与前置存物冲突，整单未执行。'+delivery.hint;
       }
       const held=command?this.circuitAdmission(command):undefined;
       if(held&&index>0&&steps.slice(0,index).some(s=>s.skill==='build'||s.skill==='use'))

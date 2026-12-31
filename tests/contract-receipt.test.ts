@@ -255,3 +255,36 @@ it.each([past,live])('distinguishes the frozen claim label from a physical rewar
   for(const c of ['奖励已记账，已入箱','奖励已记账，全部拿到','奖励已记账，已进箱','已记账并取出绿宝石','奖励已领','已到账'])
     expect(check(c)).toBeTruthy();
 });
+
+it('accepts a committed daily-board run on its own binding even after leaving the active list',()=>{
+  const boardId='db_20260601_stick_day',key=attemptScope(world,'contract',boardId,run);
+  const own={...goal,text:'细木工日：合成16根木棍并提交',target:'contract:'+boardId,evidenceScope:key};
+  const receipt={contractId:boardId,taskKey:own.target+':'+run};
+  const {r,feed,reason}=fixture();feed(wire(live,receipt));
+  expect(reason(9300,own,key)).toBeNull();
+  expect(reason(9300,{...own,target:receipt.taskKey},key)).toBeNull();
+  expect(reason(9300,{...own,text:'完成 db_20260601_other'},key)).toBeTruthy();
+  expect(reason(9300,{...own,text:'完成 tm_other'},key)).toBeTruthy();
+  expect(reason(9300,own,scope)).toBeTruthy();
+  expect(reason(9300,{...own,at:8400},key)).toBeTruthy();
+  const revised={...own,revisionStartedAt:8400};
+  expect(reason(9300,revised,key)).toBeTruthy();
+  expect(reason(9300,{...own,text:'领取奖励'},key)).toBeTruthy();
+  expect(r.enrollmentHold([own],9300)).toContain('勿返工');
+  expect(reason(129000,own,key)).not.toContain('journal.receipt');
+  expect(reason(129000,own,key)).toContain('勿重交');
+});
+it('keeps historical reads market-only and rejects malformed daily commits',()=>{
+  for(const id of ['db_20260601_stick_day','db_20260230_stick_day','db_2026_misc','vq_neighbor','db_20260601_1']){
+    const key=attemptScope(world,'contract',id,run),ref={contractId:id,taskKey:'contract:'+id+':'+run};
+    const own={...goal,text:'完成公会委托',target:'contract:'+id,evidenceScope:key};
+    for(const invalid of [{playerUuid:other},{storageUncertain:'false'},{scope:'party'},{committed:false},{goalCompleted:false},
+        {state:'active'},{worldKey:'another'},...(id==='db_20260601_stick_day'?[]:[{}])]){
+      const {feed,reason}=fixture();
+      feed(wire(live,{...ref,...invalid}));
+      expect(reason(9300,own,key)).toBeTruthy();
+    }
+    const {feed,reason}=fixture();feed(wire(past,ref));
+    expect(reason(9300,own,key)).toBeTruthy();
+  }
+});

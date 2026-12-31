@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {VillageCommissions,villagePlanKey,villageReferenceIssue} from '../integrations/qiandengji/engine/village-commissions.ts';
+import {wrongVillageSettlement,VillageCommissions,villagePlanKey,villageReferenceIssue} from '../integrations/qiandengji/engine/village-commissions.ts';
 
 const view={ownerUuid:'aaaaaaaa-0000-4444-abcd-aaaaaaaaaaaa',worldKey:'minecraft:custom',revision:3,connection:7};
 const order={id:'vq_abcd000012345678',deadlineAt:5_000_000,location:{world:view.worldKey},
@@ -145,4 +145,14 @@ it('only guards the right village order and does not intercept normal guild, unk
   v.observe(line(102_000,status([{...order,progress:2}])),view,102_000);
   expect(v.admission(abandon,view,103_000)).toContain('90 秒');
   expect(v.hint(view,103_000)).toContain('2/3');
+});
+
+it('separates a merchant settlement from the completion of an individual request',()=>{
+  const g={text:'带材料',target:order.id};
+  expect(wrongVillageSettlement(g,'村庄收购单已完成，任务 contract:fixture 已结束，目标#2的验收条件已达成')).toContain('当前是村民委托');
+  expect(wrongVillageSettlement(g,'村庄收购单已完成。')).toContain('本人编号');
+  for(const reason of ['需要给收购单留点材料。','村庄收购单已完成，我想换个任务。','我决定先换地方。',order.id+'已完成']){
+    expect(wrongVillageSettlement(g,reason)).toBeUndefined();
+  }
+  expect(wrongVillageSettlement({text:'卖给商人'},'村庄收购单已完成')).toBeUndefined();
 });

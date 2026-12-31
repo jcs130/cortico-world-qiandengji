@@ -445,11 +445,42 @@ export class RpgProgress {
     return {scope:attemptScope(world,'contract',live.id,live.run),run:live.run,
       progress:row.progress,at:row.observedAt,acceptedAt:row.acceptedAt};
   }
-  guildSupply(owner:string,world:string,now=Date.now()){
-    if(owner&&this.subject===owner&&world&&this.world===world)return this.receipts.supplyNeed(now);
+  ordinaryDelivery(owner:string,world:string,now=Date.now()){
+    if(owner&&world&&this.subject===owner&&this.world===world)return this.contracts.donationNeed(now);
   }
-  guildClaimHold(owner:string,world:string,now=Date.now()){
-    if(owner&&this.subject===owner&&world&&this.world===world)return this.contracts.actionHold(now);
+  guildSupply(owner:string,world:string,now=Date.now()){
+    if(owner&&this.subject===owner&&world&&this.world===world)return this.contracts.donationNeed(now)??this.receipts.supplyNeed(now);
+  }
+  // Exclusivity is a short-lived fact about the owner's current assignment.
+  // Suppress competing work, never infer a termination, reward, or new binding.
+  private confirmedGuild(owner:string,world:string,now:number) {
+    if(!owner||!world||owner!==this.subject||this.world!==world)return;
+    const row=this.contracts.current(now);
+    if(row&&!row.noRefresh&&row.run!==row.local)return row;
+  }
+  elevationAim(goals:readonly (ContractGoal&{status?:string})[],owner:string,world:string,now=Date.now()){
+    if(world!=='minecraft:overworld'&&world!=='minecraft:aincrad')return;
+    const row=this.confirmedGuild(owner,world,now);
+    if(row?.id!=='tm_hill_walk')return;
+    if(goals.some(g=>g.status!=='paused'&&g.target==='contract:'+row.id&&
+      g.evidenceScope&&this.belongs(row,g.evidenceScope)))return {minimumY:120};
+  }
+  otherAssignment(goal:ContractGoal,owner:string,world:string,now=Date.now()){
+    if(!goal.evidenceScope||!/^contract:[a-f0-9]{64}$/.test(goal.evidenceScope)||
+       !goal.target?.startsWith('contract:'))return;
+    const row=this.confirmedGuild(owner,world,now);
+    if(!row||this.belongs(row,goal.evidenceScope))return;
+    return '公会当前只在办 '+row.id+'，此槽是另一场，保留原记录，不补做、不交单。';
+  }
+  guildClaimHold(owner:string,world:string,now=Date.now(),requested?:string,run?:string){
+    if(!owner||this.subject!==owner||!world||this.world!==world)return;
+    if(requested){
+      const row=this.confirmedGuild(owner,world,now);
+      if(row&&(row.id!==requested||run&&row.run!==run))return '未发交付。本人在办 '+row.id+'，请求指向其他委托。保留原记录，不重交或重备旧材料。';
+    }
+    // A donation is a live stock check. A new pickup can make the very next
+    // claim valid; a cached action failure must not veto it.
+    if(!this.contracts.donationNeed(now))return this.contracts.actionHold(now);
   }
   private sequence=new Map<string,number>();
   private visits=new Map<string,{run:string;seen:number}>();
@@ -662,6 +693,9 @@ export class RpgProgress {
   }
   private recheckReceipt(goal:ContractGoal,scope:string|undefined,now:number){
     const r=this.receipts.reference(goal,scope,now,(id,run)=>attemptScope(this.world,'contract',id,run));
+    // Only market orders support journal.receipt. A daily commit cannot be
+    // re-read there and does not authorize re-submission or reward claims.
+    if(r&&now-r.at>120_000&&r.id.startsWith('db_'))return '该日单本人交单回执已过复核时限；日单不支持历史原单查询。查 mc_query guild.board 核对当日状态，保留原记录，勿重交。';
     if(r&&now-r.at>120_000)return '原单结算旁证过期，仅复核 mc_query '+JSON.stringify({
       query:'journal.receipt',arguments:[r.id,r.run]})+'，不要重交或用新单替代。';
   }

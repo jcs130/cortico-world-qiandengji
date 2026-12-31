@@ -1,6 +1,7 @@
 /** One personal guild contract per live connection. A public offer, stage or
  * box deposit alone never starts or settles an attempt. Titles are private
  * matching keys only, never instructions or content for a prompt. */
+import {ordinaryDonation} from './donation.ts';
 type Wire = Record<string, unknown>;
 export type ContractGoal = {kind?:string|null;text:string;target?:string|null;at?:number;evidenceScope?:string;restartAttempt?:boolean};
 type Contract = {
@@ -38,6 +39,16 @@ function names(title:unknown) {
   const parts=normZh(title).split(/\s+·\s+(?:\d+\/\d+\s+)?/u);
   return parts.filter(x=>x.length>=2&&x.length<=64&&!/[\r\n]/u.test(x));
 }
+/** Only the guild's personal contract submissions share the same admission.
+ * Never fold exam, commission or party commands into this lane. */
+export function submissionRef(line:string):{id?:string;run?:string}|undefined{
+  const command=line.trim().replace(/^\/agentfriend:mycli\s+/iu,'/mycli ');
+  const journal=/^\/mycli\s+journal\s+submit\s+contract:([\w.-]{1,100})(?::([\w.-]{1,100}))?(?:\s+--(?:verbose|json))*$/iu.exec(command);
+  if(journal)return {id:journal[1],...(journal[2]?{run:journal[2]}:{})};
+  const guild=/^\/mycli\s+guild\s+(?:claim|submit)(?:\s+(?:contract:)?([a-z0-9_][\w.-]{0,99})(?::([\w.-]{1,100}))?)?(?:\s+--(?:verbose|json))*$/iu.exec(command);
+  if(guild)return {...(guild[1]?{id:guild[1]}:{}),...(guild[2]?{run:guild[2]}:{})};
+}
+
 export function guildContractGoal(g:ContractGoal){
   const s=[g.kind,g.target,g.text].join(' ');
   if(/村民委托|村庄委托|玩家委托|托管委托|\bcommission\b|\b(?:pc|vq)_/u.test(s))return false;
@@ -110,7 +121,32 @@ export function matchingTrialWait(g:ContractPlan,others:readonly Slot[]){
     /^contract:[a-f0-9]{64}$/u.test(other.evidenceScope??'')&&other.text.includes('结伴练习')&&singleFloor(other.text)===floor);
   if(bound.length===1)return bound[0];
 }
+// The same contract may be named by its type or by the complete journal
+// key. A scope is required even when the title happens to be unique.
+export function boundVillageSale(g:ContractGoal) {
+  if(!/^contract:[0-9a-f]{64}$/u.test(g.evidenceScope??''))return false;
+  if(g.target)return /^contract:trader_supply(?::[\w.-]{1,100})?$/u.test(g.target);
+  return /\bcontract:trader_supply(?![\w.-])/u.test(g.text)&&
+    !/\b(?:vq_|pc_|tm_)\w+|\bcontract:(?!trader_supply\b)/u.test(g.text);
+}
+
+function villageSaleDuplicate(g:ContractPlan,others:readonly Slot[]){
+  if(g.evidenceScope||g.blueprint||g.siteId||g.structureId||g.projectId||
+     (g.kind&&!/^(?:goal|task|quest)$/u.test(g.kind)))return;
+  // A merchant display name is common on an improvised draft. An unrelated
+  // quest id, party obligation or separate material goal always wins.
+  const text=g.text.trim();
+  if(g.target&&!/^[\p{Script=Han}·]{1,24}$/u.test(g.target))return;
+  if(/(?:玩家|村民|村庄|托管|私人|个人|非公会)委托|私人|私单|自用|玩家|朋友|代办|独立|另行|额外|单独|非公会|@|\b(?:commission|vq_|pc_|tm_|contract:)/iu.test(text+' '+(g.target??'')))return;
+  if(!/^(?:完成|交付|继续|补足|推进|收尾)?(?:公会)?(?:村庄)?收购单第(?:[一二12])笔(?=[：:，。；,;\s]|$)/u.test(text))return;
+  if(!/村庄收购单|不同职业|另一(?:个|种|位)?职业/u.test(text))return;
+  const bound=others.filter(boundVillageSale);
+  return bound.length===1?bound[0]:undefined;
+}
+
 export function matchingContractSlot(g:ContractPlan,others:readonly Slot[]){
+  const sale=villageSaleDuplicate(g,others);
+  if(sale)return sale;
   // An informal title may only veto a duplicate, never establish ownership,
   // activity, or success. Use a single attested owner on this board. Ordinary
   // material collection, a different order id and players' requests stay separate.
@@ -185,6 +221,12 @@ export class GuildContracts {
   private accepted?:{at:number;names:string[]};
   private ready?:{at:number;amount:number;success?:number};
   private incomplete?:{at:number;task:string;done:number;total:number;mountain:boolean};
+  private donation?:{task:string;run:string;at:number;item:string;need:number};
+  donationNeed(now:number){
+    const row=this.current(now),d=this.donation;
+    if(d&&row&&!row.noRefresh&&row.run!==row.local&&row.id===d.task&&d.run===row.run&&recent(d.at,now))
+      return {item:d.item,need:d.need};
+  }
   private life?:number;
   private latest=0;
   private clearedAt?:number;
@@ -192,6 +234,7 @@ export class GuildContracts {
   private clearActive(confirmedAt?:number){
     this.incomplete=undefined;
     this.clearedAt=confirmedAt;
+    this.donation=undefined;
     this.active=undefined;this.ready=undefined;this.life=undefined;this.accepted=undefined;
   }
   current(now:number){
@@ -220,6 +263,11 @@ export class GuildContracts {
        !Number.isSafeInteger(target)||progress<0||target<=0||progress>target)return;
     const old=this.incomplete;
     this.incomplete=undefined;
+    if(this.active&&this.active.id===v.task){
+      const due=ordinaryDonation(v);
+      if(due)this.donation={task:v.task,run:this.active.run,at:now,...due};
+      else if(v.type==='MC_MARKET_STATUS'&&v.phase!=='ready_to_submit')this.donation=undefined;
+    }
     if(progress===target||v.command!=='/mycli guild status'||v.nextCommand!==v.command)return;
     const mountain=v.type==='MC_MARKET_STATUS'&&v.phase==='explore_mountain'&&
       v.remaining===target-progress&&v.ready!==true;
@@ -394,6 +442,7 @@ export class GuildContracts {
       this.active={id:detail[2],run:local,local,started:entry.at,seen:now,names:entry.names};
       this.latest=now;this.accepted=undefined;return;
     }
+    if(/^(?:阶段已交付，继续：|公会生活委托完成！|委托交付成功！)/u.test(text))this.donation=undefined;
     if(this.incomplete&&now>=this.incomplete.at){
       const progress=text.startsWith('正在进行：')?guildTaskProgress(text):undefined;
       if(/^(?:阶段已交付，继续：|公会生活委托完成！|委托交付成功！)/u.test(text)||
@@ -429,6 +478,7 @@ export class GuildContracts {
     try{v=JSON.parse(delivery?text.slice('MC_GUILD_DELIVERY '.length):text);}catch{return;}
     if(!v||v.schemaVersion!==1||v.subjectUuid!==undefined&&v.subjectUuid!==uuid||
        v.worldKey!==undefined&&v.worldKey!==world||v.scope!==undefined&&v.scope!=='self')return;
+    if(v.playerUuid!==undefined&&v.playerUuid!==uuid)return;
     if(!delivery)this.noteAction(v,now);
     if(!row)return;
     if(!delivery&&v.type==='MC_MARKET_STATUS'&&v.task===row.id&&v.command==='/mycli guild status'&&
