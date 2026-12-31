@@ -1587,7 +1587,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const claim=submissionRef(command);
     if(claim){
       const view=this.housingViewer();
-      const hold=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey,Date.now(),claim.id,claim.run);
+      const hold=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey,Date.now(),claim.id,claim.run,claim.stage);
       if(hold)return hold;
       const delivery=this.deliveryCheck?.(Date.now());
       if(delivery?.counts&&delivery.counts.plain+delivery.counts.bar<delivery.due.need)
@@ -1617,6 +1617,10 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   protected extensionMealExcluded(stack:{name:string;count:number}) {
     return isProtectedCatch(stack);
+  }
+  protected extensionEligibleStock(now:number){
+    const delivery=this.deliveryCheck?.(now);
+    return delivery && new Map([[delivery.due.item,delivery.counts?.plain??0]]);
   }
   protected extensionMaterialNeeds() {
     const viewer=this.housingViewer();
@@ -3490,7 +3494,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const claim=command&&submissionRef(command);
       if(claim){
         const view=this.housingViewer?.(),now=Date.now();
-        const blocked=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey,now,claim.id,claim.run);
+        const blocked=view&&this.rpgProgress?.guildClaimHold?.(view.ownerUuid,view.worldKey,now,claim.id,claim.run,claim.stage);
         if(blocked)return '第 '+(index+1)+' 步，整单未执行。'+blocked;
         // Do not let an impossible hand-in first empty the backpack.
         // Acquiring or moving goods into the bag remains valid; check those

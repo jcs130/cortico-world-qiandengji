@@ -472,10 +472,14 @@ export class RpgProgress {
     if(!row||this.belongs(row,goal.evidenceScope))return;
     return '公会当前只在办 '+row.id+'，此槽是另一场，保留原记录，不补做、不交单。';
   }
-  guildClaimHold(owner:string,world:string,now=Date.now(),requested?:string,run?:string){
+  guildClaimHold(owner:string,world:string,now=Date.now(),requested?:string,run?:string,stage?:number){
     if(!owner||this.subject!==owner||!world||this.world!==world)return;
     if(requested){
       const row=this.confirmedGuild(owner,world,now);
+      const page=this.journalPage,slot=page?.rows.get('contract:'+requested);
+      if(stage&&run&&row?.run===run&&slot?.runId===run&&slot.stage&&slot.stage!==stage&&
+        page?.mineAll&&page.at<=now&&now<page.validUntil&&row.seen===page.at)
+        return '未发交付。本人当前委托是第 '+slot.stage+' 阶段，先核对本阶段条件。';
       if(row&&(row.id!==requested||run&&row.run!==run))return '未发交付。本人在办 '+row.id+'，请求指向其他委托。保留原记录，不重交或重备旧材料。';
     }
     // A donation is a live stock check. A new pickup can make the very next

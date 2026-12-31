@@ -41,10 +41,10 @@ function names(title:unknown) {
 }
 /** Only the guild's personal contract submissions share the same admission.
  * Never fold exam, commission or party commands into this lane. */
-export function submissionRef(line:string):{id?:string;run?:string}|undefined{
+export function submissionRef(line:string):{id?:string;run?:string;stage?:number}|undefined{
   const command=line.trim().replace(/^\/agentfriend:mycli\s+/iu,'/mycli ');
-  const journal=/^\/mycli\s+journal\s+submit\s+contract:([\w.-]{1,100})(?::([\w.-]{1,100}))?(?:\s+--(?:verbose|json))*$/iu.exec(command);
-  if(journal)return {id:journal[1],...(journal[2]?{run:journal[2]}:{})};
+  const journal=/^\/mycli\s+journal\s+submit\s+contract:([\w.-]{1,100})(?::([\w.-]{1,100})(?::stage_([1-9]\d{0,4}))?)?(?:\s+--(?:verbose|json))*$/iu.exec(command);
+  if(journal)return {id:journal[1],...(journal[2]?{run:journal[2]}:{}),...(journal[3]?{stage:Number(journal[3])}:{})};
   const guild=/^\/mycli\s+guild\s+(?:claim|submit)(?:\s+(?:contract:)?([a-z0-9_][\w.-]{0,99})(?::([\w.-]{1,100}))?)?(?:\s+--(?:verbose|json))*$/iu.exec(command);
   if(guild)return {...(guild[1]?{id:guild[1]}:{}),...(guild[2]?{run:guild[2]}:{})};
 }

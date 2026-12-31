@@ -579,7 +579,11 @@ it('distinguishes an active hand-in from three catches, and expires on phase, lo
 
 it('preflights a stow-then-claim batch and rechecks actual variants after a new acquisition',()=>{
   const {r,feed}=fixture(),now=Date.now()-400;
-  feed(page([item]),now);
+  feed(page([{...item,stage:2,stages:2}]),now);
+  const ref=submissionRef('/mycli journal submit contract:fixture_lamp:first-run-123:stage_1');
+  expect(ref).toEqual({id:item.sourceId,run:item.runId,stage:1});
+  expect(r.guildClaimHold(me,world,now+1,item.sourceId,item.runId,1)).toContain('第 2 阶段');
+  expect(r.guildClaimHold(me,world,now+1,item.sourceId,item.runId,2)).toBeUndefined();
   feed(handIn({type:'MC_MARKET_CHECK',ready:false,reason:'action_progress_incomplete'}),now+50);
   const e=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
   e.rpgProgress=r;
@@ -594,10 +598,13 @@ it('preflights a stow-then-claim batch and rechecks actual variants after a new 
   Object.defineProperty(e,'bridge',{value:{bot:{inventory:{slots}}},configurable:true});
   const claim={skill:'chat',text:'/mycli guild claim'};
   expect(e.deliveryCheck(now+100)).toMatchObject({counts:{plain:0,bar:1,custom:3}});
+  expect(e.extensionEligibleStock(now+100).get('cod')).toBe(0);
+  expect(e.extensionEligibleStock(now+121_000)).toBeUndefined();
   expect(e.extensionCommandAdmission(claim.text)).toContain('特殊 3 不计');
   expect(e.extensionAdmission([{skill:'stow',item:'cod',count:3},claim])).toContain('整单未执行');
   slots[10]={...cod,count:3};
   expect(e.deliveryCheck(Date.now()).hint).toContain('单独用');
+  expect(e.extensionEligibleStock(Date.now()).get('cod')).toBe(3);
   expect(e.extensionCommandAdmission(claim.text)).toBeFalsy();
   expect(e.extensionAdmission([{skill:'stow',item:'sand',count:3},claim])).toBeFalsy();
   slots[10]=null;
