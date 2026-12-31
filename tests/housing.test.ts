@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { Vec3 } from 'vec3';
+import * as extension from 'agent-mc-world/extension';
 import { describe, expect, it } from 'vitest';
 import { installWorldIdentity, MINECRAFT_DEFAULTS, MinecraftWorld, type SkillCall } from 'agent-mc-world/extension';
 import { Housing } from '../integrations/qiandengji/engine/housing.ts';
@@ -228,4 +230,73 @@ it('a held final verification never presents earlier steps of the refused batch 
   const check={skill:'chat',text:'/mycli guild verify'};
   expect(e.extensionAdmission([{skill:'use',at:[8,65,9]},check])).toContain('整单未执行');
   expect(e.extensionAdmission([check])).not.toContain('前面的施工');
+});
+
+it('only suggests sites on the owner’s fresh residential grant and never counts or authorizes lights',()=>{
+  const h=new Housing();
+  const policy={placementScope:'assigned_plot_or_active_project_or_editable_dungeon',placementAcrossWorlds:true,boundsInclusive:true,
+    entrance:{position:[0,65,5],insideBounds:true}};
+  h.observe(grant(),viewer,when);
+  expect(h.lightPlot(viewer,when)).toBeUndefined();
+  h.observe(grant(policy),viewer,when);
+  const site=h.lightPlot(viewer,when)!;
+  expect(site.allows([1,65,5])).toBe(true);
+  expect(site.allows([0,65,5])).toBe(false);
+  expect(site.allows([1,71,5])).toBe(false);
+  expect(site.allows([13,65,5])).toBe(false);
+  for(const other of [{revision:2},{worldKey:'minecraft:world_new'},{connection:10},{ownerUuid:'other'}]){
+    expect(h.lightPlot({...viewer,...other},when)).toBeUndefined();
+  }
+  expect(h.lightPlot(viewer,when+600_000)).toBeUndefined();
+  h.observe(grant({...policy,placementScope:'future'}),viewer,when);
+  expect(h.lightPlot(viewer,when)).toBeUndefined();
+});
+
+it('coalesces lighting reads, drops stale sends and limits only placement hints, never dungeon actions',async()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MINECRAFT_DEFAULTS)}) as any;
+  let revision=1,allowed=true,need=true;
+  engine.housingViewer=()=>({...viewer,revision,at:[8,66,4]});
+  engine.bridge={bot:{_client:{state:'play'},blockAt:()=>{throw new Error('passive facts sampled terrain');}}};
+  engine.canReadAtSpawn=(cmd:string)=>allowed&&cmd==='mycli housing status';
+  engine.rpgProgress={needsStandingLight:()=>need};
+  engine.goals=()=>({list:[]});
+  const sent:Array<{query:string;stillNeeded:()=>boolean}>=[];
+  engine.queryServer=async(args:{query:string},signal:unknown,options:{stillNeeded:()=>boolean})=>{
+    sent.push({query:args.query,stillNeeded:options.stillNeeded});
+    return {text:'pending'};
+  };
+  const check=async()=>{engine.checkLightPlot();engine.checkLightPlot();await Promise.resolve();await Promise.resolve();};
+  allowed=false;await check();
+  allowed=true;need=false;await check();
+  expect(sent).toHaveLength(0);
+  need=true;
+  expect(engine.lightingCue(when)).toContain('housing.status');
+  await check();await check();
+  expect(sent.map(x=>x.query)).toEqual(['housing.status']);
+  expect(sent[0]!.stillNeeded()).toBe(true);
+  revision++;
+  expect(sent[0]!.stillNeeded()).toBe(false);
+  const now=Date.now();
+  engine.housing.observe(grant({placementScope:'assigned_plot_or_active_project_or_editable_dungeon',
+    placementAcrossWorlds:true,boundsInclusive:true}),engine.housingViewer(),now);
+  expect(engine.lightingCue(now)).toContain('上方空格');
+  engine.bridge.bot.entity={position:new Vec3(8.5,66,4.5),height:1.8,width:0.6,eyeHeight:1.62};
+  engine.bridge.bot.blockAt=(position:Vec3)=>{
+    const stone=position.x===9&&position.y===65&&position.z===4;
+    return {name:stone?'stone':'air',position,boundingBox:stone?'block':'empty',shapes:stone?[[0,0,0,1,1,1]]:[],getProperties:()=>({})};
+  };
+  const cue=engine.lightingCue(now,true);
+  if('standingLightCandidates' in extension){
+    expect(cue).toContain('"on":[{"at":[9,65,4],"face":"up"}]');
+    expect(cue).not.toContain('anchors');
+  }else expect(cue).toContain('anchors');
+  expect(engine.extensionPlacementHintAllowed({x:13,y:65,z:5},'torch')).toBe(false);
+  expect(engine.extensionPlacementHintAllowed({x:3,y:65,z:5},'torch')).toBe(true);
+  expect(engine.extensionPlacementHintAllowed({x:13,y:65,z:5},'stone')).toBe(true);
+  await check();
+  expect(sent).toHaveLength(1);
+  revision++;
+  engine.checkLightPlot();need=false;await Promise.resolve();
+  expect(sent).toHaveLength(1);
+  expect(engine.lightingCue(now)).toBeUndefined();
 });

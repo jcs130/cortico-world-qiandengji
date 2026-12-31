@@ -6,7 +6,7 @@ type Design = { size: readonly number[]; anchor?: readonly number[] | null };
 type Viewer = { ownerUuid: string; worldKey: string; revision: number; connection: number; at?: Point; feet?: Point };
 type Grade = {groundBlockY:number;standingY:number};
 type Plot = { plotId: string; min: Point; max: Point; validUntil: number | null;
-  grade?:Grade; entrance?:{position:Point;insideBounds:boolean} };
+  scopedPlacement?:boolean; grade?:Grade; entrance?:{position:Point;insideBounds:boolean} };
 type Row = Record<string, unknown>;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const point = (p: unknown): p is Point => Array.isArray(p) && p.length === 3 && p.every(Number.isSafeInteger);
@@ -880,6 +880,8 @@ export class Housing {
     if (!viewer || !d || d.status!=='assigned' || d.worldKey!==viewer.worldKey) return;
     const {min,max,plotId,validUntil}=d as Plot;
     const plot:Plot={min,max,plotId,validUntil};
+    if(d.boundsInclusive===true&&d.placementAcrossWorlds===true&&
+       d.placementScope==='assigned_plot_or_active_project_or_editable_dungeon')plot.scopedPlacement=true;
     const {groundBlockY,standingY}=d;
     if(typeof groundBlockY==='number'&&Number.isSafeInteger(groundBlockY)&&standingY===groundBlockY+1
       &&groundBlockY>=min[1]&&standingY<=max[1])plot.grade={groundBlockY,standingY};
@@ -894,6 +896,17 @@ export class Housing {
     if (!viewer || !grant || !same(grant.viewer,viewer) || now<grant.at || now-grant.at>=maxAge
         || (grant.plot.validUntil!==null && grant.plot.validUntil<=now)) return;
     return grant.plot;
+  }
+
+  // Narrow geometric suggestions, never infer placement authority from a hint.
+  lightPlot(viewer:Viewer|undefined,now:number){
+    const plot=this.current(viewer,now);
+    if(!plot?.scopedPlacement||this.engineering.current(viewer,now))return;
+    const entrance=plot.entrance?.position;
+    return {
+      inside:(p:Point)=>contains(plot,p),
+      allows:(p:Point)=>contains(plot,p)&&(!entrance||p[0]!==entrance[0]||p[2]!==entrance[2]),
+    };
   }
 
   /** The server checks the tilled block, but the destination above a seed bed.

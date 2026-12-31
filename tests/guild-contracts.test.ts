@@ -713,3 +713,47 @@ it('keeps the journal reference when a plan revision is only changing a display 
   expect(r.revisionConflict(bound,{text:'更换路线',target:bound.target})).toBe(false);
   expect(r.revisionConflict({...bound,evidenceScope:undefined},{text:'行走',target:'平台'})).toBe(false);
 });
+
+it('keeps the exact personal attempt when a journal command in prose names the new stage',()=>{
+  const {r,feed}=fixture();
+  const key='contract:'+item.sourceId+':'+item.runId;
+  const raw={...goal,text:'交付公会委托「灯台检查」',target:'contract:'+item.sourceId};
+  feed(page([{...item,stage:1,stages:2,taskKey:key}]),1500);
+  const evidenceScope=r.scope(raw,none,1600);
+  expect(evidenceScope).toMatch(/^contract:/u);
+  const next={...raw,evidenceScope,text:raw.text+'第二阶段，交付 '+key+':stage_2。'};
+  expect(r.contractAdmission(next,1600)).toContain('第 1 阶段');
+  feed(page([{...item,title:item.title+' · 2/2 点亮夜路',stage:2,stages:2,taskKey:key,progress:3,target:4}]),1800);
+  expect(r.contractAdmission(next,1900)).toBeNull();
+  expect(r.scope(next,none,1900)).toBe(evidenceScope);
+  expect(r.rejection(next,'done',none,undefined,evidenceScope,1900)).toBeTruthy();
+  expect(r.guildClaimHold(me,world,1900,item.sourceId,item.runId,1)).toContain('第 2 阶段');
+  expect(r.contractAdmission({...next,target:key+':stage_2'},1900)).toBeTruthy();
+  for(const ref of [key+':stage_0',key+':stage_1',key+':stage_2:stage_2',key+':extra',
+    key.replace(item.runId,'other-run-123')+':stage_2',key.replace(item.sourceId,'other')+':stage_2']){
+    expect(r.contractAdmission({...next,text:raw.text+' '+ref},1900)).toBeTruthy();
+  }
+});
+
+it('limits a light placement cue to the verified unfinished personal stage, including blocked work',()=>{
+  const {r,feed}=fixture();
+  const id='tm_lantern_evening',target='contract:'+id;
+  const entry={...item,sourceId:id,itemId:target,title:'点灯',stage:2,stages:2,progress:3,target:4,taskKey:target+':'+item.runId};
+  const raw={...goal,text:'交付公会委托「点灯」',target};
+  feed(page([entry],{storageUncertain:false}),1500);
+  const live={...raw,evidenceScope:r.scope(raw,none,1600),status:'active'};
+  const available=(edit:object={},now=1600)=>r.needsStandingLight([{...live,...edit}],me,world,now);
+  expect(available()).toBe(true);
+  expect(available({status:'blocked'})).toBe(true);
+  for(const edit of [{status:'paused'},{evidenceScope:'contract:'+'0'.repeat(64)},{recheckHold:true},{target:'other'}]){
+    expect(available(edit)).toBe(false);
+  }
+  expect(r.needsStandingLight([live,live],me,world,1600)).toBe(false);
+  expect(r.needsStandingLight([live],other,world,1600)).toBe(false);
+  expect(r.needsStandingLight([live],me,'minecraft:world_new',1600)).toBe(false);
+  expect(available({},121501)).toBe(false);
+  feed(page([{...entry,progress:4}],{storageUncertain:false}),1900);
+  expect(available({},2000)).toBe(false);
+  feed(page([{...entry,stage:1}],{storageUncertain:false}),2100);
+  expect(available({},2200)).toBe(false);
+});

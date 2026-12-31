@@ -216,7 +216,11 @@ export function compatibleContractKeys(goal:Pick<ContractGoal,'target'|'text'>,i
   const key='contract:'+id+':'+run;
   if(goal.target&&/^contract:[\w.-]+:/u.test(goal.target.trim())&&goal.target!==key)return false;
   for(const [ref] of goal.text.matchAll(/\bcontract:[\w.-]+:[\w.:-]+/gu)){
-    if(ref!==key)return false;
+    if(ref===key)continue;
+    // A submit command in the description can include its stage. Only
+    // the exact parent attempt matches. target remains the unqualified key.
+    const qualified=submissionRef('/mycli journal submit '+ref);
+    if(!qualified?.stage||qualified.id!==id||qualified.run!==run)return false;
   }
   return true;
 }

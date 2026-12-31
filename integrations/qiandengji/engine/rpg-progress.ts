@@ -458,6 +458,20 @@ export class RpgProgress {
     const row=this.contracts.current(now);
     if(row&&!row.noRefresh&&row.run!==row.local)return row;
   }
+  // Only guide placement. A geometry match never updates journal progress.
+  needsStandingLight(goals:readonly (ContractGoal&{status?:string;recheckHold?:boolean})[],owner:string,world:string,now:number):boolean{
+    const live=this.confirmedGuild(owner,world,now),page=this.journalPage;
+    if(live?.id!=='tm_lantern_evening'||!page?.confirmedMine||page.at>now||now-page.at>=120000||
+       now>=page.validUntil||page.at>live.seen)return false;
+    const target='contract:'+live.id,row=page.rows.get(target);
+    if(!row||row.observedAt!==page.at||row.runId!==live.run||row.blockedBy||row.unavailable||row.verified||row.canSubmit||
+       row.phase!=='active'||row.journalState!=='in_progress'||row.stage!==2||
+       row.target===undefined||row.progress===undefined||row.progress>=row.target||
+       row.expiresAt!==null&&row.expiresAt<=now)return false;
+    const matches=goals.filter(g=>(g.status==='active'||g.status==='blocked')&&g.target===target);
+    const goal=matches[0];
+    return matches.length===1&&!!goal?.evidenceScope&&!goal.recheckHold&&this.belongs(live,goal.evidenceScope);
+  }
   elevationAim(goals:readonly (ContractGoal&{status?:string})[],owner:string,world:string,now=Date.now()){
     if(world!=='minecraft:overworld'&&world!=='minecraft:aincrad')return;
     const row=this.confirmedGuild(owner,world,now);
@@ -917,7 +931,16 @@ export class RpgProgress {
     if(pending)return pending;
     const candidate=this.boundContractGoal(goal,goal.evidenceScope);
     const live=this.contracts.match(candidate,now);
-    if(live&&(!goal.evidenceScope||this.belongs(live,goal.evidenceScope)))return null;
+    if(live&&(!goal.evidenceScope||this.belongs(live,goal.evidenceScope))){
+      const page=this.journalPage,slot=page?.rows.get('contract:'+live.id);
+      if(page?.mineAll&&page.at<=now&&now<page.validUntil&&page.at===live.seen&&slot?.runId===live.run&&slot.stage){
+        for(const [ref] of goal.text.matchAll(/\bcontract:[\w.-]+:[\w.-]+:stage_[1-9]\d{0,4}\b/gu)){
+          if(!ref.endsWith(':stage_'+slot.stage))
+            return '本人当前委托是第 '+slot.stage+' 阶段。核对原单后在原槽 revise，保留 target；交付步骤用当前阶段，勿重领。';
+        }
+      }
+      return null;
+    }
     const closed=this.contracts.delivery(candidate,now);
     if(closed&&goal.evidenceScope&&this.belongs(closed,goal.evidenceScope))return null;
     const current=this.contracts.current(now);
