@@ -188,3 +188,16 @@ it('only advises a review of a stale route hold and never resumes or completes a
     expect(r.brief([],1000,undefined,[g])).not.toContain('{"resume"');
   }
 });
+
+it('does not enroll a storage errand in an unrelated active trial',()=>{
+  const {r,s,binding}=scene();
+  const trial=s.facts(1002);
+  for (const text of ['补足村庄收购单：从试炼塔共享材料箱取出小麦去卖',
+    '回村买鱼。刚才查过试炼塔箱子，没找到绿宝石。','整理试炼塔的个人储物箱']) {
+    expect(r.scope({text},trial,1002),text).toBeUndefined();
+    expect(r.scope({target:'trial_tower',text},trial,1002)).toBe(binding);
+  }
+  for (const text of ['整理试炼塔箱子，再进塔通关','领取试炼塔奖励箱的奖励','试炼塔箱子旁集合，挑战下一层'])
+    expect(r.scope({text},trial,1002),text).toBe(binding);
+  expect(r.scope({text:'试炼塔共享箱',plan:{steps:[{do:'清场后领奖'}]}},trial,1002)).toBe(binding);
+});

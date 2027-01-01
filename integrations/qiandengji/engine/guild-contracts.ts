@@ -71,6 +71,20 @@ export function submissionRef(line:string):{id?:string;run?:string;stage?:number
   if(guild)return {...(guild[1]?{id:guild[1]}:{}),...(guild[2]?{run:guild[2]}:{})};
 }
 
+// Review an invented public quota, never a player's personal sale count.
+// A board entry is not an accepted order. Do not infer that 2 trades mean
+// 2 professions, attach a new attempt, or rewrite legacy proof in place.
+export function saleQuotaIssue(g: ContractPlan) {
+  if (!g.text || g.blueprint || g.siteId || g.projectId || g.structureId ||
+    (g.kind && !/^(?:quest|task|goal|contract)$/u.test(g.kind)) ||
+    (g.target && !/^contract:trader_supply(?::[\w.-]{1,100})?$/u.test(g.target)) ||
+    /私人|私单|自用|玩家|朋友|代办|独立|另行|额外|单独|非公会|@|\b(?:commission|vq_|pc_|tm_)/iu.test(g.text)) return;
+  const text = g.text.normalize('NFKC').trim();
+  if (!/^(?:核对|完成|交付|继续|补足|补齐|推进|收尾)?(?:公会)?村庄收购单第(?:[三四五六七八九十百]+|[3-9]|[1-9]\d+)笔(?:的|[，,:。；;\s]|$)/u.test(text)) return;
+  const note = g.evidenceScope?.startsWith('trial:') ? '旧槽带试炼场次，不能拿来验收卖货，也不要为此再进塔。' : '';
+  return note+'村庄收购单按卖给两种不同职业计，不按交易笔数。查本人在办委托与职业进度；未接单不按委托交付，个人交易另算。';
+}
+
 export function guildContractGoal(g:ContractGoal){
   const s=[g.kind,g.target,g.text].join(' ');
   if(/村民委托|村庄委托|玩家委托|托管委托|\bcommission\b|\b(?:pc|vq)_/u.test(s))return false;
