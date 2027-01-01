@@ -1267,3 +1267,38 @@ test('completed inspections or already-matching builds are not physical construc
   assert.equal(receipt('already_matched')?.reason,'already-satisfied');
   assert.equal(receipt('already_matched','placed')?.terminalStatus,'done');
 });
+
+test('coalesces timed maintenance advisories on this connection while keeping the original evidence',()=>{
+  const now=Date.parse('2026-08-01T00:01:04.500Z');
+  const live={source:'world',bodyRun:'body-a',world:'area:a',contextScope:'ctx',now,readiness:{at:now,gates:[]}};
+  const make=(cursor:number,line:string,ago:number,patch={},type=SYSTEM as string)=>({
+    ...event(cursor,'[MC 系统] '+line,{systemState:true,contextScope:'ctx',nativeType:'mymc.chat',realm:'test',...patch},type),
+    ts:new Date(now-ago).toISOString(),
+  });
+  const preview='[维护预告] 1分钟后更新重启至 1.2.3.4。请回到安全处，结束当前操作，暂勿开启新副本。';
+  const cancel='[维护取消] 本次重启已取消；请等待新的维护通知。';
+  const early=make(1,preview,10_000),stop=make(2,cancel,2_000);
+  const show=(events:typeof early[],state:typeof live|undefined=live)=>{
+    const changes=render(events,new DisplayedScene(),state);
+    return events.map(t=>changes.has(t.cursor)?changes.get(t.cursor):t.text).join('\n');
+  };
+  const initial=JSON.stringify([early,stop]);
+  const output=show([early]);
+  assert.match(output,/维护预告.*1分钟后.*1\.2\.3\.4.*安全.*暂勿开启新副本/u);
+  assert.match(output,/临时通知.*长期/u);
+  for(const events of [[early,stop],[stop,early]]){
+    const last=show(events);
+    assert.match(last,/维护取消.*本次.*原目标/u);
+    assert.doesNotMatch(last,/新副本|1\.2\.3\.4/u);
+  }
+  assert.equal(JSON.stringify([early,stop]),initial);
+  assert.match(show([stop,make(3,preview,500)]),/维护预告/u);
+  assert.match(show([make(4,preview,60_000)]),/预告时间已过.*未确认/u);
+  assert.doesNotMatch(show([make(4,preview,60_000)]),/已取消|已经重启/u);
+  assert.match(show([make(5,preview,60_000),make(6,cancel,45_000,{worldTransition:true})]),/1分钟后/u);
+  for(const patch of [{bodyRun:'b'},{world:'other'},{contextScope:'alt'},{serverPack:'none'},{realm:''},{nativeType:'mc.chat'},{systemState:false}])
+    assert.doesNotMatch(show([make(8,preview,100,patch)]),/临时通知/u);
+  for(const row of [make(9,preview,-10),make(10,preview+'附言',20),make(11,preview,50,{},'mc-task-agent.chat'),make(12,cancel,600_000)])
+    assert.doesNotMatch(show([row]),/临时通知|原目标/u);
+  assert.equal(render([early],new DisplayedScene()).get(1)??early.text,early.text);
+});

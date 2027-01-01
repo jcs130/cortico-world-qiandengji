@@ -314,7 +314,7 @@ protected readonly trialSearch = new TrialSearchState();
     const ctx=this.rationContext(now,true);
     if(!ctx||ctx.carried||ctx.bot._client?.state!=='play'||!this.stashMaterials?.hasCandidate(ctx.view,ctx.item,now))return;
     const source=this.stashMaterials.retrieval(ctx.view,ctx.item,now);
-    if(source)return '[本人补给] '+ctx.item+' '+source+' 远程取物耗魔力，到账后等自动进食。';
+    if(source)return '[本人补给] '+ctx.item+' '+source+' 用 mc_command 取个人箱，take 只开实体箱。远程耗魔力，到账后等自动进食。';
   }
   private rationLead(now:number){
     const ctx=this.rationContext(now);
@@ -322,7 +322,7 @@ protected readonly trialSearch = new TrialSearchState();
     const source=this.stashMaterials.retrieval(ctx.view,ctx.item,now);
     if(!source)return;
     this.rationTicket!.announced=true;
-    return '[本人补给] '+ctx.item+' '+source+' 远程取物消耗魔力，箱旁可省。仅取所需，常规食物到账后看自动进食回执，勿重复取或吃。';
+    return '[本人补给] '+ctx.item+' '+source+' 个人箱用 mc_command，take 只开实体箱。远程取物消耗魔力，箱旁可省。仅取所需，常规食物到账后看自动进食回执，勿重复取或吃。';
   }
   private onNutritionNeed(need:unknown,now=Date.now()){
     if(!record(need)||need.schema!=='agent-mc-nutrition-need/v1'||need.pendingMeal!==false||
@@ -1313,7 +1313,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         return carried&&!rows.some((r:{item:string;reserved:number})=>r.item===item&&r.reserved>0)?[{item,required:1,reserved:1,carried}]:[];
       });
       return [...rows,...extra];
-    },this.bridge?.bot);
+    },this.bridge?.bot,()=> 'reviewBulkTransfer' in this && typeof this.reviewBulkTransfer==='function'
+      ? this.reviewBulkTransfer() : []);
   }
   private readonly trialRetry=new TrialRetry();
   private retryTargets(){
@@ -1429,6 +1430,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
   }
   protected extensionCommandSubmitted(command:string){
     command=partyGuardKey(command);
+    if(/^\/mycli\s+(?:goto\b|locate\s+tp\b|guild\s+hall\b)/iu.test(command))
+      this.landings?.submitted?.(command,this.housingViewer?.());
     if(/^\/mycli\s+locate\s+list$/iu.test(command.trim())){
       const who=this.cooperationIdentity();
       if(who)this.locateRead={scope:who.scope,at:Date.now(),accounts:new Map()};
@@ -3688,9 +3691,27 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         this.merchantRead('guild.status');
     }else this.refreshSaleOnce(settling);
   }
+  private localRecoveryAdvice(report:Parameters<TacticalMinecraftWorld['onTaskReport']>[0]){
+    if(report.kind!=='blocked')return;
+    const step=report.steps?.find(s=>s.outcome==='fail');
+    if(!step?.skill)return;
+    // Use only a native type lookup failure plus the current verified roster.
+    // A translated block name, entity type or real player still takes precedence.
+    if(step.skill==='find'){
+      const name=/^不认识「([^「」\r\n]{1,64})」这种方块或实体/u.exec(step.why??'')?.[1];
+      if(name && this.isCompanionTarget?.(name))
+        return '[伙伴查找] 该目标在伙伴名册。先用 mc_companions list 核对当前位置和 companionId，再按需用 chat 或 follow。勿当玩家私聊，名册记录不代表已经会合。';
+      return;
+    }
+    const body=this.bridge?.bot?.entity as {isInWater?:boolean;onGround?:boolean;vehicle?:unknown}|undefined;
+    if(['goto','surface','swim','control'].includes(step.skill) && body?.isInWater===true
+        && body.onGround===false && !body.vehicle && !(this.bridge?.bot as {vehicle?:unknown}|undefined)?.vehicle)
+      return this.landings?.waterReturnHint?.(this.housingViewer?.());
+  }
   protected override onTaskReport(report:Parameters<TacticalMinecraftWorld['onTaskReport']>[0]):void {
     const denied=deniedStation(report);
-    super.onTaskReport(denied?{...report,text:stationAdvice+'\n'+report.text}:report);
+    const advice=denied?stationAdvice:this.localRecoveryAdvice(report);
+    super.onTaskReport(advice?{...report,text:advice+'\n'+report.text}:report);
     if(report.taskId!==undefined&&this.lastFinishedTask?.taskId===report.taskId&&this.lastFinishedTask.steps===report.steps
       && report.steps){
       this.recheckTradeProgress?.(report.steps,report.taskId);

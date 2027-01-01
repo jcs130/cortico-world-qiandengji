@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EventEnvelope } from 'agent-mc-world/client';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, currentSceneParts, formatSceneUpdate, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, passiveAmbient, scopedPlayerPresence, SYSTEM, takeNearbyGreeting } from '../src/observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentScene, currentSceneParts, sceneFooting, formatSceneUpdate, EVIDENCE, MEMORY, minecraftObservation, OBSERVATION, passiveAmbient, scopedPlayerPresence, SYSTEM, takeNearbyGreeting } from '../src/observation.ts';
 
 
 const now = '2026-11-30T06:00:00.000Z';
@@ -517,4 +517,24 @@ test('companion device clocks and distance jitter deduplicate without hiding LOS
   for (const x of [{lineOfSight:false},{dy:1},{uuid:'u2'},{entityId:31},{direction:'north'},{source:'chat'},{danger:true}])
     assert.ok(changed(5.98,x));
   assert.ok(formatSceneUpdate('w2',sample(5.98),before.next,2000));
+});
+
+test('only the current real level and a fresh contact sample populate scene metadata', () => {
+  const world = 'minecraft:world_new';
+  const at = 22_000;
+  const sample = { sampledAtMs: at, dimension: world, route: {
+    footing: { kind: 'fluid', block: 'water', grounded: false }, identity: 'private' } };
+  const input = { world: { key: world }, decisionStability: sample } as unknown as Parameters<typeof sceneFooting>[0];
+  const get = (from = at, to = at) => sceneFooting(input, world, from, to);
+  assert.deepEqual(get(), { sampledAtMs: at, kind: 'fluid', grounded: false });
+  assert.equal(get(at + 1, at + 1), undefined);
+  assert.equal(get(at, at + 1501), undefined);
+  assert.equal(get(at - 100, at - 1), undefined);
+  assert.equal(sceneFooting(input, 'minecraft:overworld', at, at), undefined);
+  sample.dimension = 'minecraft:overworld';
+  assert.equal(get(), undefined);
+  sample.dimension = world;
+  sample.route.footing.kind = 'unknown';
+  assert.equal(get(), undefined);
+  assert.equal(sceneFooting(null, world, at, at), undefined);
 });

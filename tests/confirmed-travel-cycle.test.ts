@@ -45,3 +45,33 @@ it.skipIf(!('ConfirmedTravelCycle' in sdk))('checks both action entry and final 
     expect(s.cycleIssue(cmd,view)).toBeNull();
   }finally{vi.useRealTimers();}
 });
+
+it('offers one local escape only for a recently executed, confirmed public teleport',()=>{
+  const s=new TravelLandings();
+  const wet={...view,at:[11,60,3]};
+  s.submitted('/mycli goto pier',view,500);
+  s.observe(receipt('pier',10),1500,view);
+  for(const different of [view,{...wet,at:[33,59,3]},{...wet,ownerUuid:'other'},{...wet,revision:9},
+    {...wet,worldKey:'minecraft:world_new'},{...wet,connection:11}]){
+    expect(s.waterReturnHint(different,2500)).toBeUndefined();
+  }
+  expect(s.waterReturnHint(wet,3000)).toContain('/mycli goto pier');
+  expect(s.waterReturnHint(wet,3100)).toBeUndefined();
+  s.submitted('/mycli goto pier',view,5000);
+  s.observe(receipt('pier',10),6000,view);
+  s.reset();
+  expect(s.waterReturnHint(wet,6100)).toBeUndefined();
+});
+it('does not turn a different trip, stale arrival, generic id or player chat into a command',()=>{
+  for(const test of ['quote','team','failed','expired','late','mismatch','missing','reconnect','new-order']){
+    const s=new TravelLandings();
+    const wet={...view,at:[11,60,3]};
+    if(test!=='missing')s.submitted(test==='team'?'/mycli locate tp traveller':'/mycli goto pier',view,5);
+    if(test==='failed')s.observe('MC_TRAVEL id=pier status=failed',10,view);
+    const id=test==='team'?'team':test==='mismatch'?'pier2':'pier';
+    s.observe((test==='quote'?'<somebody> ':'')+receipt(id,10),test==='late'?21_000:45,
+      test==='reconnect'?{...view,connection:3}:view);
+    if(test==='new-order')s.submitted('/mycli goto other',view,46);
+    expect(s.waterReturnHint(wet,test==='expired'?300_500:21_500),test).toBeUndefined();
+  }
+});
