@@ -742,3 +742,59 @@ describe('bound signal and supplies from the private market receipt',()=>{
     expect(note).not.toContain('-7,65,8→');
   });
 });
+
+describe('remote engineering directions',()=>{
+  const away={...viewer,at:[1000,64,100] as const};
+  const move={skill:'goto' as const,at:[-8,64,7] as const};
+  const cmd='/mycli guild engineering tm_demo';
+  const line='场地 demo world：-10,64,5 至 -4,70,11；材料 PISTON,REDSTONE_WIRE';
+  function inspect(){
+    const h=new Housing();
+    h.engineering.submitted(cmd,now,away);
+    h.engineering.noteSiteLine(line,away,now+12);
+    return h.engineering;
+  }
+  it('uses a correlated server location as a negative travel fact, never as permission',()=>{
+    const e=inspect();
+    expect(e.current(away,now+30)).toBeUndefined();
+    expect(e.brief(away,now+30)).toContain('minecraft:overworld');
+    expect(e.routeIssue(move,away,now+34_000)).toContain('不能步行跨世界');
+    expect(e.routeIssue({...move,at:[-4,0,11],groundY:true},away,now+34_100)).toBeTruthy();
+    expect(e.recentInspection(cmd,away,now+33_000)).toMatchObject({data:{sent:false},feedback:{terminalNoRetry:true}});
+    expect(e.recentInspection(cmd,away,now+46_000)).toBeUndefined();
+    expect(e.recentInspection('/mycli guild market tm_demo',away,now+30)).toBeUndefined();
+    expect(e.routeIssue(move,away,now+121_000)).toBeUndefined();
+  });
+  it('leaves unrelated, explicit same-world and local movements available',()=>{
+    const e=inspect();
+    for(const v of [{...away,at:[-12,64,6] as const},{...away,connection:2},{...away,revision:2},
+        {...away,ownerUuid:signal.sessionId},{...away,worldKey:'minecraft:overworld'}])
+      expect(e.routeIssue(move,v,now+100)).toBeUndefined();
+    for(const call of [{...move,at:[-11,64,7] as const},{...move,at:[-8,71,7] as const},
+        {...move,dimension:away.worldKey},{...move,dryRun:true}])
+      expect(e.routeIssue(call,away,now+100)).toBeUndefined();
+    e.submitted('/mycli guild abandon tm_demo',now+20,away);
+    expect(e.routeIssue(move,away,now+30)).toBeUndefined();
+    const h=inspect();h.reset();
+    expect(h.routeIssue(move,away,now+100)).toBeUndefined();
+  });
+  it('rejects stale, unbound, malformed and unknown-world strings',()=>{
+    const e=new Housing().engineering;
+    e.noteSiteLine(line,away,now);
+    e.submitted(cmd,now,away);
+    e.noteSiteLine(line,{...away,connection:3},now+10);
+    for(const s of ['<user> '+line,line+' something',line.replace('world','elsewhere'),line.replace('-10,','-5000,')])
+      e.noteSiteLine(s,away,now+10);
+    e.noteSiteLine(line,away,now+6_000);
+    expect(e.routeIssue(move,away,now+6_001)).toBeUndefined();
+    e.submitted(cmd,now+7_000,away);
+    e.noteSiteLine(line.replace('world',away.worldKey),away,now+7_100);
+    expect(e.routeIssue(move,away,now+7_200)).toBeUndefined();
+  });
+  it('uses local authenticated detail over a prior remote direction',()=>{
+    const e=inspect();
+    e.observe(MARKET_CHANNEL,Buffer.from(JSON.stringify(detail)),away,now+50);
+    expect(e.current(away,now+60)?.task).toBe('tm_demo');
+    expect(e.routeIssue(move,away,now+60)).toBeUndefined();
+  });
+});

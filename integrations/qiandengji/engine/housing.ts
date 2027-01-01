@@ -152,6 +152,38 @@ export type CircuitProbe = (area:{min:Point;max:Point;outputs:readonly Point[]})
 const distance2=(a:Point,b:Point)=>a.reduce((s,n,i)=>s+(n-b[i]!)**2,0);
 
 class EngineeringAccess {
+  // Engineering directions can point to a different Bukkit world. A line
+  // correlated to a read may rule out a walk. It can never grant a site.
+  private askedSite?:{task:string;viewer:Viewer;at:number};
+  private foreignSite?:{task:string;viewer:Viewer;at:number;world:string;min:Point;max:Point};
+  noteSiteLine(text:string,viewer:Viewer|undefined,now=Date.now()){
+    const asked=this.askedSite;
+    if(!asked||!viewer||!same(asked.viewer,viewer)||now<asked.at||now-asked.at>5_000||text.length>512)return;
+    const line=/^场地 [\w.-]{1,96} (world|minecraft:[\w.-]{1,96})[：:](-?\d{1,8},-?\d{1,4},-?\d{1,8}) 至 (-?\d{1,8},-?\d{1,4},-?\d{1,8})；材料 [A-Z0-9_]+(?:,[A-Z0-9_]+)*$/u.exec(text);
+    if(!line)return;
+    const min=corner(line[2]),max=corner(line[3]);
+    if(!min||!max||min.some((c,i)=>c>max[i]!||max[i]!-c>512))return;
+    this.askedSite=undefined;
+    const world=line[1]==='world'?'minecraft:overworld':line[1]!;
+    this.foreignSite=world===viewer.worldKey||world==='minecraft:overworld'&&viewer.worldKey==='world'
+      ?undefined:{task:asked.task,viewer:asked.viewer,at:now,world,min,max};
+  }
+  private foreign(viewer:Viewer|undefined,now:number){
+    const site=this.foreignSite;
+    return site&&viewer&&same(site.viewer,viewer)&&now>=site.at&&now-site.at<120_000?site:undefined;
+  }
+  private locationNote(site:{task:string;viewer:Viewer;world:string}){
+    return '工程 '+site.task+' 工地在 '+site.world+'，当前在 '+site.viewer.worldKey+'，坐标不通用。不能步行跨世界。先核实跨世界入口，抵达后查本人承包状态，或继续本地约定。';
+  }
+  routeIssue(step:SkillCall,viewer:Viewer|undefined,now=Date.now()){
+    if(step.skill!=='goto'||step.dimension||step.dryRun||!viewer?.at)return;
+    const site=this.foreign(viewer,now);
+    const at:unknown=step.at;
+    if(!site||!point(at)||Math.hypot(at[0]-viewer.at[0],at[2]-viewer.at[2])<64)return;
+    if(at.every((c,i)=>(i===1&&step.groundY)||(c>=site.min[i]!&&c<=site.max[i]!)))
+      return '未出发。'+this.locationNote(site)+'若确实要去本地同坐标，显式指定当前 dimension。';
+  }
+
   private site?:Project;
   private refreshable?:Project;
   private lastSwitchRead?:number;
@@ -400,6 +432,11 @@ class EngineeringAccess {
         ...(!miss?{redundantPoll:true as const,terminalNoRetry:true as const}:{})}};
   }
   recentInspection(command:string,viewer:Viewer|undefined,now=Date.now()){
+    const site=this.foreign(viewer,now);
+    if(site&&now-site.at<45_000&&command==='/mycli guild engineering '+site.task)
+      return {text:'刚已查过，未重发。'+this.locationNote(site),
+        data:{status:'recent_read',task:site.task,observedAt:site.at,sent:false},
+        feedback:{outcomeKind:'ok_reused' as const,code:'foreign_engineering_site',redundantPoll:true as const,terminalNoRetry:true as const}};
     const route=this.routeRead;
     // An actual detail packet ties this route to its owner, attempt and
     // plot. Don't suppress the first engineering read or refresh authority.
@@ -534,7 +571,7 @@ class EngineeringAccess {
        describeCircuit(r.sample)+'已通过的不用重做。最后一次施工会重置全部通断。');
   }
   private check?: {sample?:CircuitReading;at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
-  reset(){this.invalidate();this.lastDetailRead=undefined;this.stamp=undefined;this.entry=undefined;}
+  reset(){this.askedSite=undefined;this.foreignSite=undefined;this.invalidate();this.lastDetailRead=undefined;this.stamp=undefined;this.entry=undefined;}
   // Keep negative results across telemetry refreshes. This key cannot issue
   // building rights: current() and all write paths still require a fresh grant.
   materialNeeds(viewer:Viewer|undefined,now=Date.now()){
@@ -707,6 +744,11 @@ class EngineeringAccess {
       return '本次未重复验收。'+this.advice(now)+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
   }
   submitted(command:string,now=Date.now(),viewer?:Viewer){
+    if(/^\/mycli\s+guild\b/iu.test(command)){
+      const task=/^\/mycli\s+guild\s+engineering\s+([\w.-]{1,96})$/iu.exec(command)?.[1];
+      this.askedSite=task&&viewer&&uuid.test(viewer.ownerUuid)?{task,at:now,viewer:{...viewer}}:undefined;
+      if((task&&task!==this.foreignSite?.task)||/^\/mycli\s+guild\s+(?:abandon|claim|accept|cancel|submit|verify)\b/iu.test(command))this.foreignSite=undefined;
+    }
     if(/^\/mycli\s+guild\s+(?:market|engineering|verify|claim|accept|cancel|submit|abandon)\b/iu.test(command))this.switchRevision++;
     const project=this.context(viewer,now);
     if(project&&command==='/mycli guild engineering '+project.task)
@@ -745,6 +787,10 @@ class EngineeringAccess {
     if(d.type!=='MC_MARKET_BOARD'&&d.type!=='MC_MARKET_SURVEY'&&d.type!=='MC_MARKET_ASSESSMENT')this.awaiting=undefined;
     if(d.type==='MC_MARKET_DETAIL'){
       const next=Math.abs(now-Number(d.observedAt))<=30_000?siteGrant(d,viewer,now):undefined;
+      if(next){
+        this.askedSite=undefined;
+        this.foreignSite=undefined;
+      }
       const prior=this.evidenceContext(viewer,now);
       // Browsing other offers revokes permission but cannot undo a failed check.
       if(!next && prior && d.id!==prior.task){this.expireGrant();return;}
@@ -842,6 +888,8 @@ class EngineeringAccess {
     const p=this.current(viewer,now);
     const project=this.context(viewer,now);
     const advice=project&&(this.pending(now)?'验收已发送，等待原结果。':(this.advice(now)??"")+this.edgeHint(project,now)+this.entryHint(project)||undefined);
+    const remote=this.foreign(viewer,now);
+    if(!p&&remote)return '[工程定位] '+this.locationNote(remote);
     if(!p&&project)return '[工程验收] '+project.task+' 工地 ['+project.plot.min+']至['+project.plot.max+']。'+(advice??'仅定位。')+'施工前重查 /mycli guild market '+project.task+'。';
     // Keep fresh evidence ahead of the static bill of materials when the
     // consumer has a smaller scene budget than this server's checklist.

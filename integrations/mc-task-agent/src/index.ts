@@ -224,6 +224,7 @@ const definition = (hostBody?: HostBody) => ({
       lease: symbol;
       body: MinecraftAgentClient;
       scope: MinecraftScope;
+      nativeTransition?: { key: string | null; at: number };
       publicServerAddress: string | null;
       activeServerId?: string;
       configPath?: string;
@@ -256,6 +257,19 @@ const definition = (hostBody?: HostBody) => ({
     let active: ActiveBody | undefined;
     function observedScope(...args: Parameters<typeof nativeScope>): MinecraftScope {
       const scope = nativeScope(...args);
+      // Native world transitions arrive before the next decision snapshot.
+      // Never attach a cached scene, goal or notification to the wrong level.
+      // The transition itself and typed chat carry their own delivery identity.
+      const [base, facts, delivery] = args;
+      const boundary = !hostBody && active?.scope === base ? active.nativeTransition : undefined;
+      if (boundary && delivery == null) {
+        const sampled = facts?.decisionStability?.sampledAtMs ?? facts?.decision?.sampledAtMs;
+        const identityAt = Date.parse(facts?.world?.observedAt ?? '');
+        if (!scope.world || sampled == null || !Number.isFinite(sampled) || sampled < boundary.at) return base;
+        // A later authenticated world packet can also settle an unknown
+        // destination, including a new login after a short reconnect.
+        if (scope.world !== boundary.key && !(identityAt > boundary.at && identityAt <= sampled)) return base;
+      }
       // A trusted adapter can identify its level without a Java login packet.
       // Never derive an identity from message text or sender metadata.
       const key = args[1]?.world?.key;
@@ -395,7 +409,6 @@ const definition = (hostBody?: HostBody) => ({
       const nearbyGreetingsOffered = new Map<string, number>();
       const recentLessons = new Map<string, number>();
       let offeredChallenge: string | undefined;
-      let presenceTransition: { key: string | null; at: number } | undefined;
       const idleWake = new IdleReadinessWakePolicy({ initialIdleMs: 10_000, retryAfterCueMs: 20_000,
         recheckAfterRetryMs: 25_000, maxRechecks: 3 });
       // Older public SDKs only schedule cues. A newer SDK additionally
@@ -530,8 +543,8 @@ const definition = (hostBody?: HostBody) => ({
             recentLessons.clear();
             if (active) { active.publicQuietUntil = 0; active.chatEpoch = (active.chatEpoch ?? 0) + 1; }
             const at = Date.parse(event.ts);
-            if (Number.isFinite(at) && (!presenceTransition || at >= presenceTransition.at)) {
-              presenceTransition = { key: transition?.to ?? null, at };
+            if (active && Number.isFinite(at) && (!active.nativeTransition || at >= active.nativeTransition.at)) {
+              active.nativeTransition = { key: transition?.to ?? null, at };
             }
             transitionResample = undefined;
             pendingScene = undefined;
@@ -572,7 +585,7 @@ const definition = (hostBody?: HostBody) => ({
             const scope = observedScope(instanceScope, currentFacts,
               transition ? { key: transition.to, source: 'vanilla-respawn' } : undefined);
             const nowMs = Date.now();
-            const presence = scopedPlayerPresence(normalized, { scope, nowMs, transition: presenceTransition,
+            const presence = scopedPlayerPresence(normalized, { scope, nowMs, transition: active?.nativeTransition,
               sampledAtMs: currentFacts?.decisionStability?.sampledAtMs ?? currentFacts?.decision?.sampledAtMs });
             if (presence === 'drop') return;
             const greeting = presence && takeNearbyGreeting(presence, scope, nowMs, nearbyGreetingsOffered);
@@ -786,6 +799,7 @@ const definition = (hostBody?: HostBody) => ({
         const ready = status.connection?.ready === true;
         if (ready && !pendingScene) instance.notifyBodyPlan?.(status.facts);
         if (!ready) {
+          if (status.connection?.ready === false) instance.nativeTransition = undefined;
           observations.reset();
           pendingScene = undefined;
           lastScene = undefined;
