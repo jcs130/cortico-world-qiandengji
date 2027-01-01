@@ -528,6 +528,76 @@ for (const pack of ['none','qiandengji']) {
   });
 }
 
+test('cached facts cannot reopen the departed world between a native transition and a fresh scene', async t => {
+  const { world, host } = fixture(t);
+  const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
+  t.mock.method(MinecraftAgentClient.prototype, 'disconnect', async () => {});
+  const from = 'minecraft:overworld';
+  const to = 'minecraft:world_new';
+  const scene = `世界 ${to}（主世界类型，与 minecraft:overworld 坐标不通用）`;
+  const facts = (key: string, text: string, sampledAtMs = Date.now(), goal = '目标:#2 v1 登高[里程碑:0/2]'): WorldRequestFacts => ({
+    world: { schema: 'agent-mc-world-identity/v1', key, uuid: null, instanceId: null, dimensionType: 'overworld',
+      source: 'vanilla-respawn', revision: 1, observedAt: null },
+    decision: { sampledAtMs, state: {} }, text, snapshotTypes: [], parts: [{ key: 'place', text }, { key: 'goals', text: goal }],
+  });
+  let latest = facts(from, 'old world coordinates', Date.now(), '目标:#1 v1 旧世界任务[里程碑:0/1]');
+  t.mock.method(MinecraftAgentClient.prototype, 'status', () => ({ connection: { ready: true }, facts: latest }));
+  const push = t.mock.method(host, 'pushEvent');
+  const deferred = t.mock.method(host, 'pushDeferred');
+  await world.start(host);
+  try {
+    const body = connect.mock.calls[0].this as unknown as { journal: { run: string }; options: MinecraftClientOptions };
+    const observe = body.options.eventObservers![0];
+    const at = new Date().toISOString();
+    const event = { source: 'minecraft', protocol: 'agent-mc/v1', ts: at, run: body.journal.run, cursor: 42,
+      type: 'minecraft.event', text: 'native transition', origin: 'external', contextDelivery: 'deliver',
+      meta: { worldTransition: { from, to, dimensionType: 'minecraft:overworld' } } } as EventEnvelope;
+    observe(event, () => latest);
+    const receipt = { ...event, cursor: 43, text: 'receipt with old cached facts', meta: undefined };
+    const assertUnbound = () => {
+      const [e] = push.mock.calls.at(-1)!.arguments;
+      assert.equal(e.meta?.world, undefined);
+      assert.equal(e.meta?.contextScope, null);
+      assert.equal(e.text, '[Minecraft · Sandbox] receipt with old cached facts');
+      assert.equal(world.traceIdentity().serverScope, null);
+      assert.equal(world.handoffState().scope, null);
+      assert.doesNotMatch(JSON.stringify(world.handoffState()), /旧世界任务|old world coordinates/u);
+    };
+    observe(receipt, () => latest);
+    assertUnbound();
+    latest = facts(to, 'coordinates from a previous visit', Date.parse(at) - 1);
+    observe({ ...receipt, cursor: 44 }, () => latest);
+    assertUnbound();
+    assert.equal(await deferred.mock.calls.at(-1)!.arguments[0].render(), null);
+    latest = facts(to, scene);
+    observe({ ...receipt, cursor: 45 }, () => latest);
+    const [fresh] = push.mock.calls.at(-1)!.arguments;
+    assert.equal(fresh.meta?.world, to);
+    assert.equal(fresh.meta?.contextScope, world.traceIdentity().serverScope);
+    assert.equal(world.handoffState().scope, world.traceIdentity().serverScope);
+    assert.ok(world.handoffState().scope);
+    // Going back should invalidate the destination just as quickly.
+    const back = { ...event, cursor: 46, ts: new Date().toISOString(), meta: { worldTransition: { from: to, to: from, dimensionType: 'overworld' } } };
+    observe(back, () => latest);
+    observe({ ...receipt, cursor: 47 }, () => latest);
+    assertUnbound();
+    latest = facts(from, 'fresh on the original server');
+    observe({ ...receipt, cursor: 48 }, () => latest);
+    assert.equal(push.mock.calls.at(-1)!.arguments[0].meta?.world, from);
+    const unknown = { ...event, cursor: 49, ts: new Date().toISOString(), meta: { worldTransition: { from, to: null, dimensionType: null } } };
+    observe(unknown, () => latest);
+    observe({ ...receipt, cursor: 50 }, () => latest);
+    assertUnbound();
+    const later = Date.parse(unknown.ts) + 5;
+    latest = facts(to, scene, later);
+    latest.world = { ...latest.world!, source: 'vanilla-login', observedAt: new Date(later).toISOString() };
+    observe({ ...receipt, cursor: 51 }, () => latest);
+    assert.equal(push.mock.calls.at(-1)!.arguments[0].meta?.world, to);
+  } finally {
+    await world.stop();
+  }
+});
+
 test('a native transition delivers the destination key and retries its fresh scene once', async t => {
   const { world, host } = fixture(t);
   const connect = t.mock.method(MinecraftAgentClient.prototype, 'connect', async () => {});
