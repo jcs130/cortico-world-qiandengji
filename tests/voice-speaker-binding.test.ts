@@ -304,3 +304,26 @@ it('keeps receipts for late ASR only for audio captured before revocation, clear
     client.emit('end');expect(covered(now)).toBe(false);
   } finally {clock.mockRestore();table.close();}
 });
+
+it('links voice only with current server speaker evidence and never replaces the original projection identity',()=>{
+  const {table,send,bot,actor,live}=given();
+  const key='voice:companion:'+actor.uuid;
+  const meta={senderUuid:actor.uuid,speakerId:key,senderKind:'companion',channel:'nearby-voice',
+    source:'simple-voice-chat/asr',transcript:true,replyEligibility:'eligible',speaker:'Traveler'};
+  const check=(extra={})=>table.conversationIdentity(bot as unknown as MinecraftBot,key,{...meta,...extra});
+  expect(check()).toBeUndefined();
+  send();
+  expect(check()).toEqual({speakerId:'companion:'+binding.speakerUuid,identityEvidence:'server-companion'});
+  expect(meta.senderUuid).toBe(actor.uuid);
+  expect(check({speakerId:'companion:'+binding.speakerUuid})).toBeUndefined();
+  expect(check({replyEligibility:'bystander'})).toBeUndefined();
+  expect(check({senderKind:'player'})).toBeUndefined();
+  live.revision++;
+  expect(check()).toBeUndefined();
+  live.revision--;
+  send({channelId:'70000000-0000-4000-8000-000000000001',speakerUuid:'80000000-0000-4000-8000-000000000001'});
+  expect(check()).toBeUndefined();
+  live.now=36000;
+  expect(check()).toBeUndefined();
+  table.close();
+});

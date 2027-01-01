@@ -1925,14 +1925,18 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         args[3]={...options,meta:{...options.meta,serverQuery:display.data}};
       }
     }
-    // Legacy chat packets may have no player identity and no server attestation.
-    // Keep the alert as an unverified observation without elevating its command.
+    if (type==='minecraft.chat' && bot && options?.meta?.channel==='nearby-voice') {
+      const identity=this.voiceBindings?.conversationIdentity(bot,args[4],options.meta);
+      if (identity) args[3]={...options,meta:{...options.meta,...identity}};
+    }
     const body = options?.meta?.chatBody;
     if (type==='minecraft.chat'&&typeof body==='string'&&/共建|署名|验收通过/.test(body))this.coBuildHere()?.chat(options!.meta!,Date.now(),(name,id,[x,y,z])=>{
       const player=bot?.players?.[name], entity=player?.entity;
       const at=entity?.position;
       return !!at&&player?.uuid===id&&entity?.uuid===id&&entity.isValid!==false&&Math.hypot(at.x-x,at.y-y,at.z-z)<=16;
     });
+    // Legacy chat packets may have no player identity and no server attestation.
+    // Keep the alert as an unverified observation without elevating its command.
     if (type === 'minecraft.chat' && !args[4] && !options?.meta?.outgoing
       && options?.meta?.channel === 'public' && !options.meta.senderUuid && !options.meta.uname
       && typeof body === 'string' && text === '[MC] ' + body) {
