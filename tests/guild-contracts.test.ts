@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {submissionRef,GuildContracts, duplicateContractAdvice, guildDraft, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
+import {saleQuotaIssue,submissionRef,GuildContracts, duplicateContractAdvice, guildDraft, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
 import {RpgProgress,attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
@@ -868,4 +868,22 @@ it('only a fresh committed self admission may request a personal journal read an
   for(const sequence of [32,32,31])r.observe(admit({sequence}),'fixture',me,50000,undefined,key=>reads.push(key));
   expect(reads).toEqual(['contract:'+id+':'+run]);
   expect(r.deliveryDemand(me,world,50001)).toBeUndefined();
+});
+
+it('does not turn trade counts into profession credit or trial evidence',()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const legacy={text:'补足村庄收购单第三笔：已查试炼塔共享材料箱，准备换粮。',evidenceScope:'trial:'+'a'.repeat(64)};
+  const copy=structuredClone(legacy);
+  for(const text of ['核对村庄收购单第三笔的成交成果','补足村庄收购单第3笔','完成公会村庄收购单第四笔：卖小麦']){
+    const warning=engine.extensionGoalAdmission({text});
+    expect(warning).toContain('两种不同职业');
+    expect(warning).toContain('本人');
+  }
+  expect(engine.extensionGoalAdmission(legacy)).toContain('试炼');
+  expect(engine.extensionGoalRejection(legacy,'done',undefined,legacy.evidenceScope)).toContain('两种不同职业');
+  expect(legacy).toEqual(copy);
+  expect(saleQuotaIssue({...legacy,target:'vq_0011223344556677'})).toBeUndefined();
+  for(const text of ['卖出第三笔小麦','帮朋友做村庄收购单第三笔','自用村庄收购单第三笔',
+    '调查村庄收购单的第一笔','完成个人交易：已做了第三笔，核对收购单'])
+    expect(saleQuotaIssue({text})).toBeUndefined();
 });

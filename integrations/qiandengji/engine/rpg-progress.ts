@@ -182,8 +182,12 @@ function towerPractice(text:string){
 function towerLandmarkOnly(goal:Goal,title:string,claims:readonly string[]){
   if(goal.kind||goal.evidenceScope||goal.restartAttempt)return false;
   const route=[goal.target,title].join(' ');
-  if(!/返程|回程|回家|返回|回到|回营|落脚|路线|通路|路标/u.test(route))return false;
-  const rest=route.replace(/试炼塔(?:入口|门口)?方向|(?:从|由|自|经)试炼塔(?:入口|门口)/gu,'');
+  // A storage location is not participation. Erase only the literal object
+  // name, not another tower reference, a typed target or a progress claim.
+  const storage=/试炼塔(?:的)?(?:个人|共享|公共)?(?:储物|物资|补给|材料)?箱子?/gu;
+  const located=title.replace(storage,'储物箱');
+  if(located===title&&!/返程|回程|回家|返回|回到|回营|落脚|路线|通路|路标/u.test(route))return false;
+  const rest=[goal.target,located].join(' ').replace(/试炼塔(?:入口|门口)?方向|(?:从|由|自|经)试炼塔(?:入口|门口)/gu,'');
   if(/试炼塔|trial_tower/iu.test(rest))return false;
   const parts=[rest,...claims];
   for(const step of goal.plan?.steps??[]){

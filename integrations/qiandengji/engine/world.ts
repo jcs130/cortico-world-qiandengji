@@ -65,7 +65,7 @@ import { QiandengjiBridge } from './bridge.ts';
 import {publicDenial,sameBreak} from './public-structure.ts';
 import { NativeRpgState } from './native-rpg.ts';
 import {GuildEvidence} from './guild-evidence.ts';
-import {submissionRef, boundVillageSale, duplicateContractAdvice, guildContractGoal, guildDraft, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
+import {submissionRef, saleQuotaIssue, boundVillageSale, duplicateContractAdvice, guildContractGoal, guildDraft, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
 import {ChatPolicyState} from './chat-policy.ts';
 import { isProtectedCatch } from './catch-policy.ts';
 import { donationAvailable, donationInventory, donationHint, ordinaryStack } from './donation.ts';
@@ -975,7 +975,12 @@ protected readonly trialSearch = new TrialSearchState();
     const merchant=!Object.keys(args).length||typeof slot==='number'||resuming?this.merchantLead?.(Date.now())?.text:undefined;
     const review=current&&(resuming||current.status==='blocked')&&guildContractGoal(current)
       ?this.progressHere()?.settlementHint([current],Date.now()):undefined;
-    return [merchant,drafts,reminder,stale,receipt,restored,review].filter(Boolean).join('\n');
+    // Existing records can predate admission checks. Correct the premise on a
+    // read, including a suspended row, without rewriting its attempt identity.
+    const quotas=!Object.keys(args).length ? this.goalTable().list.filter(g=>saleQuotaIssue(g)) : [];
+    const invalid=quotas.length ? quotas.map(g=>'#'+g.slot).join('/')+' '+saleQuotaIssue(
+      quotas.find(g=>g.evidenceScope?.startsWith('trial:'))??quotas[0]!) : undefined;
+    return [invalid,merchant,drafts,reminder,stale,receipt,restored,review].filter(Boolean).join('\n');
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.villageOrders?.binding(goal,this.housingViewer(),Date.now())??this.progressHere()?.scope(goal,this.trialSearch.facts());
@@ -1181,7 +1186,7 @@ protected readonly trialSearch = new TrialSearchState();
   }
   protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[]){
     if(goal===this.contractResume&&this.villageOrders?.canReview(goal,this.housingViewer(),Date.now()))return null;
-    const conflict=villageReferenceIssue(goal)??this.villageOrders?.dispatchIssue(goal,this.housingViewer(),Date.now());
+    const conflict=saleQuotaIssue(goal)??villageReferenceIssue(goal)??this.villageOrders?.dispatchIssue(goal,this.housingViewer(),Date.now());
     if(conflict)return conflict;
     const owner=matchingContractSlot(goal,others);
     if(owner)return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+'，请核对后 revise，勿重复 add。';
@@ -1192,7 +1197,7 @@ protected readonly trialSearch = new TrialSearchState();
     return progress?progress.contractAdmission(goal,now,others):'未连接到原世界，无法核实本人在办委托。';
   }
   protected extensionGoalRejection(goal:ContractGoal,action:'milestone'|'done',milestone?:string,evidenceScope?:string,checkpoint?:GoalCheckpoint){
-    const conflict=villageReferenceIssue(goal);
+    const conflict=saleQuotaIssue(goal)??villageReferenceIssue(goal);
     if(conflict)return conflict;
     const now=Date.now();
     const delivery=this.villageOrders?.deliveryRejection(goal,this.housingViewer(),now,action,
