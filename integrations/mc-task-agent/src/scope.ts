@@ -91,10 +91,22 @@ export class ForegroundAdmission {
 export function contextScopeKey(scope: MinecraftScope): string | null {
   return scope.world ? createHash('sha256').update(JSON.stringify([scope.scope, scope.world])).digest('hex') : null;
 }
+// Optional SDK fact. Older SDKs and non-Java observations omit it.
+interface GoalContinuity {worldKey:string;focus:string;index:string;holds:readonly string[]}
+export function handoffGoals(facts:Facts): GoalContinuity | undefined {
+  if (!facts || !('goalContinuity' in facts)) return;
+  const card=facts.goalContinuity;
+  if (!card || typeof card!=='object'
+    || !('worldKey' in card) || typeof card.worldKey!=='string'
+    || !('focus' in card) || typeof card.focus!=='string'
+    || !('index' in card) || typeof card.index!=='string'
+    || !('holds' in card) || !Array.isArray(card.holds) || !card.holds.every(s=>typeof s==='string')) return;
+  return {worldKey:card.worldKey, focus:card.focus, index:card.index, holds:card.holds};
+}
 export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<string,string> | null,
-  work?: { id: string; goal: string; resume?: boolean }) {
+  work?: { id: string; goal: string; resume?: boolean }, continuity?: GoalContinuity) {
   const key = scope && parts && contextScopeKey(scope);
-  if (!key || !scope || !parts) return { scope: null, receipts: [], blockers: ['尚无当前世界的有效读数'], pending: [] };
+  if (!key || !scope || !parts || (continuity && continuity.worldKey!==scope.world)) return { scope: null, receipts: [], blockers: ['尚无当前世界的有效读数'], pending: [] };
   const select = (...values:(string | undefined)[]) => values.filter((v): v is string => !!v).map(v => v.slice(0,280));
   // Never truncate a ticket ID into a different (potentially valid) one.
   const ticket = work && (/^[A-Za-z0-9_.:-]{1,48}$/.test(work.id) ? 'id=' + work.id : 'mc_worker list核对原id');
@@ -102,10 +114,16 @@ export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<
     ? ' 同世界核对原单后mc_worker resume仅传id：' : ' 执行中，勿重开，尚未验收：') + work.goal).slice(0,84);
   const prefix = scopePrefix(scope);
   const heading = prefix.length <= 70 ? prefix : '[Minecraft · ' + scope.world?.slice(0,54) + ']';
+  // The scene string may start with a detour or a long movement trace. The
+  // SDK owns goal selection. An older SDK has only the plain text projection.
+  const current = continuity;
+  const limit = 420 - (pending?.length ?? 0);
+  const head = heading + ' ' + (current?.focus || parts.goals || '当前无已核实的登记目标');
+  const indexed = current?.index ? head + ' · ' + current.index : head;
   return {
-    scope: key, goal: (heading + ' ' + (parts.goals || '当前无已核实的登记目标')).slice(0,420 - (pending?.length ?? 0)),
+    scope: key, goal: (indexed.length<=limit ? indexed : head).slice(0,limit),
     receipts: select(parts.goalMaterials, parts.construction, parts.rpgProgress, parts.coBuild, parts.queue),
-    blockers: select(parts.lastObstacle),
+    blockers: select(...(current?.holds ?? []), parts.lastObstacle),
     pending: select(pending, parts.commitments),
   };
 }

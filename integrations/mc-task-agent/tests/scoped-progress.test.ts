@@ -69,3 +69,16 @@ test('handoff keeps the live material readout before older job wording and drops
   assert.deepEqual(currentHandoff(scope,parts).receipts,['torch 16/4 已够','survey']);
   assert.deepEqual(currentHandoff(undefined,parts).receipts,[]);
 });
+
+test('resumes a current step before travel logs, separating unresolved conditions from accepted work',()=>{
+  const scope={scope:'mc:client',scopeLabel:'Server',world:'minecraft:custom'};
+  const continuity={worldKey:scope.world,focus:'#4 v2 检查桥板缺口',index:'#4 v2当前 #5 v1阻',holds:['#5 v1 等候供料']};
+  const parts={goals:'沿河绕行'.repeat(160),commitments:'meet Alex',lastObstacle:'水深'};
+  const live=currentHandoff(scope,parts,undefined,continuity);
+  assert.match(live.goal!,/#4 v2 检查桥板缺口/);
+  assert.doesNotMatch(live.goal!,/沿河绕行/);
+  assert.deepEqual(live.blockers,['#5 v1 等候供料','水深']);
+  assert.deepEqual(live.pending,['meet Alex']);
+  assert.doesNotMatch(JSON.stringify(currentHandoff({...scope,world:'minecraft:overworld'},parts,undefined,continuity)),/桥板|供料|沿河绕行/);
+  assert.doesNotMatch(JSON.stringify(currentHandoff(scope,null,undefined,continuity)),/桥板|供料/);
+});

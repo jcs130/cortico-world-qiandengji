@@ -16,7 +16,7 @@ import { requestBodyState, hasStableToolState, noteRestriction, voiceRestriction
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
-import { switchReceipt, contextScopeKey, currentHandoff, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
+import { switchReceipt, contextScopeKey, currentHandoff, handoffGoals, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, isPassiveHudTimer, passiveAmbient, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { windowActionError, outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createRecovery } from './recovery.ts';
@@ -1120,7 +1120,7 @@ const definition = (hostBody?: HostBody) => ({
         const observed = status.facts?.experience?.observation?.at;
         const parts = sceneParts(status.facts, after)
           ?? (hostBody && work && observed && Date.parse(observed) >= after ? {} : null);
-        return currentHandoff(scope, parts, work);
+        return currentHandoff(scope, parts, work, handoffGoals(status.facts));
       },
       disclosureSceneHint: () => {
         const body: (MinecraftAgentClient & SceneHintSource) | undefined = active?.body;

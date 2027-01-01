@@ -271,6 +271,19 @@ export class PositionVoiceBindings {
     return binding.projection;
   }
 
+  /** Only a fresh, unambiguous server binding can link an ASR utterance
+   * to a companion. Keep senderKey/senderUuid as transport evidence. */
+  conversationIdentity(bot: Bot, senderKey: unknown, meta: Record<string,unknown>) {
+    const projection = uuid(meta.senderUuid);
+    if (bot !== this.bot || !projection || senderKey !== 'voice:companion:' + projection
+      || meta.senderKind !== 'companion' || meta.channel !== 'nearby-voice'
+      || meta.source !== 'simple-voice-chat/asr' || meta.transcript !== true || meta.outgoing
+      || meta.speakerId !== senderKey || meta.replyEligibility !== 'eligible') return;
+    const speaker = this.speakerForProjection(projection);
+    if (!speaker || !this.identity(bot,projection,() => typeof meta.speaker === 'string' ? meta.speaker : undefined)) return;
+    return {speakerId: 'companion:' + speaker, identityEvidence:'server-companion'};
+  }
+
   /** Only a unique, live, server-attested pair can join a projection to its native roster row. */
   speakerForProjection(entityUuid: unknown): string | undefined {
     const projection = uuid(entityUuid);
