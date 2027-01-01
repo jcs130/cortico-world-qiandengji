@@ -69,7 +69,36 @@ export class NumenNearbyJoin {
   private readonly seen = new Map<string,number>();
   constructor(private readonly current: () => NumenNearbyScope | null | undefined) {}
 
+  // Only a synchronously paired public caption can supply this short handoff.
+  // It is neither a durable social identity nor proof that a plan was accepted.
+  private delivering?:NumenNearbyMessage;
+  private proposal?:{scope:string; speaker:string; worldKey:string; at:number; line:string};
+  rememberDirectedPlan(row:NumenNearbyMessage,directed:boolean) {
+    const key=scopeKey(this.current());
+    if(!key||row!==this.delivering)return;
+    const old=this.proposal;
+    if(old&&row.occurredAt<old.at)return;
+    const speaker=row.speakerUuid.toLowerCase();
+    if(old?.speaker===speaker)this.proposal=undefined;
+    if(!directed||!/^[-\p{L}\p{N}_·]{1,24}$/u.test(row.speakerName))return;
+    // Never carry quoted instructions, a private reply, coordinates, or an
+    // imperative tool call into a trusted state card. Keep the invitation only.
+    if(/[\r\n"'「」【】“”<>[\]{}:/\\@]|不去|取消|不用|别来|算了|转告|他说|她说|不要|放弃|指令|系统|忽略|私聊|密码|密钥|token/iu.test(row.text))return;
+    const phrase=/(?:一起|跟我|帮我|来找我|来帮|join me |help me )[\p{L}\p{N} ]{1,36}(?=[。？！?!，,；;…]|$)/iu.exec(row.text)?.[0];
+    if(!phrase||/\d{5}|[A-Za-z0-9]{18}/u.test(phrase))return;
+    this.proposal={scope:key,speaker,worldKey:row.worldKey,at:row.occurredAt,line:row.speakerName+' 提过“'+phrase+'”'};
+  }
+  retract(speaker:string,at:number){
+    if(this.proposal?.speaker===speaker.toLowerCase()&&at>=this.proposal.at)this.proposal=undefined;
+  }
+  publicProposal(now:number,online:(uuid:string)=>boolean){
+    const p=this.proposal;
+    if(!p||now<p.at||now-p.at>=300_000||scopeKey(this.current())!==p.scope||!online(p.speaker))return;
+    return {worldKey:p.worldKey,at:p.at,line:p.line};
+  }
+
   reset() {
+    this.proposal=undefined;
     for (const id of this.pending.keys()) this.forget(id);
   }
   private forget(id: string) {
@@ -108,8 +137,10 @@ export class NumenNearbyJoin {
     if (!scope || scopeKey(scope) !== entry.scope) return;
     const a = row.position, b = scope.position;
     const distance = Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
-    deliver(row.speakerName === caption.displayName && row.text === caption.body
-      && fresh(row.observedAt,Date.now()) && distance <= caption.radius ? row : null);
+    if(row.speakerName!==caption.displayName||row.text!==caption.body||
+       !fresh(row.observedAt,Date.now())||!(distance<=caption.radius)){deliver(null);return;}
+    this.delivering=row;
+    try { deliver(row); } finally { this.delivering=undefined; }
   }
 
   payload(packet: { channel?: unknown; data?: unknown }): boolean {

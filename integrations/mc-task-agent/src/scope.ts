@@ -103,8 +103,19 @@ export function handoffGoals(facts:Facts): GoalContinuity | undefined {
     || !('holds' in card) || !Array.isArray(card.holds) || !card.holds.every(s=>typeof s==='string')) return;
   return {worldKey:card.worldKey, focus:card.focus, index:card.index, holds:card.holds};
 }
+// A server pack can supply a short, already paired public suggestion. It
+// never becomes a goal, player binding, accepted invitation or private quote.
+export function handoffProposal(facts:Facts,scope:MinecraftScope,now:number){
+  if(!facts||!('publicPeerProposal' in facts)||!scope.world)return;
+  const p=facts.publicPeerProposal;
+  if(!p||typeof p!=='object'||!('worldKey' in p)||p.worldKey!==scope.world||
+    !('at' in p)||typeof p.at!=='number'||!Number.isSafeInteger(p.at)||now<p.at||now-p.at>=300_000||
+    !('line' in p)||typeof p.line!=='string'||!/^[-\p{L}\p{N}_·]{1,24} 提过“[\p{L}\p{N} ]{2,48}”$/u.test(p.line))return;
+  return '附近旧提议（未确认，先核对最新约定）'+p.line;
+}
+
 export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<string,string> | null,
-  work?: { id: string; goal: string; resume?: boolean }, continuity?: GoalContinuity) {
+  work?: { id: string; goal: string; resume?: boolean }, continuity?: GoalContinuity, proposal?: string) {
   const key = scope && parts && contextScopeKey(scope);
   if (!key || !scope || !parts || (continuity && continuity.worldKey!==scope.world)) return { scope: null, receipts: [], blockers: ['尚无当前世界的有效读数'], pending: [] };
   const select = (...values:(string | undefined)[]) => values.filter((v): v is string => !!v).map(v => v.slice(0,280));
@@ -124,7 +135,7 @@ export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<
     scope: key, goal: (indexed.length<=limit ? indexed : head).slice(0,limit),
     receipts: select(parts.goalMaterials, parts.construction, parts.rpgProgress, parts.coBuild, parts.queue),
     blockers: select(...(current?.holds ?? []), parts.lastObstacle),
-    pending: select(pending, parts.commitments),
+    pending: select(pending, proposal, parts.commitments),
   };
 }
 
