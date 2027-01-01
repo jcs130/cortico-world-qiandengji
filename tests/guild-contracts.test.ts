@@ -903,3 +903,23 @@ it('a human target copied into a revision cannot turn a third sale into contract
   for (const text of ['核对村庄收购单第三笔的私人支出','核对村庄收购单，确认两种不同职业','完成个人交易第三笔','村庄收购单第三笔记'])
     expect(saleQuotaIssue({...legacy,text,target:'村庄收购单第三笔'})).toBeUndefined();
 });
+
+it('points a vetoed edit to the one bound order without reassigning the draft',()=>{
+  const p=Object.create(QiandengjiEngine.prototype);
+  const owner={slot:2,revision:9,text:'完成公会委托 tm_fixture 第二阶段',evidenceScope:'contract:'+'a'.repeat(64)};
+  const draft={slot:3,revision:17,text:'查阅施工说明',target:'minecraft:overworld'};
+  const change={...draft,text:'委托第二阶段缺供电',target:'tm_fixture 第二阶段'};
+  const before=JSON.stringify([owner,draft]);
+  const refs:unknown[]=[];
+  const denial=p.extensionGoalAdmission(change,[owner],draft.slot,(row:unknown)=>refs.push(row));
+  expect(refs).toHaveLength(1);
+  expect(refs[0]).toBe(owner);
+  expect(denial).toContain('原槽 #2 v9');
+  expect(denial).not.toContain('重复 add');
+  expect(p.extensionGoalAdmission(change,[owner])).toContain('重复 add');
+  expect(JSON.stringify([owner,draft])).toBe(before);
+  p.progressHere=()=>undefined;
+  p.extensionGoalAdmission(change,[owner,{...owner,slot:4}],3,(row:unknown)=>refs.push(row));
+  p.extensionGoalAdmission({...change,target:'tm_different'},[owner],3,(row:unknown)=>refs.push(row));
+  expect(refs).toHaveLength(1);
+});
