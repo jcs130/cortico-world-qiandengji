@@ -256,3 +256,24 @@ it('publishes only terminal page rows, preserving the original clock and exact g
     expect(engine.extensionMaterialStock()).toEqual([]);
   } finally { engine.serverQueries.reset('done'); clock.mockRestore(); dispose(); }
 });
+
+it('checks an unqualified store on submission and dispatch without reserving the amounts in a plan',()=>{
+  const engine=new QiandengjiEngine({ cfg:structuredClone(MINECRAFT_DEFAULTS) }) as any;
+  const scope=[{slot:3,item:'stick',carried:4},{slot:3,item:'redstone',carried:8}];
+  const review=vi.fn(()=>scope);
+  engine.reservedGoalMaterials=()=>[];
+  engine.reviewBulkTransfer=review;
+  expect(engine.extensionCommandAdmission(store)).toMatch(/未发送.*#3.*stick×4.*redstone×8.*--keep/);
+  expect(engine.extensionAdmission([{skill:'server_travel',command:'/AGENTFRIEND:MYCLI 背包 STORE --json'}])).toContain('未发送');
+  expect(review).toHaveBeenCalledTimes(2);
+  for(const suffix of [' --dry-run --json',' --help',' --keep minecraft:dirt=0',' --keep minecraft:stick=1 --json']) {
+    expect(engine.extensionCommandAdmission(store+suffix)).toBeNull();
+  }
+  expect(engine.extensionCommandAdmission('/mycli arena stash put stick 1')).toBeNull();
+  expect(engine.extensionCommandAdmission('/mycli arena stash take 2 1')).toBeNull();
+  expect(review).toHaveBeenCalledTimes(2);
+  scope.splice(0);
+  expect(engine.extensionCommandAdmission(store)).toBeNull();
+  engine.reviewBulkTransfer=undefined;
+  expect(engine.extensionCommandAdmission(store)).toBeNull();
+});

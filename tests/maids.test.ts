@@ -1535,3 +1535,23 @@ it('accepts a redundant chat verb while preserving receipt reads, strict validat
   await call({action:'chat',companionId:id,text:'同行吗？',requestId:'ask-1'});
   expect(chat).toHaveBeenCalledTimes(1);
 });
+
+it('routes a native type lookup failure for a known companion without guessing arrival or sending a message',()=>{
+  const {engine,enqueue}=workshopEngine(async()=>{throw Error('unexpected read')});
+  const chat=vi.fn(),bot={players:{},chat,registry:{entitiesByName:{wolf:{}}}};
+  Object.assign(engine,{bridge:{connected:true,bot},maids:{addresses:()=>[{name:'Ally',maidId:id},{name:'wolf',maidId:id}]},
+    extensionPositionVoiceIdentity:()=>undefined});
+  const hint=(target:string,kind='blocked',skill='find')=>
+    (engine as unknown as {localRecoveryAdvice(e:unknown):string|undefined}).localRecoveryAdvice(
+      {kind,steps:[{skill,outcome:'fail',why:'不认识「'+target+'」这种方块或实体；检查输入'}]});
+  expect(hint('Ally')).toContain('mc_companions list');
+  expect(hint('Ally')).toContain('不代表已经会合');
+  expect(hint('Ally','done')).toBeUndefined();
+  expect(hint('Ally','blocked','attack')).toBeUndefined();
+  expect(hint('wolf')).toBeUndefined();
+  expect(hint('Unknown')).toBeUndefined();
+  Object.assign(bot.players,{Ally:{uuid:owner}});
+  expect(hint('Ally')).toBeUndefined();
+  expect(chat).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+});

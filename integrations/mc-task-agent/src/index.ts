@@ -17,7 +17,7 @@ import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiand
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { switchReceipt, contextScopeKey, currentHandoff, handoffGoals, handoffProposal, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
-import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, EVIDENCE, formatSceneUpdate, isPassiveHudTimer, passiveAmbient, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
+import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, sceneFooting, EVIDENCE, formatSceneUpdate, isPassiveHudTimer, passiveAmbient, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { windowActionError, outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createRecovery } from './recovery.ts';
 import { practiceOptions, practiceTool } from './practice.ts';
@@ -386,6 +386,8 @@ const definition = (hostBody?: HostBody) => ({
             if (!update) return null;
             lastScene = update.next;
             const commentaryText = commentarySceneText(scope, rawParts);
+            const footing = sceneFooting(status.facts, key, ticket.after, renderNow);
+            if (footing) Object.assign(meta, { footing, bodyRun: body.journal.run });
             Object.assign(meta, scope, { contextScope: contextScopeKey(scope), ...(commentaryText ? { commentary: { text: commentaryText } } : {}) });
             if (commentaryText) lastCommentarySnapAt = renderNow;
             return `${scopePrefix(scope)} ${update.header}\n${update.text}`;

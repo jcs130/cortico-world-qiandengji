@@ -13,7 +13,8 @@ const plainId = (id: string) => id.replace(/^minecraft:/, '');
 
 // InventoryBatch.options: --keep is a selection, not a blanket exception.
 // Unlisted types stay untouched. The default store offers e.g. every eligible log.
-export function storeAdmission(command: string, reservations: () => readonly Reservation[], bot?: Bot | null): string | null {
+export function storeAdmission(command: string, reservations: () => readonly Reservation[], bot?: Bot | null,
+  review?:()=>readonly {item:string;slot:number;carried:number}[]): string | null {
   const line = command.trim();
   const transfer = put.exec(line);
   if (transfer) {
@@ -48,7 +49,16 @@ export function storeAdmission(command: string, reservations: () => readonly Res
   }
   const risk = reservations().filter(({item, reserved}) => reserved > 0
     && (!keep.size || (keep.get(plainId(item)) ?? Infinity) < reserved));
-  if (!risk.length) return null;
+  if (!risk.length) {
+    // The default sweeps unlisted items. Only a deliberate selection can
+    // override a possible use. Measured reservations above always win.
+    if (keep.size) return null;
+    const mentions=review?.();
+    if (!mentions?.length) return null;
+    const named=mentions.slice(0,5).map(r=>'#'+r.slot+' '+r.item+'×'+r.carried).join('、');
+    return '未发送整包存箱。未完步骤提到随身 '+named+'，数量是现有库存，用量待核。'
+      +'查 storage.store.preview 后仅选余料：/mycli inventory store --keep minecraft:<物品>=<保留量> --dry-run --json，核对后去掉 --dry-run。未列种类不动。';
+  }
   const needed = risk.slice(0, 6).map(r => `${plainId(r.item)}×${r.reserved}`).join('、');
   return `未发送批量存箱。当前目标需随身保留 ${needed}，本次可能存走这些材料。`
     + '先查 storage.store.preview。只存指定余料可用 /mycli inventory store --keep minecraft:<物品>=<保留量> --dry-run --json，'

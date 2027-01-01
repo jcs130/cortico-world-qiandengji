@@ -384,6 +384,19 @@ export interface SceneAnchor {
   parts: Record<string, string>;
 }
 
+/** Physical evidence for other worlds. No new model-visible snapshot text.
+ * A delayed scene removal may have neither a fresh body nor a matching level. */
+export function sceneFooting(facts: WorldRequestFacts | null | undefined, world: string, minSampleMs: number, now: number) {
+  const sample = facts?.decisionStability;
+  const footing = sample?.route?.footing;
+  if (!sample || !footing || !world || sample.dimension !== world || facts?.world?.key !== world
+      || !Number.isFinite(sample.sampledAtMs) || !Number.isFinite(now) || !Number.isFinite(minSampleMs)
+      || sample.sampledAtMs < Math.max(minSampleMs, now - 1500) || sample.sampledAtMs > now
+      || !['air', 'fluid', 'support'].includes(footing.kind)
+      || !(footing.grounded === null || typeof footing.grounded === 'boolean')) return;
+  return { sampledAtMs: sample.sampledAtMs, kind: footing.kind, grounded: footing.grounded };
+}
+
 export function currentSceneParts(facts: WorldRequestFacts | null, after: number): Record<string, string> | null {
   const sampledAt = facts?.decisionStability?.sampledAtMs ?? facts?.decision?.sampledAtMs;
   if (sampledAt === undefined || !Number.isFinite(sampledAt) || sampledAt < after) return null;

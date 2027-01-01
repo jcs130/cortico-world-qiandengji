@@ -232,10 +232,34 @@ function offerListing(text:string,occupied:boolean) {
     listing:{id:id!,digest:createHash('sha256').update(text).digest('hex')}}};
 }
 
-export function systemStateView(text:string, delivery?:{readiness:unknown;now:number}, sampledAt?:string): {key?:string;text:string;recap?:string;
+// Only project exact system advisories with a capture time and a live,
+// same-connection delivery. An ETA is neither a disconnect nor a restart.
+// The host scopes the key to one delivery batch, body, realm and dimension.
+function maintenanceView(text:string,now:number,sample:string) {
+  if(!text.startsWith('[MC 系统] [维护')) return;
+  const at=Date.parse(sample);
+  if (!Number.isFinite(at) || !Number.isFinite(now) || at>now) return;
+  const key='server:maintenance';
+  if(text==='[MC 系统] [维护取消] 本次重启已取消；请等待新的维护通知。'){
+    if(now-at>=600_000) return;
+    return {key,at,text:'[MC 系统] [维护取消] 本次重启已取消，旧倒计时失效。安全后按现场续原目标，后续以新公告为准。'};
+  }
+  const m=/^\[MC 系统\] \[维护预告\] ([1-9]\d?)(分钟|秒)后更新重启至 (\d{1,4}(?:\.\d{1,4}){2,3})。请回到安全处，结束当前操作，暂勿开启新副本。$/u.exec(text);
+  if(!m) return;
+  const elapsed=now-at>=Number(m[1])*(m[2]==='秒'?1000:60_000);
+  const status=elapsed?'预告时间已过，重启未确认，查最新公告。':'';
+  return {key,at,text:'[MC 系统] [维护预告] 公告时预计'+m[1]+m[2]+'后更新重启至 '+m[3]+'。'+status+
+    '回安全处收尾，暂勿开启新副本。临时通知，勿抄入长期记忆。'};
+}
+
+export function systemStateView(text:string, delivery?:{readiness:unknown;now:number}, sampledAt?:string): {key?:string;at?:number;text:string;recap?:string;
     series?:{group:string;header:string;row:string;repeated?:string;
       listing?:{id:string;digest:string};
       index?:{label:string;lookup:string;id:string;bucket:string}}} | null {
+  if (delivery && sampledAt) {
+    const notice=maintenanceView(text,delivery.now,sampledAt);
+    if (notice) return notice;
+  }
   if (sampledAt && text.startsWith('[MC 系统] MC_STASH ')) return sampledStashSlot(text,sampledAt)??null;
   const occupied=!!delivery && guildOccupied(delivery.readiness,delivery.now);
   if(occupied) {

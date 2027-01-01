@@ -35,7 +35,33 @@ export class TravelLandings {
   private readonly recent = new Map<string, { dimension: string; point: Point; time: number }>();
   private readonly cycle = Cycle ? new Cycle() : undefined;
   private last?:Point;
-  reset() { this.recent.clear(); this.cycle?.clear(); this.last=undefined; }
+  private requested?: { id:string; scope:string; time:number };
+  private localReturn?: { id:string; scope:string; time:number; point:Point };
+  reset() {
+    this.recent.clear(); this.cycle?.clear(); this.last=undefined;
+    this.requested=undefined; this.localReturn=undefined;
+  }
+
+  // Server arrival ids are not a command catalogue. Some arrivals report
+  // a category (e.g. team) rather than a valid public destination.
+  submitted(command:string, view?:View, now=Date.now()) {
+    if(!/^\/mycli\s+(?:goto\b|locate\s+tp\b|guild\s+hall\b)/iu.test(command.trim()))return;
+    this.localReturn=undefined;
+    const id=/^\/mycli\s+goto\s+([a-z][a-z0-9_-]{0,47})$/iu.exec(command.trim())?.[1];
+    this.requested=id && view?.ownerUuid ? {id,scope:scope(view),time:now} : undefined;
+  }
+
+  /** Optional, one-shot escape lead. Does not send a command or spend mana. */
+  waterReturnHint(view:View|undefined, now=Date.now()):string|undefined {
+    const proof=this.localReturn;
+    if(!proof || !view?.at || view.at.length!==3 || !view.at.every(Number.isFinite)
+        || scope(view)!==proof.scope || now<proof.time || now-proof.time>=300_000
+        || view.at[1]>=proof.point[1] || Math.hypot(...proof.point.map((v,i)=>v-view.at![i]))>14)return;
+    this.localReturn=undefined;
+    const command='/mycli goto '+proof.id;
+    if(this.cycleIssue(command,view,now))return;
+    return '[落水回程] 刚才 '+command+' 到过 ['+proof.point.join(', ')+']。若低岸走不通，可核实魔力后尝试返回，未代发。以脚下干地站稳为准。';
+  }
 
   cycleIssue(command:string,view:View|undefined,now=Date.now()) {
     const id=/^\/mycli\s+goto\s+([a-z][a-z0-9_-]{0,47})$/iu.exec(command.trim())?.[1].toLowerCase();
@@ -47,12 +73,21 @@ export class TravelLandings {
 
   observe(text: string, now = Date.now(), view?:View) {
     const m = /^MC_TRAVEL id=([^\s=]{1,80}) mana=\d+ dimension=([a-z0-9_.:/-]+) x=(-?\d{1,8}) y=(-?\d{1,5}) z=(-?\d{1,8})$/u.exec(text);
-    if (!m) return;
+    if (!m) {
+      if(/^MC_TRAVEL\s+.*\bstatus=(?:failed|cancelled|denied|rejected)\b/u.test(text))this.requested=undefined;
+      return;
+    }
     const [, id, dimension, x, y, z] = m;
+    const request=this.requested;
+    this.requested=undefined;
+    this.localReturn=undefined;
     // Only authenticated, completed arrivals count. Pending, failed,
     // ordinary chat, and admission calls never arm or extend the limit.
     if(view?.ownerUuid && dimension===view.worldKey && /^[a-z][a-z0-9_-]{0,47}$/iu.test(id)){
       this.last=[+x,+y,+z];
+      if(request && request.id===id && request.scope===scope(view) && now>=request.time && now-request.time<20_000){
+        this.localReturn={id,scope:request.scope,time:now,point:this.last};
+      }
       this.cycle?.arrived(scope(view),id.toLowerCase(),now);
     } else {this.last=undefined;this.cycle?.clear();}
     this.recent.delete(id);
