@@ -3025,6 +3025,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
             at:proof.at,amount:proof.amount,steps:goal.plan.steps.map(step=>step.state)}}},'server-extension');
   }
   protected override extensionServerFeedback(text: string): void {
+    if(text.startsWith('场地 '))this.housing?.engineering?.noteSiteLine?.(text,this.housingViewer?.());
     if(text.startsWith('MC_CLI_HELP ')){
       this.repairStock('help',text);
       this.repairStock('help',text,'ration');
@@ -3728,6 +3729,10 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
   }
   protected override extensionAdmission(steps: readonly SkillCall[]) {
     for (const [index, step] of steps.entries()) {
+      if(index===0&&step.skill==='goto'){
+        const issue=this.housing?.engineering?.routeIssue?.(step,this.housingViewer?.());
+        if(issue)return issue;
+      }
       if(step.skill==='follow'||step.skill==='goto_player'){
         // Do not turn a display name into a player meeting or interrupt the
         // active task. A real player or a registered entity type may share it.
