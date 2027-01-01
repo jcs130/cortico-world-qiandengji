@@ -519,8 +519,9 @@ protected readonly trialSearch = new TrialSearchState();
       if(ref)return {...result,text:'最近同场参考点 '+ref.world+' ['+ref.at.join(',')+']，入口和进度另核。\n'+result.text};
     }
     if(!result.failed&&result.data?.phase==='replied'&&args.query==='housing.status'){
-      const home=this.housing.brief(this.housingViewer());
-      if(home)return {...result,text:home+'\n'+result.text};
+      const viewer=this.housingViewer(),now=Date.now();
+      const context=[this.housing.engineering?.homeContext?.(viewer,now),this.housing.brief(viewer,now)].filter(Boolean);
+      if(context.length)return {...result,text:[...context,result.text].join('\n')};
     }
     if(result.failed||result.data?.phase!=='replied'||!(args.query==='guild.exam.status'||
       (args.query==='guild.exam.info'&&Array.isArray(args.arguments)&&args.arguments[0]==='shelter_basic')))return result;
@@ -1215,7 +1216,8 @@ protected readonly trialSearch = new TrialSearchState();
   private adventureGatherings?: AdventureGatherings;
   private readonly guildEvidence = new GuildEvidence();
   protected override extensionMemoryConflict(args: Record<string,unknown>) {
-    return this.guildEvidence?.conflict(args) ?? housingLessonIssue(args);
+    return this.guildEvidence?.conflict(args) ?? housingLessonIssue(args) ??
+      this.housing?.engineering?.homeConflict?.(args,this.housingViewer(),Date.now()) ?? null;
   }
   protected readonly occupiedSites = new OccupiedSiteTracker();
 protected readonly observedCommands = new ObservedCommandCatalog();

@@ -17,6 +17,50 @@ function read(h:Housing,d:unknown=detail,channel=MARKET_CHANNEL){
   h.engineering.observe(channel,Buffer.from(JSON.stringify(d)),viewer,now);
 }
 describe('contractor-only site access',()=>{
+  it('diagnoses the exact rejected step against the stage material list without granting or changing it',()=>{
+    const h=new Housing();
+    const project={...detail,steps:[{...stage,area:{...stage.area,materials:['PISTON','STONE_BRICKS']}}]};
+    read(h,project);
+    const wrong:SkillCall={skill:'build',material:'stone_brick',anchors:[[-5,65,6],[-4,65,6]]};
+    const steps=[{...b,material:'redstone'},wrong,b];
+    const orig=structuredClone(steps);
+    const msg=admit(h,steps);
+    expect(msg).toContain('第 2 步');
+    expect(msg).toContain('stone_brick 不在');
+    expect(msg).toContain('material:"stone_bricks"');
+    expect(msg).toContain('整批未执行');
+    expect(msg).not.toContain('housing.status');
+    expect(steps).toEqual(orig);
+    expect(admit(h,[{...wrong,material:'minecraft:stone_bricks'}])).toBeNull();
+    expect(admit(h,[{...wrong,material:'gold_block'}])).not.toContain('material:"');
+    expect(admit(h,[{...wrong,anchors:[[-8,65,12]]}])).toContain('越界');
+    expect(admit(h,[wrong],viewer,now+90_000)).toContain('guild market tm_demo');
+    expect(admit(h,[wrong],{...viewer,revision:2})).not.toContain('stone_bricks');
+    expect(admit(h,[wrong],viewer,now+600_000)).not.toContain('stone_bricks');
+  });
+  it('distinguishes residential and active project evidence without using either as a universal permission',()=>{
+    const h=new Housing();
+    const args={action:'remember',summary:'工地地权不在授权范围',content:
+      'housing.status 显示本人地块只到 [4,68,5]，工地坐标 (-10,64,5)~(-4,70,11) 不在授权范围。'};
+    const claims=(extra={},time=now,v=viewer)=>h.engineering.homeConflict({...args,...extra},v,time);
+    expect(h.engineering.homeContext(viewer,now)).toBeUndefined();
+    expect(claims()).toBeNull();
+    read(h);
+    expect(h.engineering.homeContext(viewer,now)).toContain('本人承包');
+    expect(claims()).toContain('独立');
+    expect(claims({action:'revise'})).toContain('tm_demo');
+    expect(claims({action:'search'})).toBeNull();
+    expect(claims({content:'housing.status 列出的工地坐标 (-10,64,5)~(-4,70,111) 不在授权范围。'})).toBeNull();
+    expect(claims({content:'住宅与工地分开，住宅界外不能推断 tm_demo 工地没有授权。'})).toBeNull();
+    expect(claims({content:'housing.status 只查住宅。tm_demo 的工地服务端明确拒绝放置。'})).toBeNull();
+    expect(claims({},now+90_000)).toBeNull();
+    expect(h.engineering.homeContext(viewer,now+90_000)).toContain('刷新');
+    expect(h.engineering.homeContext(viewer,now+600_000)).toBeUndefined();
+    for (const change of [{ownerUuid:signal.sessionId},{worldKey:'minecraft:other'},{connection:2},{revision:2}]) {
+      expect(claims({},now,{...viewer,...change})).toBeNull();
+      expect(h.engineering.homeContext({...viewer,...change},now)).toBeUndefined();
+    }
+  });
   it('checks all placement destinations, never grants a residence or project chest',()=>{
     const h=new Housing();
     expect(admit(h)).toContain('guild market');
