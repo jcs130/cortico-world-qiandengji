@@ -304,3 +304,43 @@ it('accepts only an ordinary in-stock same-world native quote, never the shop or
   m.observe(make({}),view,order,now);
   expect(m.advise(view,order,now,bag,[]).next).toMatchObject({item:'wheat',need:15});
 });
+
+it('uses one allowed owner detail request for a blocked slot and only resumes into review',async()=>{
+  const {engine,bot}=engineWithGoal();
+  const id='vq_0123456789abcdef';
+  const card={id,location:{world},type:'gather',target:'minecraft:bread',quantity:2,progress:0,
+    deadlineAt:now+600_000,status:'accepted'};
+  const feedback=(detail:object)=>engine.extensionServerFeedback('MC_VILLAGE_GUILD '+JSON.stringify({
+    schemaVersion:1,source:'villager_quests',observedAt:Date.now(),...detail}));
+  const goal={slot:2,revision:3,at:now-2000,day:null,realTime:new Date(now-2000).toISOString(),status:'blocked',
+    text:'完成村民委托 '+id+'，交付面包',target:id,evidenceScope:undefined,blockerReason:'待核',
+    plan:{steps:[{do:'交付面包',judgment:'交付足额',state:'pending',blocker:{reason:'待核',blockedAt:now-100}}]}};
+  const table={list:[goal]};
+  engine.goals=engine.goalTable=()=>table;
+  engine.bridge.connectionState={ready:true};
+  bot.chat=vi.fn();
+  feedback({action:'accept',status:'accepted',card});
+  goal.evidenceScope=engine.extensionGoalScope(goal);
+  expect(goal.evidenceScope).toBeTruthy();
+  engine.villageOrders.reset();
+  engine.canReadAtSpawn=()=>false;
+  engine.readVillageOnEntry(bot,view);
+  expect(bot.chat).not.toHaveBeenCalled();
+  engine.villageOrders.reset();
+  engine.canReadAtSpawn=()=>true;
+  for(let i=0;i<3;i++)engine.readVillageOnEntry(bot,view);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(bot.chat.mock.calls).toEqual([['/mycli guild village info '+id]]);
+  feedback({action:'info',status:'observed',card:{...card,progress:2,status:'completed'}});
+  expect(engine.extensionGoalAdmission(goal,[],2)).toContain('勿再出发');
+  expect(engine.extensionGoalRejection(goal,'done')).toBeNull();
+  expect(goal.status).toBe('blocked');
+  if('goalConflict' in engine){
+    expect(engine.setGoal({resume:2})).toContain('已恢复');
+    expect(goal.status).toBe('active');
+    expect(goal.plan.steps[0].state).toBe('pending');
+    expect(engine.setGoal({done:2})).toContain('还不能结案');
+    expect(engine.extensionGoalAdmission(goal,[],2)).toContain('勿再出发');
+  }
+  expect(bot.chat).toHaveBeenCalledTimes(1);
+});

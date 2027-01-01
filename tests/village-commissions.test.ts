@@ -314,3 +314,81 @@ it('does not turn public, mismatched or old protocol rows into travel instructio
   v.observe(line(4000,status([])),wall,4000);
   expect(v.hint(far,4500)??'').not.toContain('within');
 });
+
+const recheckCard={action:'info',status:'observed',card:done.card};
+function restore(){
+  const v=new VillageCommissions();
+  v.observe(line(1000,{card:bread}),view,1000);
+  const saved={...sendBread,slot:3,revision:7,status:'blocked',evidenceScope:v.binding(sendBread,view,1100)!};
+  v.reset();
+  const read=v.detailRead([saved],view,2000)!;
+  return {v,saved,read};
+}
+
+it('rechecks only the pre-bound delivery after reconnect, never inferring its time or rewards',()=>{
+  const {v,saved,read}=restore();
+  expect(read.command).toBe('/mycli guild village info '+order.id);
+  expect(v.detailRead([saved],view,2001)).toBeUndefined();
+  v.observe(line(2001,recheckCard),view,2002,()=>[saved]);
+  expect(v.deliveryRejection(saved,view,2003,'done')).toBeTruthy();
+  expect(read.begin([saved],view,2010)).toBe(true);
+  expect(read.begin([saved],view,2011)).toBe(false);
+  v.observe(line(2012,status([])),view,2012);
+  expect(v.deliveryRejection(saved,view,2013,'done')).toBeTruthy();
+  v.observe(line(2014,recheckCard),view,2900,()=>[saved]);
+  expect(v.canReview(saved,view,3000)).toBe(true);
+  expect(v.hint(view,3000,[saved])).toMatch(/本人已交付 3\/3.*#3.*resume.*回查时间不是交付时间/);
+  expect(v.deliveryRejection(saved,view,3000,'done')).toBeNull();
+  expect(v.deliveryRejection(saved,view,3000,'milestone','交付并领奖')).toBeTruthy();
+  expect(v.dispatchIssue(saved,view,3000)).toContain('勿再出发');
+  expect(v.admission(deliver,view,3000)).toBeTruthy();
+  expect(v.binding(sendBread,view,3000)).toBeUndefined();
+  for(const change of [{slot:7},{revision:8},{at:1051},{target:different},{evidenceScope:'village:other'}])
+    expect(v.deliveryRejection({...saved,...change},view,3000,'done')).toBeTruthy();
+  expect(v.deliveryRejection(saved,view,950_000,'done')).toBeNull();
+  expect(v.deliveryRejection(saved,view,5_000_001,'done')).toBeTruthy();
+  v.reset();
+  expect(v.deliveryRejection(saved,view,3100,'done')).toBeTruthy();
+});
+it('requires a live matching scoped read, exact owner, realm, slot and complete card',()=>{
+  for(const change of [{id:different},{subjectUuid:'other'},{type:'visit'},{status:'accepted'},
+      {location:{world:'other'}},{quantity:5,progress:5},{progress:2},{progress:4},{deadlineAt:100_000},
+      {target:'minecraft:stick'},{target:undefined}]){
+    const {v,saved,read}=restore();
+    expect(read.begin([saved],view,2010)).toBe(true);
+    v.observe(line(2011,{...recheckCard,card:{...done.card,...change}}),view,2012,()=>[saved]);
+    expect(v.deliveryRejection(saved,view,2013,'done')).toBeTruthy();
+  }
+  for(const changed of [{connection:9},{revision:6},{worldKey:'minecraft:elsewhere'},{ownerUuid:'other'}]){
+    const {v,saved,read}=restore();
+    expect(read.begin([saved],{...view,...changed},2100)).toBe(false);
+    expect(read.begin([saved],view,2110)).toBe(true);
+    v.observe(line(2200,recheckCard),{...view,...changed},2200,()=>[saved]);
+    expect(v.canReview(saved,view,2200)).toBe(false);
+  }
+  for(const change of [{revision:8},{status:'paused'},{text:'交付 '+different},{slot:7},{evidenceScope:undefined}]){
+    const {v,saved,read}=restore();
+    const other={...saved,...change};
+    expect(read.begin([other],view,2100)).toBe(false);
+    expect(read.begin([saved],view,2110)).toBe(true);
+    v.observe(line(2200,recheckCard),view,2200,()=>[other]);
+    expect(v.canReview(saved,view,2200)).toBe(false);
+  }
+  for(const t of [12050,13000]){
+    const {v,saved,read}=restore();
+    expect(read.begin([saved],view,2010)).toBe(true);
+    v.observe(line(t,recheckCard),view,t,()=>[saved]);
+    expect(v.canReview(saved,view,t)).toBe(false);
+  }
+});
+it('keeps observations and modified drafts inert, accepts an unloaded issuer only via the original scope',()=>{
+  const {v,saved,read}=restore();
+  const another=new VillageCommissions();
+  for(const change of [{status:'paused'},{slot:undefined},{at:undefined},{evidenceScope:undefined},{text:'交付 '+order.id,target:different}])
+    expect(another.detailRead([{...saved,...change}],view,2050)).toBeUndefined();
+  expect(read.begin([saved],view,2050)).toBe(true);
+  v.observe(line(2060,{...recheckCard,card:{...done.card,location:undefined}}),view,2100,()=>[saved]);
+  expect(v.deliveryRejection(saved,view,2100,'done')).toBeNull();
+  expect(v.hint(view,2100,[])).toBeUndefined();
+  expect(v.hint(view,2100,[{...saved,status:'paused'}])).toBeUndefined();
+});

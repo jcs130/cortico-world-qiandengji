@@ -7,7 +7,7 @@ type Viewer={ownerUuid:string;worldKey:string;revision:number;connection:number;
 type IssuerReach={at:Point;radius:number;near:boolean};
 type Card={id:string;deadlineAt:number;status:string;type:string;quantity:number;progress:number;target?:string;issuer?:IssuerReach};
 type Order={card:Card;state:'open'|'mine'|'unknown'|'released'|'complete';seen:number;
-  asked?:number;checked?:number;away?:boolean;settlement?:string};
+  asked?:number;checked?:number;away?:boolean;settlement?:string;review?:string};
 const session=(v:Viewer)=>JSON.stringify([v.ownerUuid,v.worldKey,v.revision,v.connection]);
 const status='/mycli guild village status';
 const list='/mycli guild village list';
@@ -31,7 +31,7 @@ function syntaxIssue(raw:string){
 const target=/^\/(?:villagerquests:)?(?:vq|委托|villagerquests)\s+(abandon|accept)(?:\s+(?:vq_)?([a-f0-9]{4,16}))?(?:\s|$)/iu;
 const acceptance=/^\/mycli\s+(?:guild|公会|工会)\s+village\s+accept\s+(vq_[a-f0-9]{16})\s*$/iu;
 const delivery=/^\/mycli\s+(?:guild|公会|工会)\s+village\s+deliver\s+(vq_[a-f0-9]{16})(?:\s|$)/iu;
-const fresh=(row:Order,now:number)=>now<row.card.deadlineAt&&now>=row.seen-2000&&now-row.seen<900_000;
+const fresh=(row:Order,now:number)=>now<row.card.deadlineAt&&now>=row.seen-2000&&(row.review!==undefined||now-row.seen<900_000);
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 // A floored card coordinate is a navigation landmark, never delivery proof.
 // A moving issuer and a player's fractional position can change the answer.
@@ -57,15 +57,16 @@ function reachHint(row:Order,view:Viewer,now:number){
   if(!view.gotoWithin)return attempt+'沿可通行处靠近后查本人委托确认范围。';
   return attempt+'备齐后可走到附近 '+JSON.stringify({skill:'goto',at:loc.at,within,walkOnly:true})+'。';
 }
-function card(value:unknown,view:Viewer,now:number):Card|undefined{
+function card(value:unknown,view:Viewer,now:number,allowUnloaded=false):Card|undefined{
   if(!object(value)||typeof value.id!=='string'||!/^vq_[a-f0-9]{16}$/.test(value.id)
-    ||typeof value.status!=='string'||typeof value.type!=='string'||!object(value.location)
-    ||value.location.world!==view.worldKey||value.subjectUuid!==undefined&&value.subjectUuid!==view.ownerUuid
+    ||typeof value.status!=='string'||typeof value.type!=='string'
+    ||(value.location===undefined? !allowUnloaded : !object(value.location)||value.location.world!==view.worldKey)
+    ||value.subjectUuid!==undefined&&value.subjectUuid!==view.ownerUuid
     ||!Number.isSafeInteger(value.deadlineAt)||Number(value.deadlineAt)<=now
     ||!Number.isSafeInteger(value.quantity)||Number(value.quantity)<=0
     ||!Number.isSafeInteger(value.progress)||Number(value.progress)<0)return;
   return {id:value.id,status:value.status,type:value.type,deadlineAt:Number(value.deadlineAt),
-    quantity:Number(value.quantity),progress:Number(value.progress),issuer:issuerReach(value.location),
+    quantity:Number(value.quantity),progress:Number(value.progress),issuer:object(value.location)?issuerReach(value.location):undefined,
     ...(typeof value.target==='string'&&value.target.length<=160?{target:value.target}:{})};
 }
 
@@ -73,7 +74,7 @@ function orderScope(c:Card,view:Viewer){
   const identity=[view.ownerUuid,view.worldKey,c.id,c.type,c.target,c.quantity,c.deadlineAt];
   return 'village:'+createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
-type Lead={text:string;target?:string|null;status?:string;evidenceScope?:string;at?:number;
+type Lead={slot?:number;revision?:number;text:string;target?:string|null;status?:string;evidenceScope?:string;at?:number;
   plan?:{steps:readonly {do:string;judgment?:string|null;state?:string}[]}|null};
 // A draft may remember an old target after the planner changed only its
 // description. Never choose one of two identifiers by title, NPC or location.
@@ -109,6 +110,17 @@ export function villagePlanKey(goal:Lead){
   return refs.length===1?'village:'+refs[0]:undefined;
 }
 
+// A slot can be recycled and an edit can change the job even in place.
+// A recheck belongs to an existing version, never a prospect or a new goal.
+function reviewKey(goal:Lead){
+  if(!goal.evidenceScope||!/^village:[a-f0-9]{64}$/u.test(goal.evidenceScope)||
+    !Number.isSafeInteger(goal.at)||!Number.isSafeInteger(goal.slot)||!Number.isSafeInteger(goal.revision??1)||
+    !deliveryIntent(goal)||ids(goal).length!==1)return;
+  const [id]=ids(goal);
+  if(ids({text:goal.target??''}).some(key=>key!==id))return;
+  return JSON.stringify([goal.evidenceScope,goal.slot,goal.at,goal.revision??1,id]);
+}
+
 function deliveryIntent(g:Lead){
   if(g.evidenceScope&&!g.evidenceScope.startsWith('village:'))return false;
   const text=g.text??'';
@@ -132,6 +144,7 @@ export class VillageCommissions {
     const row=refs.length===1?this.rows.get(refs[0]):undefined;
     if(!row||!fresh(row,now)||row.card.type!=='gather'||!row.card.target)return;
     const key=orderScope(row.card,view);
+    if(row.review&&row.review!==reviewKey(goal))return;
     if(row.state==='mine'||row.settlement===key&&goal.evidenceScope===key)return key;
   }
   /** undefined leaves unrelated claims to the ordinary game evidence gate. */
@@ -148,6 +161,11 @@ export class VillageCommissions {
       ||ids({text:claim}).some(id=>id!==row.card.id))
       return '仅核实本单交付。奖励及其他条件另查对应回执。';
     return null;
+  }
+  /** Lets the original blocked slot enter review. Does not advance its plan. */
+  canReview(goal:Lead,view:Viewer|undefined,now:number){
+    const binding=this.binding(goal,view,now);
+    return !!binding&&binding===goal.evidenceScope&&this.rows.get(ids(goal)[0])?.settlement===binding;
   }
   dispatchIssue(goal:Lead,view:Viewer|undefined,now:number){
     if(!deliveryIntent(goal))return;
@@ -201,12 +219,41 @@ export class VillageCommissions {
       !!current&&this.queried===key&&session(current)===key&&t>=now&&t-now<=5000&&pending(latest,t)};
   }
 
+  // One exact read per restored revision. No polling, no side effects from
+  // projecting facts, and no lookups by issuer, title or a shortened id.
+  private readonly reviewed=new Set<string>();
+  private checking?:{id:string;key:string;sent:number};
+  detailRead(goals:readonly Lead[],view:Viewer|undefined,now:number){
+    if(!view?.ownerUuid||!view.worldKey)return;
+    const scope=session(view);
+    if(scope!==this.scope){this.reset();this.scope=scope;}
+    if(this.reviewed.size>=8||this.checking&&now-this.checking.sent<10_000)return;
+    const eligible=(g:Lead,t:number)=>{
+      if(g.status!=='active'&&g.status!=='blocked'||!reviewKey(g)||Number(g.at)>t)return false;
+      const state=this.known(ids(g)[0],view,t);
+      return state!=='mine'&&state!=='open'&&!this.canReview(g,view,t);
+    };
+    const goal=goals.find(g=>eligible(g,now)&&!this.reviewed.has(reviewKey(g)!));
+    if(!goal)return;
+    const key=reviewKey(goal)!,id=ids(goal)[0];
+    this.reviewed.add(key);
+    let used=false;
+    return {command:guildRoot+'info '+id,begin:(latest:readonly Lead[],v:Viewer|undefined,t:number)=>{
+      if(used||!v||session(v)!==scope||scope!==this.scope||!this.reviewed.has(key)||t<now||t-now>5000||
+        this.checking&&t-this.checking.sent<10_000||
+        !latest.some(g=>reviewKey(g)===key&&eligible(g,t)))return false;
+      used=true;
+      this.checking={id,key,sent:t};
+      return true;
+    },failed:()=>{if(this.checking?.key===key)this.checking=undefined;}};
+  }
+
   private scope='';
   private latest=0;
   private readonly rows=new Map<string,Order>();
-  reset(){this.scope='';this.latest=0;this.rows.clear();this.board=undefined;this.personal=undefined;this.queried=undefined;this.limit=undefined;this.pending=undefined;}
+  reset(){this.reviewed.clear();this.checking=undefined;this.scope='';this.latest=0;this.rows.clear();this.board=undefined;this.personal=undefined;this.queried=undefined;this.limit=undefined;this.pending=undefined;}
   /** Called only on the server feedback channel, after chat provenance checks. */
-  observe(text:string,view?:Viewer,now=Date.now()){
+  observe(text:string,view?:Viewer,now=Date.now(),goals?:()=>readonly Lead[]){
     if(!view||!text.startsWith('MC_VILLAGE_GUILD '))return;
     let v:unknown;
     try{v=JSON.parse(text.slice('MC_VILLAGE_GUILD '.length));}catch{return;}
@@ -215,6 +262,26 @@ export class VillageCommissions {
       ||!Number.isSafeInteger(v.observedAt))return;
     const at=Number(v.observedAt),scope=session(view);
     if(at>now+2000||at<now-90_000||scope===this.scope&&at<this.latest)return;
+    // GuildBoard.select returns a completed card only to its assignee.
+    // observedAt dates this recheck, NOT the hand-in. A board listing, an
+    // empty status, a free-standing detail or a second assignment never counts.
+    if(v.action==='info'&&v.status==='observed'&&object(v.card)&&v.card.status==='completed'){
+      const q=this.checking;
+      if(!q||scope!==this.scope||q.id!==v.card.id||now<q.sent||now-q.sent>10_000||at<q.sent-2000)return;
+      this.checking=undefined;
+      const goal=goals?.().find(g=>reviewKey(g)===q.key&&(g.status==='active'||g.status==='blocked'));
+      if(!goal)return;
+      // The NPC can be unloaded. In that case the saved hash must still
+      // validate this exact server-side order against the current world.
+      const c=card(v.card,view,now,true);
+      if(!c||c.type!=='gather'||!c.target||c.progress!==c.quantity||orderScope(c,view)!==goal.evidenceScope)return;
+      delete c.issuer;
+      this.latest=at;
+      this.rows.delete(q.id);
+      this.rows.set(q.id,{card:c,state:'complete',seen:at,settlement:goal.evidenceScope,review:q.key});
+      if(this.rows.size>64)this.rows.delete(this.rows.keys().next().value!);
+      return;
+    }
     const personal=v.action==='status'&&v.status==='observed'&&Array.isArray(v.active);
     if(v.action==='list'&&v.status==='observed'&&Array.isArray(v.cards)){
       // Do not clobber a newer or personal record, including unacknowledged
@@ -347,13 +414,20 @@ export class VillageCommissions {
       this.rows.set(row.card.id,{card:row.card,state:'unknown',seen:now});
     }
   }
-  hint(view?:Viewer,now=Date.now()){
+  hint(view?:Viewer,now=Date.now(),goals:readonly Lead[]=[]){
     if(!view||this.scope!==session(view))return;
+    const goal=goals.find(g=>(g.status==='blocked'||g.status==='active')&&this.canReview(g,view,now));
+    if(goal){
+      const row=this.rows.get(ids(goal)[0])!;
+      if(now-row.seen<180_000)return '村民单 '+row.card.id+' 本人已交付 '+row.card.progress+'/'+row.card.quantity+
+        '。核对原目标 #'+goal.slot+(goal.status==='blocked'?'，先 resume 恢复验收':'')+
+        '，按步骤核实，勿重送。奖励另查。'+(row.review?'回查时间不是交付时间。':'');
+    }
     if(this.limit&&now>=this.limit.at-2000&&now-this.limit.at<180_000){
       const own=[...this.rows.values()].filter(r=>r.state==='mine'&&fresh(r,now)&&now-r.seen<180_000);
       return '村民委托接单已达上限，未接 '+this.limit.id+'。'+(own.length===1?'先处理本人单 '+own[0].card.id+'。':'先查 '+status+'，勿重试。');
     }
-    const row=[...this.rows.values()].reverse().find(x=>fresh(x,now)&&now-x.seen<180_000);
+    const row=[...this.rows.values()].reverse().find(x=>!x.review&&fresh(x,now)&&now-x.seen<180_000);
     if(!row)return;
     const c=row.card,lead='村民委托 '+c.id+' ';
     switch(row.state){
