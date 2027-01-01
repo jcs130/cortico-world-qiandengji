@@ -326,12 +326,14 @@ it('uses one allowed owner detail request for a blocked slot and only resumes in
   engine.canReadAtSpawn=()=>false;
   engine.readVillageOnEntry(bot,view);
   expect(bot.chat).not.toHaveBeenCalled();
-  engine.villageOrders.reset();
   engine.canReadAtSpawn=()=>true;
+  const retire={drop:{slot:2,expectedRevision:3,reason:'village status 为空，不在本人名下，无法交付'}};
+  expect(engine.setGoal(retire)).toContain('原单详情待核');
   for(let i=0;i<3;i++)engine.readVillageOnEntry(bot,view);
   await vi.advanceTimersByTimeAsync(200);
   expect(bot.chat.mock.calls).toEqual([['/mycli guild village info '+id]]);
   feedback({action:'info',status:'observed',card:{...card,progress:2,status:'completed'}});
+  expect(engine.setGoal(retire)).toContain('本人原单已交付');
   expect(engine.extensionGoalAdmission(goal,[],2)).toContain('勿再出发');
   expect(engine.extensionGoalRejection(goal,'done')).toBeNull();
   expect(goal.status).toBe('blocked');
