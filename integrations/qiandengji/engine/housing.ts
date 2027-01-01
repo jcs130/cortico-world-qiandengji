@@ -587,6 +587,30 @@ class EngineeringAccess {
     const p=this.recent;
     return p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<600_000?p:undefined;
   }
+  // Public housing and the contractor's site are independent permissions.
+  // This context is only attached to a housing query, never to every snapshot.
+  homeContext(viewer:Viewer|undefined,now:number) {
+    const p=this.context(viewer,now);
+    if(!p)return;
+    const phase=this.current(viewer,now)===p?'本人承包第'+p.stage+'阶段，仅指定材料和落格。'
+      :'凭证待刷新，先查 /mycli guild market '+p.task+'。';
+    return '住宅范围不判断工地权限。工程 '+p.task+' 独立核验，'+phase;
+  }
+  homeConflict(args:Record<string,unknown>,viewer:Viewer|undefined,now:number):string|null{
+    if(args.action!=='remember'&&args.action!=='revise')return null;
+    const p=this.current(viewer,now);
+    if(!p)return null;
+    const text=[args.summary,args.content].filter(s=>typeof s==='string').join('\n');
+    // A signed project receipt can contradict an inference drawn from a home
+    // boundary, never a record of an actual denied operation. Require the
+    // exact plot, not a name fragment or a guessed task association.
+    if(!/housing\.status|本人住宅|住宅地块/iu.test(text)||
+       !/工地[^\n。；]{0,108}不在(?:本人|住宅|地块|施工|的|有效|该)*授权范围/u.test(text)||
+       /不能推断|不能据此|不代表|先前|此前|曾经|曾被|当时|待核|误判|已纠正|服务器|服务端|实际拒绝|回执/u.test(text))return null;
+    const region=text.replace(/[ \t]/gu,'').replace(/[（(]/gu,'[').replace(/[）)]/gu,']').replace(/，/gu,',');
+    if(!['~','～','至','到','—'].some(separator=>region.includes('['+p.plot.min+']'+separator+'['+p.plot.max+']')))return null;
+    return '本人承包 '+p.task+' 第'+p.stage+'阶段已有独立工地凭证。housing.status 只查住宅。请记录实际受阻步骤，分清落格、材料和服务端拒绝。';
+  }
   private stale(steps:readonly SkillCall[],viewer:Viewer|undefined,now:number) {
     const p=this.context(viewer,now);
     if(p&&!this.current(viewer,now)&&steps.length>0&&steps.every(s=>construction(s)&&explicitPlacement(s,p)))return p;
@@ -611,8 +635,23 @@ class EngineeringAccess {
     if(invalid)return where+'落格 ['+invalid+'] 越界。按面偏移核算最终落格，改选场内有支撑的格。住宅查询不能扩大工地。';
     if(writes.length!==steps.length)
       return where+'施工单只放明确逐格 build。移动、操作开关或验收请分单，勿把整组混投。';
-    if(writes.some(s=>!explicitPlacement(s,p)))
-      return where+'只接受指定材料、绝对落格、非临时的逐格 build。不可整片、搭垫或代拆。清单 '+[...p.materials].slice(0,12).join('、')+'。';
+    const index=writes.findIndex(s=>!explicitPlacement(s,p));
+    if(index<0)return;
+    const first=writes[index]!;
+    const prefix=where+'第 '+(index+1)+' 步';
+    if(first.skill==='build'&&'material' in first&&!first.temporary&&
+       ('on' in first||!first.shape)&&inside(first,p.plot)){
+      const id=first.material.replace(/^minecraft:/,'');
+      if(/^[a-z0-9_]{1,64}$/u.test(id)){
+        const plural=id+'s';
+        const alternative=p.materials.has(plural)?'清单中有 material:"'+plural+'"，请核对。'
+          :'允许的材料含 '+[...p.materials].slice(0,10).join('、')+'。';
+        const authority=this.current(viewer,now)===p?'已核对本阶段工地，住宅边界不适用。'
+          :'旧清单仅供核对，施工前重查 /mycli guild market '+p.task+'。';
+        return prefix+' material '+id+' 不在该阶段清单，整批未执行。'+alternative+authority;
+      }
+    }
+    return prefix+'只接受指定材料、绝对落格、非临时的逐格 build。不可整片、搭垫或代拆。清单 '+[...p.materials].slice(0,12).join('、')+'。';
   }
   expiredHint(steps:readonly SkillCall[],viewer:Viewer|undefined,now:number){
     const p=this.stale(steps,viewer,now);
