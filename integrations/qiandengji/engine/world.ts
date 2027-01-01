@@ -1236,6 +1236,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if(!this.bridge?.connected||this.bridge.connectionState?.ready!==true||bot._client?.state!=='play')return false;
     const msg=this.numenPrivate.receive(packet,this.privateAudience(bot));
     if(!msg)return false;
+    if(/取消|别跟|不用|算了|自己去|不去了|改天|别来|结束|cancel|never mind|stop following/iu.test(msg.text))
+      this.numenNearby?.retract?.(msg.uuid,msg.at);
     this.noteDirectChatAddress(msg.account,'private',msg.at);
     if(bot.players?.[msg.account]?.uuid?.toLowerCase()===msg.uuid)
       (this as unknown as GoalPort).notePeerPlan?.(msg.account,'private',msg.text,msg.at);
@@ -2925,6 +2927,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         // match one online account and determine whether we were addressed.
         const peerPlan=(this as unknown as GoalPort).noteDirectedPeerPlan?.(
           message.speakerUuid,message.text,message.occurredAt)===true;
+        this.numenNearby?.rememberDirectedPlan?.(message,peerPlan);
         this.diag?.write({lane:'link',event:'nearby-caption-paired',msg:'附近伙伴字幕已核对',data:{peerPlan}});
         this.emit('minecraft.chat', `[MC 附近伙伴，原频道回应] ${relay.displayName}：${relay.body}`, true, {
           trigger: 'debounce', meta: { channel: 'nearby', chatChannel: 'nearby', chatScope: 'same-world-range',
@@ -3277,7 +3280,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
           return `${s.label} (${s.siteId}${s.task?`, 委托 ${s.task}`:''}) 于 ${at} UTC因其他队伍占用暂时避让；当前空闲时可用 mc_query {"query":"dungeon.status","arguments":["${s.siteId}"]} 复查是否已空闲并继续收尾。`;
         }).join(' '):''},
         {key:'communication',text:this.chatPolicy.brief()}].filter(p=>p.text);
-    return { ...facts, partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'rpgProgress','coBuild','companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites',...(recovery?['projectRecovery']:[])])],
+    const publicPeerProposal=this.numenNearby?.publicProposal?.(sampledAt,uuid=>
+      Object.values(bot?.players??{}).filter(player=>player?.uuid?.toLowerCase()===uuid).length===1);
+    return { ...facts, ...(publicPeerProposal?{publicPeerProposal}:{}), partKeys:[...new Set([...(facts.partKeys??facts.parts?.map(p=>p.key)??[]),'rpgProgress','coBuild','companions','nativeRpg','communication','currentTrial','adventureGatherings','occupiedSites',...(recovery?['projectRecovery']:[])])],
       ...(facts.executionPartKeys?{executionPartKeys:[...new Set([...facts.executionPartKeys,'currentTrial','rpgProgress','coBuild'])]}:{}),
       text: [...companionParts.map(p=>p.text),body,...parts.map(p=>p.text)].join('\n'),
       ...(bodyParts ? { parts: [...companionParts, ...bodyParts, ...parts] } : {}),
