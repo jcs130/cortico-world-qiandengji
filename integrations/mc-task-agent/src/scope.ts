@@ -114,6 +114,17 @@ export function handoffProposal(facts:Facts,scope:MinecraftScope,now:number){
   return '附近旧提议（未确认，先核对最新约定）'+p.line;
 }
 
+type ConnectionSample = { phase: string; ready: boolean } | null;
+export function waitingForConnection(sample?: ConnectionSample) {
+  return sample?.ready === false && (sample.phase === 'connecting' || sample.phase === 'retrying');
+}
+
+/** Only a transport-confirmed wait can pace idle ticks. Expired facts alone do not imply a disconnect. */
+export function unreadyHandoff(sample?: ConnectionSample) {
+  const empty = currentHandoff(undefined, null);
+  return waitingForConnection(sample) ? { ...empty, connectionPending: true as const } : empty;
+}
+
 export function currentHandoff(scope: MinecraftScope | undefined, parts: Record<string,string> | null,
   work?: { id: string; goal: string; resume?: boolean }, continuity?: GoalContinuity, proposal?: string) {
   const key = scope && parts && contextScopeKey(scope);

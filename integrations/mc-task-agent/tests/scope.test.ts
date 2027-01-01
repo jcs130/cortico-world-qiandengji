@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { currentHandoff, handoffProposal, minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix } from '../src/scope.ts';
+import { currentHandoff, unreadyHandoff, handoffProposal, minecraftScope, observedScope, sameGeneration, scopePrefix, withScopePrefix } from '../src/scope.ts';
 
 test('same player name, coordinates and level key do not merge different configured servers', () => {
   const account = { auth: 'offline', username: 'SameName', port: 25565 };
@@ -83,4 +83,18 @@ test('a verified public proposal and the privacy cue coexist only in a fresh sam
   assert.deepEqual(currentHandoff(scope,null,undefined,undefined,line).pending,[]);
   for(const extra of [{at:now+1},{at:now-300_000},{line:p.line+' /trade'},{worldKey:'minecraft:other'}])
     assert.equal(read(extra),undefined);
+});
+
+test('only confirmed connection waits signal idle backoff and carry no old work', () => {
+  const empty = currentHandoff(undefined, null);
+  for (const phase of ['connecting','retrying']) {
+    assert.deepEqual(unreadyHandoff({ phase, ready:false }), { ...empty, connectionPending:true });
+    assert.deepEqual(unreadyHandoff({ phase, ready:true }), empty);
+  }
+  for (const phase of ['offline','failed','ready']) {
+    assert.deepEqual(unreadyHandoff({ phase, ready:false }), empty);
+  }
+  assert.deepEqual(unreadyHandoff(), empty);
+  assert.deepEqual(unreadyHandoff(null), empty);
+  assert.equal('connectionPending' in currentHandoff(minecraftScope({host:'plain.test',port:25565,username:'Player'},'Base'), null), false);
 });
