@@ -1185,12 +1185,19 @@ protected readonly trialSearch = new TrialSearchState();
       return this.readSurvey(view,'journal');
     }};
   }
-  protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[]){
+  protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[],
+      slot?:number, reviewExisting?:(owner:{slot:number;revision?:number})=>void){
     if(goal===this.contractResume&&this.villageOrders?.canReview(goal,this.housingViewer(),Date.now()))return null;
     const conflict=saleQuotaIssue(goal)??villageReferenceIssue(goal)??this.villageOrders?.dispatchIssue(goal,this.housingViewer(),Date.now());
     if(conflict)return conflict;
     const owner=matchingContractSlot(goal,others);
-    if(owner)return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+'，请核对后 revise，勿重复 add。';
+    if(owner){
+      // Only point to an existing row on this board. Recognition cannot
+      // establish ownership, transfer judgments, or mark the order done.
+      reviewExisting?.(owner);
+      return '该委托已有原槽 #'+owner.slot+' v'+(owner.revision??1)+
+        (slot!=null?'。先读原槽核实在办阶段，确需调整只 revise 原槽，保留其核验条件。':'，请核对后 revise，勿重复 add。');
+    }
     if(!guildContractGoal(goal)&&!guildDraft(goal)&&!unboundContractTitle(goal))return null;
     const progress=this.progressHere();
     const now=Date.now();

@@ -16,7 +16,7 @@ import { requestBodyState, hasStableToolState, noteRestriction, voiceRestriction
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
-import { switchReceipt, contextScopeKey, currentHandoff, handoffGoals, handoffProposal, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
+import { switchReceipt, contextScopeKey, currentHandoff, unreadyHandoff, waitingForConnection, handoffGoals, handoffProposal, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, sceneFooting, EVIDENCE, formatSceneUpdate, isPassiveHudTimer, passiveAmbient, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
 import { windowActionError, outlines, communicationNames, independentNames, qiandengjiTools, serverControlTool, worldChoice, worldTools } from './tools.ts';
 import { createRecovery } from './recovery.ts';
@@ -214,7 +214,7 @@ const definition = (hostBody?: HostBody) => ({
     requestState(): string|null;
     traceIdentity(): {worldReleaseVersion:string;serverScope:string|null};
     projectEventBatch(events: readonly ProjectableEvent[]): ReadonlyMap<number,string|null>;
-    disclosureSceneHint(): SceneHint; envPromptRevision(): string; handoffState(): ReturnType<typeof currentHandoff> } {
+    disclosureSceneHint(): SceneHint; envPromptRevision(): string; handoffState(): ReturnType<typeof currentHandoff | typeof unreadyHandoff> } {
     const { cfg } = context;
     const sceneParts = hostBody ? bodySceneParts : currentSceneParts;
     const displayedScene = new DisplayedScene();
@@ -1123,7 +1123,7 @@ const definition = (hostBody?: HostBody) => ({
       },
       handoffState() {
         const status = active?.body.status();
-        if (!active || !status?.connection?.ready) return currentHandoff(undefined,null);
+        if (!active || !status?.connection?.ready) return unreadyHandoff(status?.connection);
         const scope = observedScope(active.scope,status.facts);
         const after = Date.now() - 10_000;
         const origin = active.workerOrigin;
@@ -1276,7 +1276,7 @@ const definition = (hostBody?: HostBody) => ({
             if (instance !== active) return connectionRefusal('stale');
             const connection = qdj ? instance.body.status().connection : undefined;
             // No heartbeat (e.g. an expired proxy sample) is not evidence of an auth failure.
-            if ((qdj && !connection) || (connection && !connection.ready && (connection.phase === 'connecting' || connection.phase === 'retrying'))) {
+            if ((qdj && !connection) || waitingForConnection(connection)) {
               // A pending read is a subscription to the next connection event, never an accepted write.
               const waiting = ctx.role === 'main' && (['mc_observe','mc_queue','mc_bag','mc_query'].includes(tool.name)
                 || (['mc_map','mc_goal'].includes(tool.name) && !Object.keys(args).length));
