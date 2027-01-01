@@ -112,6 +112,9 @@ export function villagePlanKey(goal:Lead){
 
 // A slot can be recycled and an edit can change the job even in place.
 // A recheck belongs to an existing version, never a prospect or a new goal.
+function reviewable(g:Lead){
+  return !g.status||g.status==='active'||g.status==='blocked';
+}
 function reviewKey(goal:Lead){
   if(!goal.evidenceScope||!/^village:[a-f0-9]{64}$/u.test(goal.evidenceScope)||
     !Number.isSafeInteger(goal.at)||!Number.isSafeInteger(goal.slot)||!Number.isSafeInteger(goal.revision??1)||
@@ -221,28 +224,39 @@ export class VillageCommissions {
 
   // One exact read per restored revision. No polling, no side effects from
   // projecting facts, and no lookups by issuer, title or a shortened id.
-  private readonly reviewed=new Set<string>();
+  private readonly reviewed=new Map<string,number|null>();
   private checking?:{id:string;key:string;sent:number};
-  detailRead(goals:readonly Lead[],view:Viewer|undefined,now:number){
+  /** Only hold a retirement briefly while an authorized read is queued or in flight. */
+  reviewing(goal:Lead,view:Viewer,now:number){
+    const key=reviewKey(goal);
+    if(!key||session(view)!==this.scope)return false;
+    if(this.checking?.key===key)return now>=this.checking.sent&&now-this.checking.sent<10_000;
+    const queued=this.reviewed.get(key);
+    return queued!=null&&now>=queued&&now-queued<5000;
+  }
+  detailRead(goals:readonly Lead[],view:Viewer|undefined,now:number,allowed:(command:string)=>boolean=()=>true){
     if(!view?.ownerUuid||!view.worldKey)return;
     const scope=session(view);
     if(scope!==this.scope){this.reset();this.scope=scope;}
     if(this.reviewed.size>=8||this.checking&&now-this.checking.sent<10_000)return;
     const eligible=(g:Lead,t:number)=>{
-      if(g.status!=='active'&&g.status!=='blocked'||!reviewKey(g)||Number(g.at)>t)return false;
+      if(!reviewable(g)||!reviewKey(g)||Number(g.at)>t)return false;
       const state=this.known(ids(g)[0],view,t);
       return state!=='mine'&&state!=='open'&&!this.canReview(g,view,t);
     };
     const goal=goals.find(g=>eligible(g,now)&&!this.reviewed.has(reviewKey(g)!));
     if(!goal)return;
     const key=reviewKey(goal)!,id=ids(goal)[0];
-    this.reviewed.add(key);
+    const command=guildRoot+'info '+id;
+    if(!allowed(command))return;
+    this.reviewed.set(key,now);
     let used=false;
-    return {command:guildRoot+'info '+id,begin:(latest:readonly Lead[],v:Viewer|undefined,t:number)=>{
+    return {command,begin:(latest:readonly Lead[],v:Viewer|undefined,t:number)=>{
       if(used||!v||session(v)!==scope||scope!==this.scope||!this.reviewed.has(key)||t<now||t-now>5000||
         this.checking&&t-this.checking.sent<10_000||
         !latest.some(g=>reviewKey(g)===key&&eligible(g,t)))return false;
       used=true;
+      this.reviewed.set(key,null);
       this.checking={id,key,sent:t};
       return true;
     },failed:()=>{if(this.checking?.key===key)this.checking=undefined;}};
@@ -269,7 +283,7 @@ export class VillageCommissions {
       const q=this.checking;
       if(!q||scope!==this.scope||q.id!==v.card.id||now<q.sent||now-q.sent>10_000||at<q.sent-2000)return;
       this.checking=undefined;
-      const goal=goals?.().find(g=>reviewKey(g)===q.key&&(g.status==='active'||g.status==='blocked'));
+      const goal=goals?.().find(g=>reviewKey(g)===q.key&&reviewable(g));
       if(!goal)return;
       // The NPC can be unloaded. In that case the saved hash must still
       // validate this exact server-side order against the current world.
@@ -416,7 +430,7 @@ export class VillageCommissions {
   }
   hint(view?:Viewer,now=Date.now(),goals:readonly Lead[]=[]){
     if(!view||this.scope!==session(view))return;
-    const goal=goals.find(g=>(g.status==='blocked'||g.status==='active')&&this.canReview(g,view,now));
+    const goal=goals.find(g=>reviewable(g)&&this.canReview(g,view,now));
     if(goal){
       const row=this.rows.get(ids(goal)[0])!;
       if(now-row.seen<180_000)return '村民单 '+row.card.id+' 本人已交付 '+row.card.progress+'/'+row.card.quantity+

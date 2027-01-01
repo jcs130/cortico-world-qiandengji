@@ -903,6 +903,25 @@ protected readonly trialSearch = new TrialSearchState();
     for(const change of [args.block,args.pause,args.drop]){
       if(!record(change)||typeof change.slot!=='number'||typeof change.reason!=='string')continue;
       const slot=this.goalTable().list.find(g=>g.slot===change.slot);
+      // Personal status lists only active orders. Absence or a depleted bag
+      // after handing in the goods cannot establish a failed delivery.
+      if(change===args.drop&&Object.keys(args).length===1&&slot?.evidenceScope?.startsWith('village:')&&
+        (slot.revision??1)===change.expectedRevision&&
+        /(?:status.{0,28}(?:空|无|不在|缺|未列)|在办.{0,12}(?:空|无|没|缺|不在)|(?:未列入|没有|不在|已无).{0,10}(?:在办|名下|列表)|无法交付|材料不足)/iu.test(change.reason)){
+        const view=this.housingViewer(),bot=this.bridge?.bot;
+        if(view&&bot&&this.villageOrders){
+          const now=Date.now();
+          this.recheckVillageDelivery(bot,view,[slot]);
+          const delivered=this.villageOrders.canReview(slot,view,now);
+          if(delivered||this.villageOrders.reviewing(slot,view,Date.now())){
+            markPackRejection?.();
+            const resume=slot.status==='blocked'?'先用 {"resume":'+slot.slot+'} 再':'';
+            return '[mc_goal 失败] #'+slot.slot+' 未撤销。'+(delivered?
+              '本人原单已交付，'+resume+'核对步骤，不必再送。奖励另查。':
+              '原单详情待核。在办列表为空不能判失败，勿重试，先做别的。');
+          }
+        }
+      }
       const conflict=slot&&wrongVillageSettlement(slot,change.reason);
       if(conflict){markPackRejection?.();return '[mc_goal 失败] #'+change.slot+' 未改动。'+conflict;}
     }
@@ -3281,7 +3300,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     return !!policy&&!policy.block?.some(matches)&&(policy.mode!=='allowlist'||!!policy.allow?.some(matches));
   }
   private recheckVillageDelivery(bot:Bot,view:Viewer,goals:readonly ContractGoal[]){
-    const read=this.villageOrders?.detailRead(goals,view,Date.now());
+    const read=this.villageOrders?.detailRead(goals,view,Date.now(),command=>this.canReadAtSpawn(command.slice(1)));
     if(!read||!this.canReadAtSpawn(read.command.slice(1)))return;
     void withCommandPacing(bot,undefined,()=>{
       if(this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||

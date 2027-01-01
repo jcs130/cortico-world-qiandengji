@@ -392,3 +392,24 @@ it('keeps observations and modified drafts inert, accepts an unloaded issuer onl
   expect(v.hint(view,2100,[])).toBeUndefined();
   expect(v.hint(view,2100,[{...saved,status:'paused'}])).toBeUndefined();
 });
+
+it('accepts an omitted active status and bounds the review delay even if the private read never returns',()=>{
+  const {saved}=restore(),v=new VillageCommissions();
+  const active={...saved,status:undefined};
+  expect(v.detailRead([active],view,2100,()=>false)).toBeUndefined();
+  expect(v.reviewing(active,view,2100)).toBe(false);
+  const read=v.detailRead([active],view,2200)!;
+  expect(v.reviewing(active,view,2200)).toBe(true);
+  expect(v.reviewing({...active,revision:8},view,2200)).toBe(false);
+  expect(read.begin([active],view,2300)).toBe(true);
+  expect(v.reviewing(active,view,7300)).toBe(true);
+  expect(v.reviewing(active,view,12301)).toBe(false);
+  expect(v.detailRead([active],view,12302)).toBeUndefined();
+  v.reset();
+  const again=v.detailRead([active],view,12400)!;
+  expect(again.begin([active],view,12401)).toBe(true);
+  v.observe(line(12402,recheckCard),view,12403,()=>[active]);
+  expect(v.reviewing(active,view,12403)).toBe(false);
+  expect(v.canReview(active,view,12404)).toBe(true);
+  expect(v.hint(view,12405,[active])).toContain('已交付');
+});
