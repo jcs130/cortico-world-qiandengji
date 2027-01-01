@@ -86,6 +86,10 @@ export function maidArguments(args:Record<string,unknown>):Record<string,unknown
   if(args.action==='cast')throw Error('This companion tool cannot submit a native spell through the body queue.');
   if(Object.hasOwn(args,'playerSlot'))throw Error('Use playerWindowSlot from your current inventory (9–44); Bukkit playerSlot is internal to this adapter.');
   const {playerWindowSlot,companionId,...native}=args;
+  // Some clients repeat the write verb in the receipt discriminator.
+  // Preserve the original id and keep every other wire check intact.
+  if(native.action==='chat' && native.operationAction==='chat' && !Object.hasOwn(native,'operationId'))
+    delete native.operationAction;
   // v1 protocol only. Keep older calls readable without advertising a second tool.
   if(Object.hasOwn(args,'companionId')){
     if(Object.hasOwn(args,'maidId')&&args.maidId!==companionId)throw Error('Conflicting companion identity.');
