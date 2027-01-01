@@ -887,3 +887,19 @@ it('does not turn trade counts into profession credit or trial evidence',()=>{
     '调查村庄收购单的第一笔','完成个人交易：已做了第三笔，核对收购单'])
     expect(saleQuotaIssue({text})).toBeUndefined();
 });
+
+it('a human target copied into a revision cannot turn a third sale into contract progress',()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const legacy={text:'核对村庄收购单第三笔的实际成交成果，并补足食物',evidenceScope:'trial:'+'d'.repeat(64)};
+  for(const target of ['村庄收购单第三笔','村庄收购单第３笔','村庄收购单','公会村庄收购单第三笔','contract:trader_supply:run1']){
+    const proposed={...legacy,target},copy=structuredClone(proposed);
+    expect(engine.extensionGoalAdmission(proposed,[],1)).toContain('两种不同职业');
+    expect(engine.extensionGoalRejection(proposed,'milestone')).toContain('试炼');
+    expect(engine.extensionGoalRejection(proposed,'done')).toContain('两种不同职业');
+    expect(proposed).toEqual(copy);
+  }
+  for (const target of ['vq_123','contract:another','pc_abc','tm_example','村庄收购单第三笔的私人备忘'])
+    expect(saleQuotaIssue({...legacy,target})).toBeUndefined();
+  for (const text of ['核对村庄收购单第三笔的私人支出','核对村庄收购单，确认两种不同职业','完成个人交易第三笔','村庄收购单第三笔记'])
+    expect(saleQuotaIssue({...legacy,text,target:'村庄收购单第三笔'})).toBeUndefined();
+});

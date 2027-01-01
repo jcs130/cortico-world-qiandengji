@@ -1516,3 +1516,22 @@ it.each(['pending','complete','different-account','new-connection','different-or
       }
     } finally { dispose();vi.useRealTimers(); }
   });
+
+it('accepts a redundant chat verb while preserving receipt reads, strict validation and the write identity', async()=>{
+  const args={action:'chat',companionId:id,text:'同行吗？',requestId:'ask-1',operationAction:'chat'};
+  const native=maidArguments(args);
+  expect(native).toEqual({action:'chat',maidId:id,requestId:'ask-1',text:'同行吗？'});
+  expect(args.operationAction).toBe('chat');
+  const receipt={action:'receipt',companionId:id,operationId:'ask-1',operationAction:'chat'};
+  expect(maidArguments(receipt)).toMatchObject({action:'receipt',operationAction:'chat',operationId:'ask-1'});
+  for(const patch of [{operationId:'ask-1'},{operationAction:'follow'},{chatCommand:'untrusted'},{action:'follow'},
+    {text:'two\nlines'},{requestId:undefined},{companionId:'name'}])expect(()=>maidArguments({...args,...patch})).toThrow();
+  const {call,port,engine}=workshopEngine(async()=>undefined);
+  const chat=vi.fn();
+  Object.assign(port,{companionFields:true});
+  Object.assign(engine,{bridge:{connected:true,bot:{player:{uuid:owner},game:{dimension:'overworld'},chat}}});
+  await call(args);
+  expect(chat).toHaveBeenCalledWith('/qdcompanion chat '+id+' ask-1 同行吗？');
+  await call({action:'chat',companionId:id,text:'同行吗？',requestId:'ask-1'});
+  expect(chat).toHaveBeenCalledTimes(1);
+});
