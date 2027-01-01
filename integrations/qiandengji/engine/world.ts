@@ -930,8 +930,10 @@ protected readonly trialSearch = new TrialSearchState();
     const before=activeShelter(card)?new Map(this.goals().list.map(g=>[g.slot,g.revision??1])):undefined;
     const resuming=typeof args.resume==='number'&&Number.isSafeInteger(args.resume)
       ?this.goalTable().list.find(g=>g.slot===args.resume&&guildContractGoal(g)&&(g.status==='paused'||g.status==='blocked')):undefined;
+    const village=typeof args.resume==='number'&&Number.isSafeInteger(args.resume)
+      ?this.goalTable().list.find(g=>g.slot===args.resume&&g.status==='blocked'&&g.evidenceScope?.startsWith('village:')):undefined;
     const previous=this.contractResume;
-    this.contractResume=Object.keys(args).length===1?resuming:undefined;
+    this.contractResume=Object.keys(args).length===1?resuming??village:undefined;
     let receipt:string;
     try{receipt=super.setGoal(...request);}
     finally{this.contractResume=previous;}
@@ -944,8 +946,12 @@ protected readonly trialSearch = new TrialSearchState();
       if(linked)this.roomPreview(key,'goal',linked.slot);
     }
     const reminder=rosterHistoryHint(receipt);
-    const slot=record(args.milestone)?args.milestone.slot:args.done??resuming?.slot;
+    const slot=record(args.milestone)?args.milestone.slot:args.done??resuming?.slot??village?.slot;
     const current=typeof slot==='number'?this.goalTable().list.find(g=>g.slot===slot):undefined;
+    if(current?.evidenceScope?.startsWith('village:')&&this.bridge?.bot){
+      const viewer=this.housingViewer();
+      if(viewer)this.recheckVillageDelivery(this.bridge.bot,viewer,[current]);
+    }
     const stale=current&&this.filedRoomRoute(current);
     const merchant=!Object.keys(args).length||typeof slot==='number'||resuming?this.merchantLead?.(Date.now())?.text:undefined;
     const review=current&&(resuming||current.status==='blocked')&&guildContractGoal(current)
@@ -1155,6 +1161,7 @@ protected readonly trialSearch = new TrialSearchState();
     }};
   }
   protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[]){
+    if(goal===this.contractResume&&this.villageOrders?.canReview(goal,this.housingViewer(),Date.now()))return null;
     const conflict=villageReferenceIssue(goal)??this.villageOrders?.dispatchIssue(goal,this.housingViewer(),Date.now());
     if(conflict)return conflict;
     const owner=matchingContractSlot(goal,others);
@@ -3029,7 +3036,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if (text.startsWith('MC_HOUSING '))this.housing.observe(text,this.housingViewer());
     if (/^(?:已接公会委托|已放弃|公会委托已|委托交付成功|阶段已交付|当前没有在办)/u.test(text))this.housing?.engineering?.invalidate();
     if (/^MC_MARKET_(?:VERIFY|STATUS|CHECK) /u.test(text))this.housing?.engineering?.expireGrant();
-    if(text.startsWith('MC_VILLAGE_GUILD '))this.villageOrders?.observe(text,this.housingViewer());
+    if(text.startsWith('MC_VILLAGE_GUILD '))this.villageOrders?.observe(text,this.housingViewer(),Date.now(),()=>this.goalTable().list);
     this.contractRelease?.notice(text,/^(?:已有在途委托「|MC_GUILD_EXAM )/u.test(text)?this.housingViewer():undefined);
     this.combatSpells.noteTargetFeedback(text);
     const priorTrial=text.startsWith('MC_TRIAL_RESULT ')?this.trialSearch.facts():undefined;
@@ -3231,7 +3238,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const physical='readiness' in facts&&record(facts.readiness)?facts.readiness:undefined;
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
       parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),this.deliveryCheck?.(sampledAt)?.hint,this.merchantLead?.(sampledAt)?.text,
-        !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(this.housingViewer()),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
+        !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(viewer,sampledAt,activePlans),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
@@ -3273,7 +3280,18 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const matches=(key:string)=>['mycli',command].includes(key.toLowerCase());
     return !!policy&&!policy.block?.some(matches)&&(policy.mode!=='allowlist'||!!policy.allow?.some(matches));
   }
+  private recheckVillageDelivery(bot:Bot,view:Viewer,goals:readonly ContractGoal[]){
+    const read=this.villageOrders?.detailRead(goals,view,Date.now());
+    if(!read||!this.canReadAtSpawn(read.command.slice(1)))return;
+    void withCommandPacing(bot,undefined,()=>{
+      if(this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||
+        !this.bridge.connected||!this.bridge.connectionState?.ready||!this.canReadAtSpawn(read.command.slice(1)))return;
+      if(read.begin(this.goalTable().list,this.housingViewer(),Date.now()))bot.chat(read.command);
+    },5000).catch(()=>{read.failed();this.diag?.write?.({lane:'link',event:'village-detail-unavailable',
+      msg:'Personal delivery unconfirmed. No automatic retry.'});});
+  }
   private readVillageOnEntry(bot:Bot,view:Viewer){
+    if(this.villageOrders)this.recheckVillageDelivery(bot,view,this.goalTable().list);
     if(!this.villageOrders||!this.canReadAtSpawn('mycli guild village status'))return;
     const read=this.villageOrders.initialRead(this.goalTable().list,view,Date.now());
     if(!read)return;
