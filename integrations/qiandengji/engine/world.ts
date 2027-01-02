@@ -8,14 +8,14 @@ import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { personalStashHelp, stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival, stashTakeCommandIssue } from './storage-trade-query.ts';
-import { merchantQuoteIssue, ShopLocations } from './merchant-reads.ts';
+import { merchantQuoteIssue, quotePageHint, ShopLocations } from './merchant-reads.ts';
 import { RecycleQuotes } from './recycle-quotes.ts';
 import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchases.ts';
 import { TrialEquipment } from './trial-equipment.ts';
 import { MerchantSupply, possibleSaleDraft } from './merchant-supply.ts';
 import { StashMaterials, storeAdmission } from './stash-materials.ts';
 import { selectedStoreMatch } from './selected-store.ts';
-import { RepairLookup, findHelp, type SupplyRead } from './stash-find.ts';
+import { RepairLookup, findHelp, stashFindRead, type SupplyRead } from './stash-find.ts';
 import { CoBuild, CO_BUILD_TOOL } from './co-build.ts';
 import { Housing, MARKET_CHANNEL, housingLessonIssue, type CircuitProbe } from './housing.ts';
 import { Vec3 } from 'vec3';
@@ -1488,7 +1488,8 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     }
     if(/\srecycle\s/iu.test(command))this.recycleQuotes?.submitted(command,this.housingViewer());
     if(/\s(?:recycle|stash|储物)\s/iu.test(command))this.trialEquipment?.submitted(command,this.housingViewer());
-    if(command==='/mycli world shops')this.shopLocations?.submitted(command,this.housingViewer());
+    if(command==='/mycli world shops'||/^\/mycli\s+trade(?:\s|$)/iu.test(command))
+      this.shopLocations?.submitted(command,this.housingViewer());
     if (isShopOrder(command)) this.pendingPurchases?.submitted(command,this.housingViewer());
     this.contractRelease?.submitted(command, this.housingViewer());
     this.villageOrders?.submitted(command,this.housingViewer());
@@ -2235,6 +2236,14 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           ctx.signal?.throwIfAborted();
           // Each exact read-only status alias has a typed query. It shares
           // pacing, connection changes and receipt coalescing with mc_query.
+          const lookup=stashFindRead(command);
+          if(lookup)return this.queryServer(lookup,ctx.signal);
+          const pageHint=quotePageHint(command);
+          if(pageHint){
+            const result=await tool.handler(args,ctx);
+            return typeof result!=='string'&&!result.failed&&result.data?.status==='client_submitted'
+              ?{...result,text:result.text+' '+pageHint}:result;
+          }
           if(partyRead(command))
             return this.queryServer({query:'party.status',arguments:[]},ctx.signal);
           const entry=trialEntry(command)&&!!this.cooperationIdentity?.();
@@ -3130,6 +3139,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       else if(limit&&trip.scope===this.cooperationIdentity()?.scope)trip.until=now+Number(limit[1])*1000;
     }
     if(/^(?:村民 |已向这些职业出售：|公会生活委托：|MC_TRADE )/u.test(text))this.merchantFeedback?.(text);
+    if(text.startsWith('MC_TRADE '))this.shopLocations?.tradeFeedback(text,this.housingViewer?.());
     if(text.startsWith('MC_PROTECTION '))this.publicStructureDenial(text);
     if(text.startsWith('MC_ARENA_ECONOMY '))this.recycleQuotes?.feedback(text,this.housingViewer());
     if(/^(?:chest 槽|【回收|MC_(?:TRIAL_|DUNGEON_START |STASH_|INVENTORY_))/u.test(text))

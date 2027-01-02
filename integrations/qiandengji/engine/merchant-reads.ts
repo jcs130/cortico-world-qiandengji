@@ -9,7 +9,7 @@ const item=/^(?:minecraft:)?[\p{L}][\p{L}\p{N}_]{0,37}$/u;
 export function merchantQuoteIssue(command:string):string|undefined {
   const match=/^\/mycli\s+trade\s+(?:sell|buy)\s+(\S+)(?:\s+[1-9]\d*)?\s+--merchant\s+(\S+)$/iu.exec(command.trim());
   if(!match || !item.test(match[1]) || !merchant.test(match[2]))return;
-  return '未发送。trade buy/sell 仅查报价，数量和 --merchant 会被当成物品名。用 /mycli trade info '+match[2]+
+  return '未发送。trade buy/sell 仅查报价，末尾数字是页码，不支持 --merchant 指定成交。用 /mycli trade info '+match[2]+
     ' 核价，到场确认商人并右键交易。按实际成交与委托进度分别核验。'+(match[2].startsWith('s-')?'商店不计入村民收购，查 /mycli village villagers。':'');
 }
 
@@ -56,19 +56,61 @@ export const merchantOffers: ServerQueryDefinition & {
   },
 };
 
-type Viewer={ownerUuid:string;worldKey:string;revision:number;connection:number};
+type Viewer={ownerUuid:string;worldKey:string;revision:number;connection:number;at?:readonly number[]};
 const scope=(v:Viewer)=>JSON.stringify([v.ownerUuid.toLowerCase(),v.worldKey,v.connection,v.revision]);
 const shops='/mycli world shops';
+
+/** A numeric suffix selects a PRICE PAGE. Never strip it or turn the
+ * request into a transaction. Leave multi-word queries and flags alone. */
+export function quotePageHint(command:string){
+  const m=/^\/mycli trade (buy|sell) (\S+) ([1-9]\d{0,5})$/u.exec(command);
+  if(!m||m[0]!==command||!item.test(m[2]))return;
+  return '末尾 '+m[3]+' 是报价页码，未买卖。页码越界时查首屏 mc_query '+
+    JSON.stringify({query:'trade.offers',arguments:[m[1],m[2]]})+'。要成交须到场核价并右键交易。';
+}
+
+function pageDenied(text:string){
+  if(!text.startsWith('MC_TRADE {')||text.length>512||/[\n\r]/u.test(text))return false;
+  try{
+    const data=JSON.parse(text.slice('MC_TRADE '.length));
+    return data.schema===1 && data.type==='result' && data.status==='denied' && data.reason==='page_out_of_range' &&
+      typeof data.nextStep==='string' && Object.keys(data).length===5;
+  }catch{return false}
+}
+const localKey=(view:Viewer|undefined)=>view?.ownerUuid&&view.worldKey&&view.at?.length===3&&view.at.every(Number.isFinite)
+  ? JSON.stringify([scope(view),...view.at.map(Math.floor)]) : undefined;
+const feedbackMs=1800;
 
 // Individual location messages have no end marker. Never manufacture a
 // complete result. Suppress only the brief echo of a real outbound listing.
 export class ShopLocations {
   private sent?:{scope:string;at:number};
-  clear(){this.sent=undefined}
+  // An out-of-range response has no request ID. A brief suppression is
+  // safe only for an isolated, actually sent read at the same position.
+  private page?:{key:string;cmd:string;at:number;denied:boolean};
+  private priorTradeAt?:number;
+  clear(){this.sent=undefined;this.page=undefined;this.priorTradeAt=undefined}
+  tradeFeedback(text:string,view?:Viewer,now=Date.now()){
+    if(!this.page||!text.startsWith('MC_TRADE '))return;
+    const p=this.page;
+    if(!p.denied && localKey(view)===p.key && now>=p.at && now-p.at<feedbackMs && pageDenied(text))p.denied=true;
+    else this.page=undefined;
+  }
   submitted(command:string,view?:Viewer,now=Date.now()){
     if(command===shops)this.sent=view?{scope:scope(view),at:now}:undefined;
+    if(!/^\/mycli\s+trade(?:\s|$)/iu.test(command))return;
+    const isolated=this.priorTradeAt===undefined||now-this.priorTradeAt>=feedbackMs;
+    this.priorTradeAt=now;
+    const key=localKey(view);
+    this.page=isolated && key && quotePageHint(command)?{key,cmd:command,at:now,denied:false}:undefined;
   }
   replay(command:string,view?:Viewer,now=Date.now()){
+    const p=this.page;
+    if(p && (now<p.at || now-p.at>=30_000 || localKey(view)!==p.key))this.page=undefined;
+    else if(p?.denied && p.cmd===command)return {
+      text:'同处刚查过该页，收到页码越界提示，未重发。'+quotePageHint(command),
+      failed:true as const,data:{status:'not_dispatched',code:'recent_quote_page_denial',sent:false,terminal:true,retryable:false},
+      feedback:{outcomeKind:'fail_precondition' as const,code:'recent_quote_page_denial',redundantPoll:true as const,terminalNoRetry:true as const}};
     if(command!==shops || !this.sent)return;
     if(!view || scope(view)!==this.sent.scope || now<this.sent.at || now-this.sent.at>=5000){
       this.clear();
