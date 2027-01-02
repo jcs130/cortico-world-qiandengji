@@ -1031,3 +1031,33 @@ it('reviews the matching public title before a dated side activity without relab
     ])expect(saleQuotaIssue({...g,...bad})).toBeUndefined();
   }
 });
+
+it('keeps nearby but distinct builds, personal errands, conflicting dimensions and stale identities separate',()=>{
+  const engine=Object.create(QiandengjiEngine.prototype);
+  const worldKey='minecraft:fixture',task='tm_demo',run='run-8';
+  const project={task,run,plot:{min:[3,65,6],max:[10,69,16]},outputs:new Map([['4,65,8','piston']])};
+  engine.housingViewer=()=>({worldKey});
+  engine.housing={engineering:{current:()=>project}};
+  const owner={slot:1,text:'在办委托',evidenceScope:attemptScope(worldKey,'contract',task,run)};
+  const region={min:[2,65,7],max:[6,67,11],dimension:worldKey};
+  const position={source:'position',region};
+  const block={source:'block',at:[3,65,8],is:'stone_bricks'};
+  function plan(probes:unknown[],text='按工地冻结布局安装红石机关，验收并领取本阶段奖励'){
+    return {text,plan:{steps:[{do:'去现场',verify:probes},{do:'核实通断',judgment:'实测'}]}};
+  }
+  const draft=plan([position,block]);
+  const match=(g:typeof draft)=>engine.engineeringOwner(g,[owner]);
+  expect(match(draft)).toBe(owner);
+  for(const change of [{dimension:'minecraft:other'},{min:[1,65,7]},{max:[3,66,11]},{min:[8,68,9]}])
+    expect(match(plan([{source:'position',region:{...region,...change}},block]))).toBeUndefined();
+  for(const probes of [[position],[block],[position,{...block,at:[3,65,17]}],[position,block,{source:'path'}],
+      [position,block,{source:'position',region:{...region,dimension:'minecraft:other'}}],[position,{...block,at:[3,65]}]])
+    expect(match(plan(probes))).toBeUndefined();
+  for(const text of ['在工地补红石和拉杆','个人另建机关并验收领取阶段奖励','替朋友到工地工程验收并领取阶段奖励',
+      '在邻接工地按冻结布局架设另一套活塞并验收领取阶段奖励','去工地验收机关，不领取奖励','工地验收机关并领取奖励 [8,65,19]'])
+    expect(match(plan([position,block],text))).toBeUndefined();
+  for(const flags of [{projectId:'unrelated'},{siteId:'home'},{kind:'personal'},{target:'pc_other'},{evidenceScope:'old'}])
+    expect(match({...draft,...flags})).toBeUndefined();
+  expect(engine.engineeringOwner(draft,[owner,{...owner,slot:5}])).toBeUndefined();
+  expect(engine.engineeringOwner(draft,[{...owner,evidenceScope:attemptScope(worldKey,'contract',task,'other')}])).toBeUndefined();
+});

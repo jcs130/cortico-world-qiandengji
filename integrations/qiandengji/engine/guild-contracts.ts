@@ -226,8 +226,47 @@ function villageSaleDuplicate(g:ContractPlan,others:readonly Slot[]){
 
 // A project receipt identifies the current site. A terse title or a proposed
 // reward cannot do so. Only veto duplicates; never bind an unverified draft.
-type EngineeringPlan=ContractPlan & {plan?: {steps:readonly {do?:string;judgment?:string|null}[]}|null};
-type EngineeringSite={scope:string;min:readonly number[];max:readonly number[]};
+type EngineeringStep={do?:string;judgment?:string|null;verify?:readonly unknown[]|null};
+type EngineeringPlan=ContractPlan & {plan?: {steps:readonly EngineeringStep[]}|null};
+type EngineeringSite={
+  scope:string;min:readonly number[];max:readonly number[];
+  worldKey:string;outputs:ReadonlyMap<string,string>;diagnosticOnly:boolean;
+};
+function cell(v:unknown):v is number[]{
+  return Array.isArray(v)&&v.length===3&&v.every(Number.isSafeInteger);
+}
+function within(at:readonly number[],bounds:Pick<EngineeringSite,'min'|'max'>,margin=0){
+  return at.every((v,i)=>v>=bounds.min[i]!-margin&&v<=bounds.max[i]!+margin);
+}
+// Read normalized probes, never raw tool arguments or free-form progress.
+// An approach box can include one adjacent step. No margin for a work cell.
+function circuitProbes(steps:readonly EngineeringStep[],site:EngineeringSite){
+  let approach=false,work=false;
+  for(const step of steps){
+    if(step.verify==null)continue;
+    if(!Array.isArray(step.verify))return;
+    for(const probe of step.verify){
+      if(probe?.source==='position'){
+        const b=probe.region;
+        if(!b||b.dimension!==site.worldKey||!cell(b.min)||!cell(b.max)||
+            !within(b.min,site,1)||!within(b.max,site,1))return;
+        let coversOutput=false;
+        for(const key of site.outputs.keys()){
+          const at=key.split(',').map(Number);
+          if(cell(at)&&within(at,b)){coversOutput=true;break;}
+        }
+        if(!coversOutput)return;
+        approach=true;
+      }else if(probe?.source==='block'){
+        if(!cell(probe.at)||!within(probe.at,site))return;
+        work=true;
+      }else if(probe?.source!=='inventory'&&probe?.source!=='equipment'&&probe?.source!=='status'){
+        return;
+      }
+    }
+  }
+  return {paired:approach&&work};
+}
 export function matchingEngineeringSlot(g:EngineeringPlan,others:readonly Slot[],site:EngineeringSite){
   if(!g.plan?.steps?.length||g.evidenceScope||g.blueprint||g.siteId||g.projectId||g.structureId||
      (g.kind&&!/^(?:task|quest|goal|contract)$/u.test(g.kind)))return;
@@ -238,9 +277,15 @@ export function matchingEngineeringSlot(g:EngineeringPlan,others:readonly Slot[]
   const draft=[g.text,g.target,...steps].join('\n').normalize('NFKC');
   if(/玩家|村民委托|村庄委托|托管|私人|朋友|私单|非公会|代办|单独|自用|@|\b(?:commission|vq_|pc_|tm_|contract:)/iu.test(draft))return;
   if(!/通断|机关|活塞|红石|拉杆|电路/u.test(draft)||
-    !steps.some(s=>/\bguild\s+verify\b/iu.test(s))||
-    !steps.some(s=>/\bguild\s+claim\b|领取奖励|交付(?:委托|第.{1,4}阶段)/iu.test(s)))return;
-  let anchored=false;
+     /另建|另行|额外|邻接|另一套|独立|不(?:必|用|再)?(?:验收|领取|领奖)|无需(?:验收|领取|领奖)/u.test(draft))return;
+  const probes=circuitProbes(g.plan.steps,site);
+  if(!probes)return;
+  const explicit=steps.some(s=>/\bguild\s+verify\b/iu.test(s))&&
+    steps.some(s=>/\bguild\s+claim\b|领取奖励|交付(?:委托|第.{1,4}阶段)/iu.test(s));
+  const structured=probes.paired&&/冻结布局|工地|承包|公会/u.test(draft)&&
+    /验收/u.test(draft)&&/领取(?:本?阶段)?奖励|领奖|\bguild\s+claim\b/iu.test(draft);
+  if(!structured&&(!explicit||site.diagnosticOnly))return;
+  let anchored=structured;
   for(const match of draft.matchAll(/[(\[]\s*(-?\d{1,8})\s*,\s*(-?\d{1,8})\s*,\s*(-?\d{1,8})\s*[)\]]/gu)){
     if(!match.slice(1).every((v,i)=>Number(v)>=site.min[i]!&&Number(v)<=site.max[i]!))return;
     anchored=true;
