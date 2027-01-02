@@ -943,6 +943,44 @@ function dialogueFixture(){
 }
 
 const ackSilent='controller_acknowledged_without_speech';
+it('keeps the original operation for one controller turn even if a queued ask is reworded',async()=>{
+  vi.useFakeTimers();
+  const rig=dialogueFixture();
+  try{
+    const send=()=>rig.call({action:'chat',companionId:id,requestId:'wait-2',text:'可以一起去看一下吗'});
+    const start=rig.start();
+    const second=send();
+    await start;
+    const held={failed:true,data:{status:'not_dispatched',reason:'companion_dialogue_pending',
+      previousOperationId:'wait-1',sent:false,retryable:false,terminal:true,goalCompleted:false}};
+    expect(await second).toMatchObject(held);
+    await vi.advanceTimersByTimeAsync(17_000);
+    expect(await send()).toMatchObject(held);
+    expect(rig.send).toHaveBeenCalledTimes(1);
+    rig.set('replied');
+    await rig.read();
+    expect(await send()).not.toMatchObject({failed:true});
+    expect(rig.send).toHaveBeenCalledTimes(2);
+  }finally{vi.useRealTimers();}
+});
+it('scopes the dialogue hold to the addressee and connection, without extending its lifetime',async()=>{
+  vi.useFakeTimers();
+  const rig=dialogueFixture();
+  try{
+    await rig.start();
+    const message={action:'chat',text:'another question',companionId:id,requestId:'wait-2'};
+    await rig.call({...message,companionId:'33333333-3333-4333-8333-333333333333',requestId:'other-1'});
+    expect(rig.send).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(119_950);
+    expect(await rig.call(message)).toMatchObject({failed:true,data:{previousOperationId:'wait-1'}});
+    await vi.advanceTimersByTimeAsync(50);
+    await rig.call(message);
+    expect(rig.send).toHaveBeenCalledTimes(3);
+    rig.bot.game.dimension='the_nether';
+    await rig.call({...message,requestId:'new-world'});
+    expect(rig.send).toHaveBeenCalledTimes(4);
+  }finally{vi.useRealTimers();}
+});
 function silentReceipt(rig:ReturnType<typeof dialogueFixture>,requestId:string){
   const packet=rig.packet(requestId,'closed');
   return {...packet,data:{...packet.data,schema:1,goalCompleted:false,observation:{
