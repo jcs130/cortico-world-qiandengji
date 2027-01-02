@@ -22,6 +22,7 @@ import { Vec3 } from 'vec3';
 import { ContractRelease } from './contract-release.ts';
 import { VillageCommissions, villagePlanKey, villageReferenceIssue, wrongVillageSettlement } from './village-commissions.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
+import { ContractReadIndex } from './contract-read-index.ts';
 import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { deliveredSupplyGoal } from './daily-supply.ts';
 import type { SupplyDelivery } from './contract-receipt.ts';
@@ -3210,7 +3211,11 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const receivedAt=Date.now();
       const localText=this.journalClock?.project(text,this.housingViewer(),receivedAt)??text;
       const page=progress?.observe(localText,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid,receivedAt,
-        proof=>this.settleDeliveredSupply(proof),taskKey=>this.prepareDeliveryRead?.(taskKey));
+        proof=>this.settleDeliveredSupply(proof),taskKey=>this.prepareDeliveryRead?.(taskKey),receipt=>{
+          const view=this.housingViewer?.();
+          if(view&&view.ownerUuid===receipt.owner&&this.readIndex(view)?.note(receipt,receivedAt)===false)
+            this.diag?.write?.({lane:'link',event:'contract-index-unavailable',msg:'Read pointer not persisted. Retaining live proof only.'});
+        });
       if(page?.journal.filter==='mine'||text.startsWith('MC_GUILD_STATUS '))this.prepareDeliveryLookup?.();
       if(page)this.contractRelease?.journal(page.journal,page.at,this.housingViewer());
       if(page&&bot&&this.housing?.engineering?.onSelfJournal){
@@ -3445,12 +3450,34 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     },5000).catch(()=>this.diag?.write?.({lane:'link',event:'village-read-unavailable',
       msg:'Personal village status not confirmed. No automatic retry.'}));
   }
+  private readIndex(view:Viewer){
+    if(this.dataDir)return new ContractReadIndex(this.dataDir,this.goalCheckpointScope(),view.worldKey,view.ownerUuid);
+  }
+  private receiptReadGeneration?:number;
+  private readContractOnEntry(bot:Bot,view:Viewer){
+    if(!this.dataDir||this.receiptReadGeneration===view.connection||!this.rpgProgress)return;
+    const pointers=this.readIndex(view)?.load(Date.now());
+    if(!pointers?.length)return;
+    const match=()=>this.rpgProgress?.receiptRead(this.goalTable().list,pointers,view.ownerUuid,view.worldKey,Date.now());
+    const read=match();
+    if(!read||!this.canReadAtSpawn(read.command.slice(1)))return;
+    this.receiptReadGeneration=view.connection;
+    void withCommandPacing(bot,undefined,()=>{
+      const here=this.housingViewer();
+      if(!here||here.connection!==view.connection||here.revision!==view.revision||here.ownerUuid!==view.ownerUuid||
+        here.worldKey!==view.worldKey||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||
+        this.combat?.active||this.executor?.attacking||!this.canReadAtSpawn(read.command.slice(1)))return;
+      const fresh=match();
+      if(fresh?.slot===read.slot&&fresh.revision===read.revision&&fresh.command===read.command)bot.chat(read.command);
+    },5000).catch(()=>this.diag?.write?.({lane:'link',event:'contract-read-unavailable',msg:'No fresh confirmation. No retry or submission.'}));
+  }
   private async afterJournal(bot:Bot,start:Viewer|undefined){
     const view=this.housingViewer();
     if(!start||!view||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'
       ||start.connection!==view.connection||start.worldKey!==view.worldKey||start.revision!==view.revision
       ||start.ownerUuid!==view.ownerUuid)return;
     this.readVillageOnEntry(bot,view);
+    this.readContractOnEntry?.(bot,view);
     // A first page of 'all' can omit the live commission; use at most one
     // scoped 'mine' read in this case. A saved goal is never proof of a run.
     if(!this.surveyRead&&this.rpgProgress&&this.canReadAtSpawn('mycli guild status'))

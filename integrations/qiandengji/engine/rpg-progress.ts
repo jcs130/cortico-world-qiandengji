@@ -1,4 +1,5 @@
-import { ContractReceipts, type SupplyDelivery } from './contract-receipt.ts';
+import type {ReadPointer} from './contract-read-index.ts';
+import { ContractReceipts, type Receipt, type SupplyDelivery } from './contract-receipt.ts';
 import {approachPortal,checkPortalBlock,returnPortal,surveyReference} from './survey-reference.ts';
 import {createHash} from 'node:crypto';
 import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedShelterStatus } from './server-query.ts';
@@ -47,9 +48,13 @@ function requiresPhysicalReward(text:string,checkpoint?:GoalCheckpoint):boolean 
   const asserted=checkpoint&&credited
     ? claim.split(/[，,；;。！？!?\r\n]/u).filter(s=>!isRewardDisclaimer(s)).join('，')
     : claim;
+  // Receiving the claim receipt is distinct from withdrawing its contents.
+  // Only the plain workflow label can refer to a queue credit here.
+  const filing=credited&&/^领奖回执$/u.test(criterion.trim())&&
+    /^(?:第?阶段\s*\d+\s*通过后)?领取奖励$/u.test(checkpoint?.do.trim()??'');
   if (physical.test(asserted)||/(?:领奖|领赏|到账)/u.test(asserted)||
       physical.test(criterion.replace(/领奖回执到账/gu,''))||
-      (checkpoint&&physical.test(checkpoint.do))) return true;
+      (checkpoint&&!filing&&physical.test(checkpoint.do))) return true;
   if (!/(?:领奖|领赏|到账)/u.test(text+' '+criterion))return false;
   return !checkpoint||!credited;
 }
@@ -596,7 +601,7 @@ export class RpgProgress {
     if(this.records.size>=24)this.records.delete(this.records.keys().next().value!);
     this.records.set(key,row);
   }
-  observe(text:string,username:string,uuid:string|undefined,now=Date.now(),onSupply?:(delivery:SupplyDelivery)=>void,onActive?:(taskKey:string)=>void){
+  observe(text:string,username:string,uuid:string|undefined,now=Date.now(),onSupply?:(delivery:SupplyDelivery)=>void,onActive?:(taskKey:string)=>void,onReceipt?:(r:Receipt)=>void){
     if(!this.world||!uuid||!username||text.length>65536)return;
     if(this.subject&&this.subject!==uuid){const world=this.world;this.reset();this.bind(world);}
     this.subject=uuid;
@@ -612,6 +617,7 @@ export class RpgProgress {
       this.receipts.supplyReceipt(row,uuid,this.world,now);
       if(active){this.receipts.noteSession(row);onActive?.(active);}
       const proof=this.receipts.observe(row,uuid,this.world,now);
+      if(proof)onReceipt?.(proof);
       if(proof?.state==='completed'){
         // Close only the exact admission entry. An old accepted row cannot
         // later supersede this proof or reactivate this slot as live work.
@@ -784,6 +790,20 @@ export class RpgProgress {
       if(!newer)return {journal:v,at};
     }
   }
+  // No restored proof. Only a fresh personal journal may lead to one exact
+  // lookup. A rebind, suspension, conflicting goal or prior reply cancels it.
+  receiptRead(goals:readonly ContractSlot[],pointers:readonly ReadPointer[],owner:string,world:string,now:number){
+    if(!owner||this.subject!==owner||!world||this.world!==world||!this.journalPage||
+        now<this.journalPage.at||now>=this.journalPage.validUntil)return;
+    for(const g of goals){
+      if(g.status&&g.status!=='active'&&g.status!=='blocked'||g.recheckHold||!guildContractGoal(g))continue;
+      for(const p of pointers){
+        if(!this.receipts.canReadSaved(g,p.id,p.run,p.ended,(key,run)=>attemptScope(world,'contract',key,run)))continue;
+        const command=QIANDENGJI_SERVER_QUERIES.find(q=>q.id==='journal.receipt')?.command([p.id,p.run]);
+        if(command)return {slot:g.slot,revision:g.revision,command};
+      }
+    }
+  }
   private settlement(goal:ContractGoal,scope:string|undefined,now:number){
     return this.receipts.find(goal,scope,now,(key,run)=>attemptScope(this.world,'contract',key,run));
   }
@@ -824,7 +844,7 @@ export class RpgProgress {
       return ref+proof.id+displayAttempt(proof.run,8)+
         (proof.source==='commit'?' 本人已交单。':' 本人原场次历史已完成。')+
         rewardReceiptSummary+(goal.status==='blocked'?'原槽已受阻，仅恢复验收 mc_goal '+JSON.stringify({resume:goal.slot})+'，勿返工或重交。':
-          next+'；齐后 done。勿返工、重交或另接。');
+          next+'；路线等独立条件另查实证，齐后 done。勿返工、重交或另接。');
     }
     return stale;
   }

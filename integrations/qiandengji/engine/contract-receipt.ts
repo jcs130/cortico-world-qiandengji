@@ -1,4 +1,4 @@
-import {compatibleContractKeys, guildContractReleased, guildTaskProgress} from './guild-contracts.ts';
+import {compatibleContractKeys, guildContractGoal, guildContractReleased, guildTaskProgress} from './guild-contracts.ts';
 
 // Private, owner-scoped terminal receipts and historical readbacks are
 // different evidence. Neither creates a new goal binding, infers contents
@@ -40,7 +40,7 @@ export function contractReceipt(v:Packet) {
   return {id,run,session,at,seq,owner:v.subjectUuid,source:'history' as const,
     state:state as 'completed'|'cancelled'|'unknown',ended:typeof v.endedAt==='number'?v.endedAt:undefined};
 }
-type Receipt=NonNullable<ReturnType<typeof contractReceipt>>;
+export type Receipt=NonNullable<ReturnType<typeof contractReceipt>>;
 export type SupplyDelivery = { id:string; run:string; world:string; owner:string; at:number; amount:number };
 type Goal={text:string;target?:string|null;evidenceScope?:string;at?:number;revisionStartedAt?:number;restartAttempt?:boolean};
 function compatibleReceipt(goal:Goal,id:string,run:string){
@@ -49,6 +49,24 @@ function compatibleReceipt(goal:Goal,id:string,run:string){
   return ![...goal.text.matchAll(/\b(?:tm|db)_[a-z0-9_]+\b/gu)].some(([key])=>key!==id) &&
     ![...goal.text.matchAll(/(?:\brunId\s*[:=：]?\s*|@)([\da-f-]{8,36})\b/giu)].some(([,ref])=>!run.startsWith(ref.toLowerCase()));
 }
+// A prose target is not an identity. It may qualify a previously bound slot
+// only when both fields name exactly one intact market key. Never enroll a
+// draft, accept a quoted shortcut, or infer an attempt from a name.
+function matchesReceipt(goal:Goal,scope:string,id:string,run:string,ended:number,binding:(id:string,run:string)=>string){
+  if(!goal.target||goal.restartAttempt||scope!==binding(id,run)||!compatibleReceipt(goal,id,run))return false;
+  const key='contract:'+id;
+  if(goal.target===id||goal.target===key||goal.target===key+':'+run||goal.target===key+'@'+run)return true;
+  if(!contractPattern.test(id)||scope!==goal.evidenceScope||!guildContractGoal(goal)||
+      !validTime(goal.at)||goal.at>ended||goal.revisionStartedAt!==undefined&&
+      (!validTime(goal.revisionStartedAt)||goal.revisionStartedAt>ended))return false;
+  return [goal.target,goal.text].every(text=>{
+    const refs=text.match(/(?:tm|db)_[a-z0-9_]+/giu);
+    if(refs?.length!==1||refs[0]!==id||/[@/\\]|(?:\brun(?:Id)?\b|场次|contract\s*[:：])|[\da-f]{8}-[\da-f-]{27}/iu.test(text))return false;
+    const [before,after]=text.split(id);
+    return /(?:^|[\s，。；、：,;(（])$/u.test(before)&&/^(?:$|[\s，。；、：,;)）])/u.test(after);
+  });
+}
+
 export class ContractReceipts {
   private readonly checked=new Set<string>();
   private latest?:{session:string;seq:number};
@@ -207,17 +225,20 @@ export class ContractReceipts {
         binding(m[1],m[2])!==goal.evidenceScope||!compatibleReceipt(goal,m[1],m[2]))return;
     return {query:'journal.receipt',arguments:[m[1],m[2]]};
   }
+  /** This pointer can only select a read, never populate proofs. */
+  canReadSaved(goal:Goal,id:string,run:string,ended:number,binding:(id:string,run:string)=>string){
+    return !!goal.evidenceScope&&validTime(goal.at)&&goal.at<=ended&&
+      (goal.revisionStartedAt===undefined||validTime(goal.revisionStartedAt)&&goal.revisionStartedAt<=ended)&&
+      !this.checked.has(id+':'+run)&&matchesReceipt(goal,goal.evidenceScope,id,run,ended,binding);
+  }
   /** Same-session pointer for a fresh read, never evidence for closing a goal. */
   reference(goal:Goal,scope:string|undefined,now:number,binding:(id:string,run:string)=>string){
     if(!scope||!validTime(now)||!goal.target||goal.restartAttempt||goal.evidenceScope&&goal.evidenceScope!==scope)return;
     for(const r of this.proofs.values()){
-      const source='contract:'+r.id;
-      if(goal.target!==r.id&&goal.target!==source&&goal.target!==source+':'+r.run&&goal.target!==source+'@'+r.run)continue;
-      if(!compatibleReceipt(goal,r.id,r.run))continue;
       if(now<r.at-5000||now-r.at>600_000||!r.ended||goal.at!==undefined&&(!validTime(goal.at)||goal.at>r.ended+5000)||
          (dailyCommit(r.id)&&(goal.at===undefined||goal.at>r.ended||goal.revisionStartedAt!==undefined&&
            (!validTime(goal.revisionStartedAt)||goal.revisionStartedAt>r.ended)))||
-         scope!==binding(r.id,r.run))continue;
+         !matchesReceipt(goal,scope,r.id,r.run,r.ended,binding))continue;
       return r;
     }
   }
