@@ -15,6 +15,7 @@ import { bindHostBody, bodyDeliveryKey, bodyGuide, bodyIntention, bodySceneParts
 import { requestBodyState, hasStableToolState, noteRestriction, voiceRestriction, disclosureSample, replyFeedback, plannerAttribution, admissionTrace, archivedMapOutcome, executionOutcome, interruptedDialogue, dialogueOutcome, companionModeOutcome, companionRecallRefusal, workerBoundary, workerOutcome, workerReadFeedback, connectionRefusal } from './trace.ts';
 import { TrackingBarCadence, SkillTitleCadence, trialArchiveField } from '#qiandengji';
 import { DisplayedScene, projectMinecraftBatch, projectedSystemPacket, type ProjectableEvent } from './event-view.ts';
+import { CompanionSpeechView } from './companion-speech-view.ts';
 import type { HostCombatDriver } from 'agent-mc-world/decisions';
 import { switchReceipt, contextScopeKey, currentHandoff, unreadyHandoff, waitingForConnection, handoffGoals, handoffProposal, ForegroundAdmission, terminalChatNoop, minecraftScope, observedScope as nativeScope, sameGeneration, scopePrefix, withScopePrefix, type MinecraftScope } from './scope.ts';
 import { ANALYSIS, CHAT_INTENT, CHAT_REPLY, currentSceneParts, sceneFooting, EVIDENCE, formatSceneUpdate, isPassiveHudTimer, passiveAmbient, MEMORY, minecraftObservation, nativeWorldTransition, OBSERVATION, type SceneAnchor, scopedPlayerPresence, SNAPSHOT, SYSTEM, takeNearbyGreeting } from './observation.ts';
@@ -218,6 +219,7 @@ const definition = (hostBody?: HostBody) => ({
     const { cfg } = context;
     const sceneParts = hostBody ? bodySceneParts : currentSceneParts;
     const displayedScene = new DisplayedScene();
+    const companionSpeech = new CompanionSpeechView();
     interface ActiveBody {
       reanchorScene(): void;
       notifyBodyPlan?(facts: ReturnType<MinecraftAgentClient['status']>['facts']): void;
@@ -324,6 +326,7 @@ const definition = (hostBody?: HostBody) => ({
       const log = worldHost.log;
       const lease = Symbol(context.id);
       displayedScene.reset();
+      companionSpeech.reset();
       const current = () => active?.lease === lease;
       let pendingScene: { key: string; at: number; after: number; transition: boolean } | undefined;
       let lastScene: SceneAnchor | undefined;
@@ -783,6 +786,7 @@ const definition = (hostBody?: HostBody) => ({
         } : undefined,
         reanchorScene() {
           displayedScene.reset();
+          companionSpeech.reset();
           const key = lastScene?.key ?? observedScope(instanceScope, body.status().facts).world;
           lastScene = undefined;
           if (pendingScene) {
@@ -1108,18 +1112,22 @@ const definition = (hostBody?: HostBody) => ({
           ? contextScopeKey(observedScope(active.scope,status.facts)) : null };
       },
       projectEventBatch(events) {
+        let live: Parameters<typeof projectMinecraftBatch>[2];
         if (active?.serverPack === 'qiandengji' && events.some(e=>e.type===SYSTEM && e.meta?.systemState===true)) {
           const s=active.body.status();
           if(s.connection?.ready && s.facts && 'readiness' in s.facts && s.facts.readiness) {
             const scope=observedScope(active.scope,s.facts);
             const contextScope=contextScopeKey(scope);
-            if (contextScope && scope.world) return projectMinecraftBatch(events,displayedScene,{
+            if (contextScope && scope.world) live = {
               source:context.id, bodyRun:active.body.journal.run, world:scope.world, contextScope,
               readiness:s.facts.readiness, now:Date.now()
-            });
+            };
           }
         }
-        return projectMinecraftBatch(events,displayedScene);
+        const view = projectMinecraftBatch(events,displayedScene,live);
+        return active?.serverPack === 'qiandengji' && !hostBody
+          ? companionSpeech.project(events,active.body.journal.run,view)
+          : view;
       },
       handoffState() {
         const status = active?.body.status();
