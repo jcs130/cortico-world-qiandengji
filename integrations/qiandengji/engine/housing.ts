@@ -105,7 +105,12 @@ function corner(value:unknown):Point|undefined {
   const p=value.split(',').map(Number);
   if(point(p)) return p;
 }
-const projectRefresh='工程委托另查 /mycli guild market <任务ID>，仅本人已锁定的当前工地有效。无权则 block 记录，先备料或推进别项。';
+// Both spellings dispatch the same read-only detail query on this server.
+// Keep mutations, flags, listings and other ids outside the single-flight key.
+function detailId(command:string){
+  return /^\/mycli\s+guild\s+(?:engineering|market)\s+([\w.-]{1,96})$/iu.exec(command.trim())?.[1];
+}
+const projectRefresh='工程先查 /mycli guild market <任务ID> 核对本人本阶段承包区。缺凭证不等于被拒，住宅查询不核工程。';
 function siteGrant(d:Row,viewer:Viewer,now:number):Project|undefined {
   const plan=d.construction as Row|undefined;
   if(d.scope!=='project'||!name(d.id)||!uuid.test(viewer.ownerUuid)||typeof d.subjectUuid!=='string'
@@ -445,7 +450,8 @@ class EngineeringAccess {
   // Facts come from the same owner-bound detail as the admission gate. The
   // brief is a read-only projection: replay never refreshes a permit or check.
   private lastReplay?: {project:Project; count:number};
-  private routeRead?: {project:Project; at:number; repeats:number};
+  private routeRead?: {task:string; viewer:Viewer; at:number};
+  private editedDetail?: Project;
   private lastMiss?: {project:Project; command:string; at:number};
   // Tab completion is advisory, not a way to submit a protection or progress
   // check. Keep the original unconfirmed result tied to this exact prompt.
@@ -470,25 +476,34 @@ class EngineeringAccess {
         ...(!miss?{redundantPoll:true as const,terminalNoRetry:true as const}:{})}};
   }
   recentInspection(command:string,viewer:Viewer|undefined,now=Date.now()){
+    const id=detailId(command);
+    if(!id)return;
     const site=this.foreign(viewer,now);
-    if(site&&now-site.at<45_000&&command==='/mycli guild engineering '+site.task)
+    if(site&&now-site.at<45_000&&id===site.task)
       return {text:'刚已查过，未重发。'+this.locationNote(site),
         data:{status:'recent_read',task:site.task,observedAt:site.at,sent:false},
         feedback:{outcomeKind:'ok_reused' as const,code:'foreign_engineering_site',redundantPoll:true as const,terminalNoRetry:true as const}};
+    // A sent route request is not a receipt. Never use a Project object's
+    // identity here: a same-attempt detail packet replaces it on each read.
+    // Only a current, matching connection can receive an owner plot hint.
     const route=this.routeRead;
-    // An actual detail packet ties this route to its owner, attempt and
-    // plot. Don't suppress the first engineering read or refresh authority.
-    if(route&&now>=route.at&&now-route.at<12_000&&!this.pending(now)&&
-      command==='/mycli guild engineering '+route.project.task&&this.context(viewer,now)===route.project){
-      const {task,plot,observed}=route.project;
-      return {text:'刚已请求该工程，未重发。本人承包工地 '+plot.plotId+' ['+plot.min+']至['+plot.max+
-        ']。仅作定位，施工前核对当前阶段及授权 /mycli guild market '+task+'。',
-        data:{status:'recent_read',task,stage:route.project.stage,observedAt:observed,sent:false},
-        feedback:{outcomeKind:'ok_reused' as const,code:'recent_engineering_route',redundantPoll:true as const,
-          ...( ++route.repeats>=2 ? {terminalNoRetry:true as const} : {})}};
+    if(route&&viewer&&same(viewer,route.viewer)&&now>=route.at&&now-route.at<12_000&&
+       id===route.task){
+      const p=this.context(viewer,now),task=route.task;
+      const feedback={outcomeKind:'ok_reused' as const,code:'recent_engineering_route',
+        redundantPoll:true as const,terminalNoRetry:true as const};
+      if(!p||p.task!==task||this.pending(now)||now-p.at>=90_000)return {
+        text:'此工程的详情查询已发，未重发。engineering 和 market 同源，勿换别名重试。看原系统回执，不代表已有新凭证或验收结果。',
+        data:{status:'already_requested',task,requestedAt:route.at,sent:false},feedback};
+      if(p.at>=route.at&&this.current(viewer,now)===p)return {
+        text:'同一工程详情，未重发，不延长授权。'+this.brief(viewer,now),
+        data:{status:'recent_read',task,stage:p.stage,observedAt:p.observed,sent:false},feedback};
+      return {text:'刚已请求该工程，未重发。本人承包工地 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+
+        ']。仅作定位，不代表已核到最新授权。先看原回执，勿换别名重试。',
+        data:{status:'recent_read',task,stage:p.stage,observedAt:p.observed,sent:false},feedback};
     }
     const p=this.current(viewer,now);
-    if(!p||this.pending(now)||now-p.at>=12_000||now-p.observed>=12_000
+    if(!p||p===this.editedDetail||this.pending(now)||now-p.at>=12_000||now-p.observed>=12_000
       ||command.trim()!=='/mycli guild market '+p.task)return;
     if(this.lastReplay?.project!==p)this.lastReplay={project:p,count:0};
     return {text:'刚查过本人承包详情，未重发，不延长授权。'+this.brief(viewer,now),
@@ -723,6 +738,8 @@ class EngineeringAccess {
       if((s.skill==='build'||s.skill==='dig')&&s.outcome==='ok'&&x.changed.target){
         this.clearCircuit();
         this.layoutChanged=true;
+        this.editedDetail=p;
+        this.routeRead=undefined;
         newlyTested=false;
         continue;
       }
@@ -840,16 +857,14 @@ class EngineeringAccess {
   }
   submitted(command:string,now=Date.now(),viewer?:Viewer){
     if(/^\/mycli\s+guild\b/iu.test(command)){
-      const task=/^\/mycli\s+guild\s+engineering\s+([\w.-]{1,96})$/iu.exec(command)?.[1];
+      const task=detailId(command);
       this.askedSite=task&&viewer&&uuid.test(viewer.ownerUuid)?{task,at:now,viewer:{...viewer}}:undefined;
+      if(task)this.routeRead=this.askedSite;
       if((task&&task!==this.foreignSite?.task)||/^\/mycli\s+guild\s+(?:abandon|claim|accept|cancel|submit|verify)\b/iu.test(command))this.foreignSite=undefined;
     }
     if(/^\/mycli\s+guild\s+(?:market|engineering|verify|claim|accept|cancel|submit|abandon)\b/iu.test(command))this.switchRevision++;
-    const project=this.context(viewer,now);
-    if(project&&command==='/mycli guild engineering '+project.task)
-      this.routeRead={project,at:now,repeats:0};
     if(/^\/mycli\s+guild\s+verify\b/iu.test(command)){
-      this.awaiting=undefined;this.site=undefined;this.submittedAt=now;this.sentBy=viewer;
+      this.routeRead=undefined;this.awaiting=undefined;this.site=undefined;this.submittedAt=now;this.sentBy=viewer;
     }
     else if(/^\/mycli\s+guild\s+(?:abandon|claim|accept|cancel|submit)\b/iu.test(command)){
       if(this.entry)this.entry.cancelled=true;
@@ -897,9 +912,15 @@ class EngineeringAccess {
         const expected=next&&ticket&&!ticket.cancelled&&same(ticket.viewer,viewer)&&ticket.id===next.task
           &&ticket.run===next.run&&ticket.stage===next.stage;
         if(!expected&&ticket)ticket.cancelled=true;
+        // The first or a non-owning reply can arrive before the next model
+        // call. Keep its request time, but never transfer it across attempts.
+        const request=this.routeRead;
         this.clearProject();
+        if(!prior&&request&&request.task===d.id&&same(viewer,request.viewer))
+          this.routeRead=request;
       }
       this.refreshable=undefined;
+      this.editedDetail=undefined;
       this.recent=this.site=next;
       if(next&&pending&&same(viewer,pending.viewer)&&now>=pending.at&&now-pending.at<=15_000
           &&Math.abs(now-Number(pending.packet.observedAt))<=30_000&&next.task===pending.packet.task
@@ -974,7 +995,7 @@ class EngineeringAccess {
         stalled:this.check?.count===count&&this.check.total===total&&this.check.sample?.signature===detailed?.signature};
   }
   invalidate(){if(this.entry)this.entry.cancelled=true;this.awaiting=undefined;this.clearProject();}
-  private clearProject(){this.refreshable=undefined;this.lastSwitchRead=undefined;this.switchReadBudget=0;this.routeRead=undefined;this.clearCircuit();this.site=undefined;this.recent=undefined;this.refresh=undefined;}
+  private clearProject(){this.refreshable=undefined;this.lastSwitchRead=undefined;this.switchReadBudget=0;this.routeRead=undefined;this.editedDetail=undefined;this.clearCircuit();this.site=undefined;this.recent=undefined;this.refresh=undefined;}
   current(viewer:Viewer|undefined,now:number){
     const p=this.site;
     if(p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<90_000&&now-p.observed<90_000)return p;
@@ -988,7 +1009,7 @@ class EngineeringAccess {
     if(!p&&project)return '[工程验收] '+project.task+' 工地 ['+project.plot.min+']至['+project.plot.max+']。'+(advice??'仅定位。')+'施工前重查 /mycli guild market '+project.task+'。';
     // Keep fresh evidence ahead of the static bill of materials when the
     // consumer has a smaller scene budget than this server's checklist.
-    if(p)return '[本人承包] '+p.task+' 第'+p.stage+'阶段 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+']，仅场内指定材料逐格安装。'+
+    if(p)return '[本人承包] '+p.task+' 第'+p.stage+'阶段 '+p.plot.plotId+' ['+p.plot.min+']至['+p.plot.max+']，当前有工地凭证（与住宅分开），只按指定材料逐格安装。'+
       (advice??'施工后到场 /mycli guild verify。')+(p.checklist?'总要求（非缺口）'+p.checklist+'。':'')+'过期重查 /mycli guild market '+p.task+'。';
   }
 }
@@ -1197,8 +1218,9 @@ export class Housing {
     const plot=this.current(viewer,now);
     if (!plot) {
       if(known&&viewer&&same(known.viewer,viewer)&&now>=known.at)
-        return '千灯纪施工未受理。旧住宅授权已过期，不代表失去地块。'+refresh+' 刷新后核对范围再施工，重复提交不会刷新凭据。';
-      return '千灯纪施工未受理。缺少本世界有效地块授权，单格放置预检不能授权整栋房屋。'+refresh+why;
+        return '千灯纪施工未受理。旧住宅授权已过期，不代表失去地块。'+why+'仅建住宅时'+refresh+' 重试不会刷新凭据。';
+      const split=writes.length!==steps.length?'工程逐格 build，移动另下单。':'';
+      return '千灯纪施工未受理。未核到本次落格的有效凭证。'+why+split+'仅建住宅时'+refresh;
     }
     if (projectChest!==undefined && (!point(projectChest) || !contains(plot,projectChest)))
       return '工地箱必须在本人授权的同一地块内，请更换 chest 坐标。';
@@ -1206,7 +1228,7 @@ export class Housing {
       const issue='blueprint' in step && step.blueprint
         ? blueprintRefusal(step,plot,design(step.blueprint))
         : inside(step,plot)?null:'请重新核对全部施工格。';
-      if (issue) return '千灯纪施工未受理。请在本人住宅 '+plot.plotId+' 的 ['+plot.min+'] 至 ['+plot.max+'] 内用绝对坐标施工。'+issue+why;
+      if (issue) return '千灯纪施工未受理。建住宅请在本人住宅 '+plot.plotId+' 的 ['+plot.min+'] 至 ['+plot.max+'] 内用绝对坐标施工。'+issue+why;
     }
     return null;
   }
