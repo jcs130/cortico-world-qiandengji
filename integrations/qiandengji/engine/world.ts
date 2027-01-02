@@ -65,7 +65,7 @@ import { QiandengjiBridge } from './bridge.ts';
 import {publicDenial,sameBreak} from './public-structure.ts';
 import { NativeRpgState } from './native-rpg.ts';
 import {GuildEvidence} from './guild-evidence.ts';
-import {submissionRef, saleQuotaIssue, boundVillageSale, duplicateContractAdvice, guildContractGoal, guildDraft, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
+import {submissionRef, saleQuotaIssue, boundVillageSale, duplicateContractAdvice, matchingEngineeringSlot, guildContractGoal, guildDraft, matchingContractSlot, unboundContractTitle, type ContractGoal} from './guild-contracts.ts';
 import {ChatPolicyState} from './chat-policy.ts';
 import { isProtectedCatch } from './catch-policy.ts';
 import { donationAvailable, donationInventory, donationHint, ordinaryStack } from './donation.ts';
@@ -618,15 +618,20 @@ protected readonly trialSearch = new TrialSearchState();
       const issue=this.housing?.engineering?.switchIssue?.(steps,this.housingViewer());
       if(issue)return issue;
     }
-    if(this.housing&&steps.some(s=>s.skill==='use'&&s.item&&s.at)){
+    if(this.housing&&steps.some(s=>(s.skill==='use'&&s.item&&s.at)||(s.skill==='harvest'&&s.replant))){
       const trial=this.trialSearch?.facts();
       const inTrial=trial?.fresh&&'participant' in trial&&trial.participant===true&&trial.active===true;
       const bot=this.bridge?.bot;
       if(bot&&!inTrial){
-        const issue=this.housing.cultivationIssue(steps,this.housingViewer(),at=>{
-          const block=bot.blockAt?.(new Vec3(...at));
-          return block&&bot.canSeeBlock?.(block)?block.name:undefined;
-        });
+        const viewer=this.housingViewer();
+        const issue=this.housing.harvestIssue(steps,viewer,at=>this.checks.harvestChecks(at,viewer))
+          ??this.housing.cultivationIssue(steps,viewer,at=>{
+            const block=bot.blockAt?.(new Vec3(...at));
+            return block&&bot.canSeeBlock?.(block)?block.name:undefined;
+          },Date.now(),at=>{
+            const sow=this.checks.harvestChecks(at,viewer).sowing;
+            return sow?.phase==='replant'?sow.seed:undefined;
+          });
         if(issue)return issue;
       }
     }
@@ -1003,8 +1008,10 @@ protected readonly trialSearch = new TrialSearchState();
     if(matching.every(g=>g.status==='paused'))return true;
     if(matching.some(g=>g.status!=='paused'&&g.status!=='blocked')&&
         (!this.housing?.engineering?.stalledCircuit?.(this.housingViewer(),now)||this.awaitingRepair(scope,now)))return false;
-    // A blocked goal is still the same attempt. Only fresh material evidence
-    // can reveal a repair option here. Never reopen a deliberately paused goal.
+    // Reveal new on-site evidence only for this exact attempt, after honoring
+    // a deliberate pause. This does not mutate the goal or unlock a check.
+    const fault=this.housing?.engineering?.deckFault?.(this.housingViewer(),now);
+    if(fault?.task===task&&fault.run===run)return false;
     return this.repairLead(now)?.scope!==scope;
   }
   private projectGoals(scope:string,now:number){
@@ -1185,12 +1192,19 @@ protected readonly trialSearch = new TrialSearchState();
       return this.readSurvey(view,'journal');
     }};
   }
+  private engineeringOwner(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]){
+    const view=this.housingViewer();
+    const site=view&&this.housing?.engineering?.current?.(view,Date.now());
+    if(!view||!site?.outputs.size)return;
+    return matchingEngineeringSlot(goal,others,{min:site.plot.min,max:site.plot.max,
+      scope:attemptScope(view.worldKey,'contract',site.task,site.run)});
+  }
   protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[],
       slot?:number, reviewExisting?:(owner:{slot:number;revision?:number})=>void){
     if(goal===this.contractResume&&this.villageOrders?.canReview(goal,this.housingViewer(),Date.now()))return null;
     const conflict=saleQuotaIssue(goal)??villageReferenceIssue(goal)??this.villageOrders?.dispatchIssue(goal,this.housingViewer(),Date.now());
     if(conflict)return conflict;
-    const owner=matchingContractSlot(goal,others);
+    const owner=matchingContractSlot(goal,others)??this.engineeringOwner(goal,others);
     if(owner){
       // Only point to an existing row on this board. Recognition cannot
       // establish ownership, transfer judgments, or mark the order done.
@@ -1213,7 +1227,8 @@ protected readonly trialSearch = new TrialSearchState();
     if(delivery!==undefined)return delivery;
     const progress=this.progressHere();
     if(!goal.evidenceScope){
-      const owner=matchingContractSlot(goal,this.goalTable().list);
+      const peers=this.goalTable().list;
+      const owner=matchingContractSlot(goal,peers)??this.engineeringOwner(goal,peers);
       if(owner)return '该草稿未绑定，不能确认进度或交付。核对原槽 #'+owner.slot+' v'+(owner.revision??1)+'。';
     }
     if(!progress&&(guildContractGoal(goal)||guildDraft(goal)))return '未连接到原世界，无法核实本人委托交付。';
@@ -1943,6 +1958,9 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         args[1]=display.text;
         args[3]={...options,meta:{...options.meta,serverQuery:display.data}};
       }
+    }
+    if (bot && type==='minecraft.chat.sent' && options?.meta?.outgoing===true && options.meta.direction==='outgoing') {
+      this.numenNearby?.observeLocalDelivery?.(options.meta.chatDelivery,Date.now());
     }
     if (type==='minecraft.chat' && bot && options?.meta?.channel==='nearby-voice') {
       const identity=this.voiceBindings?.conversationIdentity(bot,args[4],options.meta);
@@ -3725,7 +3743,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if(report.kind==='blocked'&&report.steps.some(s=>s.skill==='build'&&s.outcome==='fail'&&
         /^放置未确认后的保护查询 deny: [^\r\n]{0,100}\bhousing_(?:outside_assigned_plot|public_road)\b/u.test(s.detail?.text??s.why??'')))
         this.checkLightPlot?.();
-      if(report.steps.some(s=>s.outcome==='ok'&&['build','dig','excavate','level','use'].includes(s.skill??'')))this.checks?.clear();
+      // A failed post-plant can follow an actual harvest. Never carry forward
+      // a positive pre-cut check across this partial terminal result.
+      if(report.steps.some(s=>s.skill==='harvest'||s.outcome==='ok'&&['build','dig','excavate','level','use'].includes(s.skill??'')))this.checks?.clear();
       const check=this.housing?.engineering?.changed(report.steps,this.housingViewer(),Date.now());
       const bot=this.bridge?.bot;
       if(check&&bot&&this.canReadAtSpawn(check.command.slice(1))){

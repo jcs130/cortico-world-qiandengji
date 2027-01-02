@@ -9,6 +9,8 @@ export interface CircuitReading {
   failures: Map<string,CellFault>;
   signature:string;
   partsComplete?:true;
+  /** Set only by a fresh current_step sample. Independent of signal count. */
+  connected?:boolean;
   /** Surplus is valid only for this complete, identified check. */
   wireSurplus?:number;
 }
@@ -83,5 +85,9 @@ export function readEngineeringDetail(d:Row,p:{task:string;run:string;stage:numb
   const reason=Object.keys(value.missingComponents).length?'missing_components':'signal_not_observed';
   const sample=readCircuit(value,p,reason,count,total);
   if(!sample)return;
+  if(typeof value.connected==='boolean'){
+    sample.connected=value.connected;
+    sample.signature+=value.connected?':linked':':split';
+  }
   return {sample,count,total,at:Math.min(now,Number(c.observedAt))};
 }

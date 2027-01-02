@@ -9,13 +9,17 @@ function address(command:string) {
   return match[1]!.toLowerCase()+' '+match.slice(2,5).map(Number).join(' ');
 }
 
+type Sowing={crop:string;seed:string;phase:'after_harvest'|'replant'};
+const seeds=new Map([['wheat','wheat_seeds'],['beetroots','beetroot_seeds'],['carrots','carrot'],['potatoes','potato']]);
+type Preflight={at:number;status:string;replays:number;sowV1?:true;sowing?:Sowing};
+
 /** A very short read cache for explicit CLI questions only. Not the path
  * protection port: never authorizes a write, movement, dig or placement. */
 export class ProtectionReads {
   private scope?:string;
   private session?:string;
   private sequence=0;
-  private rows=new Map<string,{at:number;status:string;replays:number}>();
+  private rows=new Map<string,Preflight>();
   private outstanding=new Map<string,{at:number;address?:string;replays:number}>();
   clear(){this.rows.clear();this.outstanding.clear();}
   // A transmission is evidence of an attempt only. Never infer permission
@@ -30,6 +34,12 @@ export class ProtectionReads {
   }
   submitted(command:string,v:Viewer|undefined,now=Date.now()){
     if(!v)return;
+    // A repeated crop probe must never borrow the previous positive read.
+    if(/^\/mycli\s+protect\s+sow\b/iu.test(command.trim())){
+      this.bind(v);
+      for(const key of this.rows.keys())if(key.startsWith('sow '))this.rows.delete(key);
+      return;
+    }
     const q=this.request(command,v);
     if(!q)return;
     this.bind(v);
@@ -53,15 +63,46 @@ export class ProtectionReads {
        d.sequence<=this.sequence||!Number.isSafeInteger(d.observedAt)||Math.abs(d.observedAt-now)>5_000)return;
     this.session=d.sessionId;this.sequence=d.sequence;
     if(d.readOnly!==true||d.kind!==undefined||d.targets!==undefined||d.retryAfterMs!=null||
-        ![d.x,d.y,d.z].every(Number.isSafeInteger)||!['place','use','break'].includes(d.action)){
+        ![d.x,d.y,d.z].every(Number.isSafeInteger)||!['place','use','break','sow'].includes(d.action)){
       this.clear();return;
     }
     const status=landAccessStatus(d),key=[d.action,d.x,d.y,d.z].join(' ');
     this.rows.delete(key);
     for(const [k,r] of this.outstanding)if(r.address===key)this.outstanding.delete(k);
-    if(status==='unknown'||(d.dimension!==undefined&&d.dimension!==d.world))return;
+    if(d.dimension!==undefined&&d.dimension!==d.world)return;
     if(this.rows.size>=64)this.rows.delete(this.rows.keys().next().value!);
-    this.rows.set(key,{status,at:now,replays:0});
+    const row:Preflight={status,at:now,replays:0};
+    if(d.sowVersion===1&&(d.action==='sow'||d.action==='break'))row.sowV1=true;
+    if(d.action==='sow'&&row.sowV1&&status==='allow_likely'&&typeof d.farmId==='string'&&/^[a-z0-9_.:-]{1,80}$/iu.test(d.farmId)
+      &&typeof d.crop==='string'&&d.crop.startsWith('minecraft:')&&(d.sowPhase==='after_harvest'||d.sowPhase==='replant')){
+      const crop=d.crop.slice('minecraft:'.length),seed=seeds.get(crop);
+      if(seed&&d.seedItem==='minecraft:'+seed)row.sowing={crop,seed,phase:d.sowPhase};
+    }
+    this.rows.set(key,row);
+  }
+  /** Evidence for a two-effect harvest only. No extension of TTL, replay counters,
+   * synthetic chat acknowledgements or permission grants for the actual edit. */
+  harvestChecks(at:readonly number[],v:Viewer|undefined,now=Date.now()){
+    const result:Partial<Record<'break'|'place',string>>&{sowV1?:true;sowing?:Sowing;sowDenied?:true}={};
+    if(!v||!uuid.test(v.ownerUuid)||scope(v)!==this.scope)return result;
+    for(const action of ['break','place'] as const){
+      const key=action+' '+at.join(' ');
+      const row=this.rows.get(key);
+      if(row&&now>=row.at&&now-row.at<45_000){
+        result[action]=row.status;
+        if(row.sowV1)result.sowV1=true;
+      }
+      else for(const r of this.outstanding.values()){
+        if(r.address===key&&now>=r.at&&now-r.at<12_000){result[action]='pending';break;}
+      }
+    }
+    const sow=this.rows.get('sow '+at.join(' '));
+    if(sow?.sowV1&&now>=sow.at&&now-sow.at<15_000){
+      result.sowV1=true;
+      if(sow.sowing)result.sowing={...sow.sowing};
+      if(sow.status==='deny')result.sowDenied=true;
+    }
+    return result;
   }
   replay(command:string,v:Viewer|undefined,now=Date.now()){
     if(!v)return;
@@ -78,7 +119,7 @@ export class ProtectionReads {
     }
     if(!key)return;
     const row=this.rows.get(key);
-    if(!row||now<row.at||now-row.at>=45_000)return;
+    if(!row||row.status==='unknown'||now<row.at||now-row.at>=45_000)return;
     return {text:'本服刚查过 '+key+'，'+Math.floor((now-row.at)/1000)+' 秒前 '+row.status+
       '，未重发。只读预检不授予施工权。'+(row.status==='deny'?'换可用位置，勿破坏。':'用本人当前承包详情确认范围和材料；多格可用 protect batch。'),
       data:{status:'recent_read',check:row.status,observedAt:row.at,sent:false},

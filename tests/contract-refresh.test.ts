@@ -514,3 +514,18 @@ it('never earns a journey refresh across reconnection, pause, lack of permission
   view.worldKey='minecraft:world_new';engine.canReadAtSpawn=()=>true;move(seen+129_000,300);move(seen+227_000,420);
   expect(engine.queryServer).not.toHaveBeenCalled();
 });
+
+it('only a new inspection of this nearby blocked site can surface a diagnosis without unpausing it',()=>{
+  const {engine,goal}=fixture();
+  engine.repairLead=()=>undefined;
+  const state={...goal,status:'blocked'};
+  engine.goalTable=()=>({list:[state]});
+  engine.housing.engineering.deckFault=()=>({task:item.sourceId,run:item.runId});
+  expect(engine.projectParked(item.sourceId,item.runId,world,seen+2)).toBe(false);
+  expect(state.status).toBe('blocked');
+  engine.housing.engineering.deckFault=()=>({task:item.sourceId,run:'other'});
+  expect(engine.projectParked(item.sourceId,item.runId,world,seen+3)).toBe(true);
+  engine.housing.engineering.deckFault=()=>({task:item.sourceId,run:item.runId});
+  state.status='paused';
+  expect(engine.projectParked(item.sourceId,item.runId,world,seen+4)).toBe(true);
+});

@@ -1,3 +1,4 @@
+import type { ProtectionReads } from './protection-reads.ts';
 import { describeCircuit, readCircuit, readEngineeringDetail, type CircuitReading } from './engineering-progress.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 
@@ -6,7 +7,7 @@ type Design = { size: readonly number[]; anchor?: readonly number[] | null };
 type Viewer = { ownerUuid: string; worldKey: string; revision: number; connection: number; at?: Point; feet?: Point };
 type Grade = {groundBlockY:number;standingY:number};
 type Plot = { plotId: string; min: Point; max: Point; validUntil: number | null;
-  scopedPlacement?:boolean; grade?:Grade; entrance?:{position:Point;insideBounds:boolean} };
+  scopedPlacement?:boolean; sowV1?:true; grade?:Grade; entrance?:{position:Point;insideBounds:boolean} };
 type Row = Record<string, unknown>;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const point = (p: unknown): p is Point => Array.isArray(p) && p.length === 3 && p.every(Number.isSafeInteger);
@@ -95,6 +96,7 @@ function inside(step: Build, plot: Plot) {
 export const MARKET_CHANNEL = 'mcagent:market';
 type Project = {
   viewer: Viewer; at: number; observed: number; task: string; stage: number; run: string;
+  deck?:{start:Point;end:Point};
   plot: Plot; materials: Set<string>; components:Map<string,number>; checklist:string; outputs:Map<string,string>;
 };
 const name = (v: unknown): v is string => typeof v === 'string' && /^[\w.-]{1,96}$/.test(v);
@@ -137,8 +139,12 @@ function siteGrant(d:Row,viewer:Viewer,now:number):Project|undefined {
     }
   }
   const checklist=[parts.join('、'),outputs.length?'亲手操作按钮/拉杆验证通断 '+outputs.join('、'):''].filter(Boolean).join('。').slice(0,240);
-  return {viewer:{...viewer},at:now,observed:Number(d.observedAt),task:d.id,stage,run:plan.runId,checklist,
-    plot:{plotId:row.site,min,max,validUntil:null},materials,components,outputs:outputCells};
+  const start=corner(area.start),end=corner(area.end);
+  const plot={plotId:row.site,min,max,validUntil:null};
+  const deck=start&&end&&start[1]===area.deckY&&end[1]===area.deckY&&start.join()!==end.join()
+    &&contains(plot,start)&&contains(plot,end)?{start,end}:undefined;
+  return {viewer:{...viewer},at:now,observed:Number(d.observedAt),task:d.id,stage,run:plan.runId,checklist,deck,
+    plot,materials,components,outputs:outputCells};
 }
 
 export type CircuitProbe = (area:{min:Point;max:Point;outputs:readonly Point[]})=>{
@@ -147,9 +153,41 @@ export type CircuitProbe = (area:{min:Point;max:Point;outputs:readonly Point[]})
   fixedControls?:{ref:Point;at:Point;support:Point;supportName:string|null;face:'east'|'west'|'south'|'north'|'up'}[];
   unstableControls?:{ref:Point;at:Point}[];
   strokes?:Point[];
+  actuators?:{at:Point;name:string;facing:string;stroke:Point}[];
   switches:{at:Point;ref:Point}[];
 }|undefined;
 const distance2=(a:Point,b:Point)=>a.reduce((s,n,i)=>s+(n-b[i]!)**2,0);
+
+// Only infer the deck-facing direction for a side-mounted piston on a
+// straight span. It is a diagnostic, never a required server block state.
+function deckFacing(deck:NonNullable<Project['deck']>,ref:Point){
+  const {start:a,end:b}=deck;
+  if(ref[1]!==a[1])return;
+  for(const i of [0,2] as const){
+    const j=i===0?2:0;
+    if(a[i]!==b[i]||Math.abs(a[i]-ref[i])<2||
+      ref[j]<=Math.min(a[j],b[j])||ref[j]>=Math.max(a[j],b[j]))continue;
+    return i===0 ? (a[i]>ref[i]?'east':'west') : (a[i]>ref[i]?'south':'north');
+  }
+}
+
+function checkDeckActuators(p:Project,sample:CircuitReading|undefined,survey:NonNullable<ReturnType<CircuitProbe>>){
+  if(!p.deck||!p.materials.has('lever')||!sample?.failures.size)return;
+  const reversed:string[]=[], unseen:string[]=[];
+  for(const [key,failure] of sample.failures){
+    const ref=corner(key),item=p.outputs.get(key);
+    if(failure!=='missing_on'||!ref||(item!=='piston'&&item!=='sticky_piston'))continue;
+    const toward=deckFacing(p.deck,ref);
+    if(!toward)continue;
+    const part=survey.actuators?.find(x=>x.at.join()===key&&x.name===item);
+    if(!part){unseen.push('['+key+']');continue;}
+    if(part.facing===toward||!Object.hasOwn(faceDelta,part.facing))continue;
+    reversed.push('['+key+'] 实见 facing='+part.facing+'，伸向 ['+part.stroke+']。按桥轴推测应朝桥 '+item+'[facing='+toward+']');
+  }
+  if(reversed.length)return '先关拉杆。'+reversed.slice(0,2).join('。')+
+    '。核对图纸和拆放权限后再调整，伸出格留空，别推掉供电支架。再查背面固定支撑及上方红石线是否连续。';
+  if(unseen.length)return '靠近核对 '+unseen.slice(0,2).join('、')+' 的实际朝向，活塞头应朝桥面，伸出格避开供电支撑。';
+}
 
 class EngineeringAccess {
   // Engineering directions can point to a different Bukkit world. A line
@@ -478,6 +516,16 @@ class EngineeringAccess {
     const [item]=this.repairKit(viewer,now);
     if(item)return {task:p.task,run:p.run,stage:p.stage,item,measuredAt:check.at};
   }
+  // A new observed failure can justify showing an option, not resuming a
+  // paused plan, extending a permission or marking a verification complete.
+  deckFault(viewer:Viewer|undefined,now:number){
+    const p=this.current(viewer,now), at=viewer?.at;
+    const sample=this.survey&&this.diagnosis(now)?.sample;
+    if(!p?.deck||!at||!sample||this.pending(now)||
+      at.some((v,i)=>v<p.plot.min[i]!-12||v>p.plot.max[i]!+12))return;
+    if(sample.connected===false||p.materials.has('lever')&&[...sample.failures].some(([id,why])=>
+        why==='missing_on'&&p.outputs.get(id)?.endsWith('piston')))return {task:p.task,run:p.run};
+  }
   repairHint(viewer:Viewer|undefined,now:number,read:CircuitProbe,stock?:(item:string)=>number|undefined,
     supply?:(item:string)=>string|undefined,onExistingControl?:()=>void){
     const p=this.current(viewer,now),at=viewer?.at,x=this.diagnosis(now);
@@ -487,6 +535,8 @@ class EngineeringAccess {
     const outputs=[...p.outputs.keys()].flatMap(k=>{const a=corner(k);return a?[a]:[];});
     const survey=read({min:p.plot.min,max:p.plot.max,outputs});
     if(!survey)return;
+    const layout=this.survey&&checkDeckActuators(p,last,survey);
+    if(layout)return '[工地实查] '+layout+'最后一次施工后本人开、关各停约两秒，关好后查新读数。';
     const insidePlot=(cell:Point)=>contains(p.plot,cell);
     const tips:string[]=[];
     const missing=last?.missing.find(m=>m.item==='redstone')?.need??0;
@@ -566,8 +616,12 @@ class EngineeringAccess {
     if(this.survey===undefined)return;
     const r=this.diagnosis(now);
     if(!r)return '现场通断待核，旧验收不能代替当前读数。到场后查本人本阶段详情。';
-    return '现场通断 '+r.count+'/'+r.total+'（只读，未验收）。'+
-      (r.count===r.total&&!r.sample?.missing.length?'现有线路已测齐，勿改线，复位后到场验一次。':
+    const deck=this.recent?.deck;
+    const path=!deck?'':r.sample?.connected===false
+      ?'桥面未连通。先核对桥头 ['+deck.start+']、['+deck.end+'] 和中间断点，在授权内补通后重测。'
+      :r.sample?.connected!==true?'桥面连通待核。':'';
+    return '现场通断 '+r.count+'/'+r.total+'（只读，未验收）。'+path+
+      (r.count===r.total&&!r.sample?.missing.length&&!path?'现有线路已测齐，勿改线，复位后到场验一次。':
        describeCircuit(r.sample)+'已通过的不用重做。最后一次施工会重置全部通断。');
   }
   private check?: {sample?:CircuitReading;at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
@@ -779,6 +833,8 @@ class EngineeringAccess {
     if(p.outputs.size&&pos?.length===3&&pos.every(Number.isFinite)&&(this.current(viewer,now)===p||x&&now>=x.at)
        &&pos.some((v,i)=>v<p.plot.min[i]-12||v>p.plot.max[i]+(i===1?14:13)))
       return '距离当前工程过远，未发验收。工地 ['+p.plot.min+']至['+p.plot.max+']。继续施工时先实际到场核对；正在做别的事就先做完，不要远程重交。';
+    if(p.deck&&this.survey&&this.diagnosis(now)?.sample?.connected===false)
+      return '当前读数仍有断点，未发验收。'+this.fieldNote(now);
     if(x&&!x.changed&&now>=x.at)
       return '本次未重复验收。'+this.advice(now)+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
   }
@@ -967,6 +1023,7 @@ export class Housing {
     if (!viewer || !d || d.status!=='assigned' || d.worldKey!==viewer.worldKey) return;
     const {min,max,plotId,validUntil}=d as Plot;
     const plot:Plot={min,max,plotId,validUntil};
+    if(d.sowVersion===1)plot.sowV1=true;
     if(d.boundsInclusive===true&&d.placementAcrossWorlds===true&&
        d.placementScope==='assigned_plot_or_active_project_or_editable_dungeon')plot.scopedPlacement=true;
     const {groundBlockY,standingY}=d;
@@ -996,11 +1053,51 @@ export class Housing {
     };
   }
 
+  // A combined harvest breaks the mature plant first. Verify the second
+  // effect on that exact cell before accepting either effect. This is not
+  // a grant: maturity, seed availability and the final server edit still bind.
+  harvestIssue(steps:readonly SkillCall[],viewer:Viewer|undefined,
+    checks:(p:Point)=>ReturnType<ProtectionReads['harvestChecks']>,now=Date.now()):string|null {
+    const plot=this.current(viewer,now), project=this.engineering.current(viewer,now);
+    for(const [index,s] of steps.entries()){
+      if(s.skill!=='harvest'||!s.replant)continue;
+      if(!point(s.at))return '整批未提交，未收割。原位补种须在行动前核对作物格，请用绝对坐标。';
+      const at=s.at;
+      const why='整批未提交，未收割。第 '+(index+1)+' 步原位补种 ['+at+']';
+      if(!viewer)return why+' 缺少本次连接的身份或世界，等入服稳定再核对。';
+      const pair=checks(at);
+      const inside=(plot&&contains(plot,at))||(project&&contains(project.plot,at));
+      const xyz=at.join(' ');
+      // Public farms have a separate crop-specific rule on capable servers.
+      // A pre-cut sow response never attests to a completed personal harvest.
+      const farm=!inside&&(plot?.sowV1||pair.sowV1);
+      const relevant=farm?[pair.break]:[pair.break,pair.place];
+      if(relevant.includes('deny')||pair.sowDenied)return why+' 的采收或放置已被拒绝。保留植株，换获准田块或交易。';
+      if(relevant.includes('pending'))return why+' 的权限查询尚未返回。等原回执，勿重发。';
+      if(relevant.includes('unknown'))return why+' 的权限仍未知。保留植株，靠近并核对同格权限后再决定。';
+      if(inside)continue;
+      if(farm){
+        const crop=s.block.replace(/^minecraft:/u,'');
+        if(!/^(wheat|potatoes|carrots|beetroots)$/u.test(crop))return why+' 的作物无法核对，保留植株。';
+        const query='/mycli protect sow '+crop+' '+xyz+' --json';
+        if(pair.sowing?.phase==='replant')return why+' 已进入补种核对阶段，不重复收割。按本人原格、原种子与空格复查播种。';
+        if(pair.break!=='allow_likely'||pair.sowing?.crop!==crop)
+          return why+' 需分步核对。先查 /mycli protect break '+xyz+' --json 和 '+query+'，两项均允许才能采收。';
+        return why+' 已有同格采收和原种复种预检。先留 '+pair.sowing.seed+'，单步 harvest 收割，确认本人采收后再查 '+query+'，仅 replant 允许时在原耕地向上播种。';
+      }
+      if(plot?.scopedPlacement)return why+' 在本次本人住宅和已核对工地外。允许采收不保证能补种。换到可耕作的自有田块或交易。';
+      if(pair.break==='allow_likely'&&pair.place==='allow_likely')continue;
+      return why+' 缺少同格采收和播种依据。'+(!plot?'自有田先查 mc_query {"query":"housing.status"}。':'')
+        +'其他田地在近处分别预检 /mycli protect break '+xyz+' 和 /mycli protect place '+xyz+'。拒绝或未知就保留植株。';
+    }
+    return null;
+  }
+
   /** The server checks the tilled block, but the destination above a seed bed.
    * Only preflight an explicit, visible use. A held hoe, a composter click,
    * looking at hidden terrain or an old plot in another world is not evidence. */
   cultivationIssue(steps:readonly SkillCall[], viewer:Viewer|undefined, visible:(p:Point)=>string|undefined,
-    now=Date.now()):string|null {
+    now=Date.now(),replantSeed?:(p:Point)=>string|undefined):string|null {
     const known=this.last;
     if(!viewer||!known||!same(known.viewer,viewer)||now<known.at)return null;
     const plot=known.plot;
@@ -1017,6 +1114,9 @@ export class Housing {
       const soil=visible(s.at);
       if(hoe?!soil||!/^(grass_block|dirt|dirt_path|rooted_dirt|coarse_dirt)$/u.test(soil)
         :soil!==(item==='nether_wart'?'soul_sand':'farmland'))continue;
+      // Only the matching dedicated post-harvest read can lift the broad
+      // residential warning. The server still enforces the actual seed action.
+      if(seed&&soil==='farmland'&&replantSeed?.(at)===item)continue;
       const what='第 '+(index+1)+' 步'+(hoe?'锄地的土格':'播种后的作物格')+' ['+at+']';
       if(!this.current(viewer,now))return '整批未提交。'+what+' 在上次住宅范围外，旧记录已过期，不能据此判定权限。'+refresh;
       return '整批未提交。'+what+' 越出本人住宅 ['+plot.min+'] 至 ['+plot.max+']（含边界）。'

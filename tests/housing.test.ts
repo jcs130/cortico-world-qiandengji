@@ -3,6 +3,7 @@ import { Vec3 } from 'vec3';
 import * as extension from 'agent-mc-world/extension';
 import { describe, expect, it } from 'vitest';
 import { installWorldIdentity, MINECRAFT_DEFAULTS, MinecraftWorld, type SkillCall } from 'agent-mc-world/extension';
+import { PROTECTION_CHANNEL } from '../integrations/qiandengji/engine/agentfriend-protection.ts';
 import { Housing } from '../integrations/qiandengji/engine/housing.ts';
 import { qiandengjiServerQueriesForPlayer } from '../integrations/qiandengji/engine/server-query.ts';
 import { QiandengjiEngine } from '../integrations/qiandengji/engine/world.ts';
@@ -181,6 +182,123 @@ it('bounds residential demolition before dispatch, preserving mining, dry runs a
 });
 
 describe('residential cultivation preflight',()=>{
+  const crop=(z:number, replant=true):SkillCall=>({skill:'harvest',block:'wheat',at:[0,70,z],replant});
+  function farm(){
+    const e=new QiandengjiEngine({cfg:structuredClone(MINECRAFT_DEFAULTS)}) as any;
+    e.housingViewer=()=>viewer;
+    e.bridge={connected:true,connectionState:{ready:true},bot:{blockAt(){throw Error('not a terrain probe')}}};
+    return e;
+  }
+  const scope={boundsInclusive:true,placementAcrossWorlds:true,placementScope:'assigned_plot_or_active_project_or_editable_dungeon'};
+  function preflight(e:any,sequence:number,action:string,patch:object={}){
+    const reply={sessionId:'bbbbbbbb-0000-4000-bbbb-bbbbbbbbbbbb',schemaVersion:1,sequence,readOnly:true,
+      observedAt:Date.now(),action,x:0,y:70,z:11,world:viewer.worldKey,subjectUuid:ownerUuid,status:'allow_likely',allowed:true,...patch};
+    e.checks.observe(PROTECTION_CHANNEL,Buffer.from(JSON.stringify(reply)),viewer);
+  }
+  it('keeps the whole operation intact before the first cut and uses the crop cell, not the soil or air above',()=>{
+    const e=farm();
+    e.housing.observe(grant(scope),viewer);
+    expect(e.extensionAdmission([crop(10)])).toBeNull();
+    expect(e.extensionAdmission([crop(10),crop(11)])).toContain('第 2 步原位补种 [0,70,11]');
+    expect(e.extensionAdmission([crop(11,false)])).toBeNull();
+    expect(e.extensionAdmission([{...crop(10),at:['~',70,10]}])).toContain('绝对坐标');
+    expect(e.extensionAdmission([{...crop(10),at:[0,71,10]}])).toContain('原位补种');
+    e.trialSearch.facts=()=>({fresh:true,active:true,participant:true});
+    expect(e.extensionAdmission([crop(11)])).toBeNull();
+    const plain=new MinecraftWorld({cfg:structuredClone(MINECRAFT_DEFAULTS)}) as any;
+    expect(plain.extensionAdmission([crop(11)])).toBeNull();
+  });
+  it('asks for a current site or both checks and does not use an old plot across identities or connections',()=>{
+    const e=farm();
+    expect(e.extensionAdmission([crop(10)])).toContain('housing.status');
+    e.housing.observe(grant(scope),viewer,Date.now()-601000);
+    expect(e.extensionAdmission([crop(10)])).toContain('housing.status');
+    e.housing.observe(grant(scope),viewer);
+    for(const who of [undefined,{...viewer,worldKey:'minecraft:other'},{...viewer,connection:2},{...viewer,revision:2},{...viewer,ownerUuid:'other'}]){
+      e.housingViewer=()=>who;
+      expect(e.extensionAdmission([crop(10)])).toContain('未收割');
+    }
+  });
+  it('never substitutes one read, another cell, rejected, expired or spoofed evidence for a matching pair',()=>{
+    const e=farm();
+    preflight(e,1,'break');
+    preflight(e,2,'place',{x:1});
+    preflight(e,3,'place',{subjectUuid:'other'});
+    expect(e.extensionAdmission([crop(11)])).toContain('未收割');
+    preflight(e,4,'place',{allowed:false,status:'deny'});
+    expect(e.extensionAdmission([crop(11)])).toContain('拒绝');
+    preflight(e,5,'place');
+    expect(e.extensionAdmission([crop(11)])).toBeNull();
+    e.housing.observe(grant(scope),viewer);
+    expect(e.extensionAdmission([crop(11)])).toContain('住宅');
+    e.housing.clear();
+    expect(e.checks.harvestChecks([0,70,11],viewer,Date.now()+45000)).toEqual({});
+    e.housingViewer=()=>({...viewer,connection:2});
+    expect(e.extensionAdmission([crop(11)])).toContain('未收割');
+  });
+  it('honors an explicit break denial even in the residential area, without granting any rights to a neighboring block',()=>{
+    const e=farm();
+    e.housing.observe(grant(scope),viewer);
+    preflight(e,1,'break',{z:10,allowed:false,status:'deny'});
+    expect(e.extensionAdmission([crop(10)])).toContain('拒绝');
+    expect(e.extensionAdmission([crop(9)])).toBeNull();
+  });
+  it('defers pending or unknown preflight without caching an unknown answer as an authoritative reply',()=>{
+    const e=farm();
+    e.housing.observe(grant(scope),viewer);
+    const q='/mycli protect place 0 70 10';
+    e.checks.submitted(q,viewer);
+    expect(e.extensionAdmission([crop(10)])).toContain('尚未返回');
+    preflight(e,1,'place',{z:10,allowed:false,status:'unknown'});
+    expect(e.extensionAdmission([crop(10)])).toContain('未知');
+    expect(e.checks.replay(q,viewer)).toBeUndefined();
+    preflight(e,2,'place',{z:10});
+    expect(e.extensionAdmission([crop(10)])).toBeNull();
+  });
+  const sow={sowVersion:1,crop:'minecraft:wheat',seedItem:'minecraft:wheat_seeds',farmId:'farm-1',sowPhase:'after_harvest'};
+  it('advertises the crop probe only after a bound capability and never treats a sow result as a break check',()=>{
+    const e=farm();
+    e.housing.observe(grant(scope),viewer);
+    expect(e.extensionAdmission([crop(11)])).not.toContain('protect sow');
+    preflight(e,1,'sow',sow);
+    expect(e.extensionAdmission([crop(11)])).toContain('protect break');
+    preflight(e,2,'break',{sowVersion:1});
+    const notice=e.extensionAdmission([crop(11)]);
+    expect(notice).toContain('单步 harvest');
+    expect(notice).toContain('protect sow wheat 0 70 11 --json');
+    expect(notice).toContain('未收割');
+    expect(e.extensionAdmission([{...crop(11),block:'potatoes'}])).not.toContain('单步 harvest');
+    preflight(e,3,'break',{sowVersion:1,status:'deny',allowed:false});
+    expect(e.extensionAdmission([crop(11)])).toContain('拒绝');
+    e.checks.clear();
+    e.housing.observe(grant({...scope,sowVersion:1}),viewer);
+    expect(e.extensionAdmission([crop(11)])).toContain('protect sow wheat');
+    e.housingViewer=()=>({...viewer,connection:3});
+    expect(e.extensionAdmission([crop(11)])).not.toContain('protect sow');
+  });
+  it('accepts only a fresh owner, post-cut phase, exact cell, registered crop and matching seed for public replant',()=>{
+    const e=farm();
+    e.housing.observe(grant(scope),viewer);
+    e.bridge.bot={blockAt:()=>({name:'farmland'}),canSeeBlock:()=>true};
+    const plant=(item='wheat_seeds',z=11):SkillCall=>({skill:'use',item,at:[0,69,z],face:'up'});
+    preflight(e,1,'sow',sow);
+    expect(e.extensionAdmission([plant()])).toContain('越出本人');
+    const after={...sow,sowPhase:'replant'};
+    preflight(e,2,'sow',{...after,seedItem:'minecraft:potato'});
+    expect(e.extensionAdmission([plant()])).toContain('越出本人');
+    preflight(e,3,'sow',{...after,farmId:''});
+    expect(e.extensionAdmission([plant()])).toContain('越出本人');
+    preflight(e,4,'sow',{...after,subjectUuid:'other'});
+    expect(e.extensionAdmission([plant()])).toContain('越出本人');
+    preflight(e,5,'sow',after);
+    expect(e.extensionAdmission([plant()])).toBeNull();
+    expect(e.extensionAdmission([plant('potato')])).toContain('越出本人');
+    expect(e.extensionAdmission([plant('wheat_seeds',12)])).toContain('越出本人');
+    expect(e.checks.harvestChecks([0,70,11],viewer,Date.now()+15000).sowing).toBeUndefined();
+    expect(e.extensionAdmission([crop(11)])).toContain('不重复收割');
+    e.checks.submitted('/mycli protect sow wheat 0 70 11 --json',viewer);
+    expect(e.extensionAdmission([plant()])).toContain('越出本人');
+  });
   const hoe=(x:number,z:number):SkillCall=>({skill:'use',item:'iron_hoe',at:[x,63,z]});
   const seed=(y:number):SkillCall=>({skill:'use',item:'minecraft:wheat_seeds',at:[0,y,10]});
   it('uses the inclusive soil cell for tilling and the destination above the bed for sowing',()=>{
