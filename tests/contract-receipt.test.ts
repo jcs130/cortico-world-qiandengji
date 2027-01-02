@@ -1,4 +1,9 @@
 import {it,expect,vi} from 'vitest';
+import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {ContractReadIndex} from '../integrations/qiandengji/engine/contract-read-index.ts';
+import {contractReceipt} from '../integrations/qiandengji/engine/contract-receipt.ts';
 import {MYMC_DEFAULTS} from '../integrations/qiandengji/config.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
 import {RpgProgress,attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
@@ -399,4 +404,85 @@ it.each([live,past])('allows a blocked, settled slot to resume evidence checks o
     engine.setGoal({done:1});
     expect(table.list).toHaveLength(0);
   }finally{clock.mockRestore();}
+});
+
+const description={...goal,text:'完成公会委托 tm_fixture 第2阶段，核对机关。',target:'通过 tm_fixture 第2阶段验收并领奖',revisionStartedAt:2000};
+const partition={realm:'fixture',account:'test',agent:'unit'};
+function scratchIndex(test:(dir:string,index:ContractReadIndex)=>void){
+  const dir=mkdtempSync(join(tmpdir(),'receipt-read-'));
+  try{test(dir,new ContractReadIndex(dir,partition,world,me));}finally{rmSync(dir,{recursive:true,force:true});}
+}
+const selfJournal='MC_JOURNAL '+JSON.stringify({
+  schemaVersion:1,type:'journal',scope:'self',subjectUuid:me,readOnly:true,sessionId,sequence:1,filter:'mine',
+  pageSize:7,page:1,pages:1,groups:['guild','skills'],items:[],observedAt:8000,storageUncertain:false,
+  counts:{accepted:0,in_progress:0,paused:0,ready_to_turn_in:0,ready_to_claim:0,blocked:0,closed:0,available:0,sourcesPending:0}
+});
+it.each([live,past])('recognizes a prose target only on a prebound attempt and leaves physical delivery independent ($type)',data=>{
+  const {r,feed,reason}=fixture();
+  feed(wire(data));
+  expect(reason(9200,description)).toBeNull();
+  expect(r.canReconcileReceipt(description,9200)).toBe(true);
+  expect(r.settlementHint([description],9200)).toContain('独立条件');
+  expect(r.settlementHint([description],129000)).toContain('journal.receipt');
+  const check=(claim:string)=>r.rejection(description,'milestone',trial,claim,scope,9200,
+    {do:'阶段2通过后领取奖励',judgment:'领奖回执',claim});
+  for(const doStep of ['从个人箱领取奖励','领取奖励并取出','领取奖励到背包']){
+    expect(r.rejection(description,'milestone',trial,doStep,scope,9200,
+      {do:doStep,judgment:'领奖回执',claim:'奖励已记账待入箱'})).toBeTruthy();
+  }
+  expect(check('奖励已记账待入箱，未确认实际取出。')).toBeNull();
+  expect(check('奖励已入背包')).toBeTruthy();
+  for(const patch of [{target:'通过 tm_fixture.more'},{target:'tm_fixture:test'},{target:'tm_fixture@'+other},
+    {target:'通过 xtm_fixture '},{target:'通过「tm_fixture」'},{target:'通过 tm_fixture 或 tm_other'},
+    {text:'完成公会委托 tm_fixture 场次 '+other},{text:'公会委托下一阶段'},{text:'玩家委托 tm_fixture'},
+    {revisionStartedAt:8400},{at:8400},{at:undefined},{restartAttempt:true},{evidenceScope:undefined},
+    {evidenceScope:attemptScope(world,'contract',id,other)}]){
+    expect(r.canReconcileReceipt({...description,...patch},9200),JSON.stringify(patch)).toBe(false);
+  }
+});
+it('restores only a scoped receipt lookup after a fresh personal journal and retires negative reads',()=>{
+  scratchIndex((dir,index)=>{
+    const {r,feed,reason}=fixture();
+    const commit=fixture();
+    commit.r.observe(wire(live),'fixture',me,9100,undefined,undefined,v=>index.note(v,9100));
+    const saved=new ContractReadIndex(dir,partition,world,me).load(9200);
+    expect(saved).toEqual([{id,run,ended:8300}]);
+    const lookup=(patch={})=>r.receiptRead([{...description,...patch}],saved,me,world,9200);
+    expect(lookup()).toBeUndefined();
+    expect(feed(selfJournal)).toBeTruthy();
+    expect(lookup()?.command).toBe('/mycli journal receipt '+id+' '+run+' --json');
+    expect(lookup({status:'blocked'})).toBeDefined();
+    expect(reason(9200,description)).toBeTruthy();
+    expect(r.settlementHint([description],9200)).toBeUndefined();
+    for(const patch of [{status:'paused'},{restartAttempt:true},{target:other},{evidenceScope:undefined},{revisionStartedAt:8500}])
+      expect(lookup(patch)).toBeUndefined();
+    expect(r.receiptRead([description],saved,other,world,9200)).toBeUndefined();
+    expect(r.receiptRead([description],saved,me,'elsewhere',9200)).toBeUndefined();
+    r.observe(wire(past,{state:'unknown',endedAt:undefined}),'fixture',me,9300,undefined,undefined,v=>index.note(v,9300));
+    expect(lookup()).toBeUndefined();
+    expect(index.load(9400)).toEqual([]);
+    expect(reason(9400,description)).toBeTruthy();
+  });
+});
+it('limits receipt pointer lifetime, cardinality, trust and partition identity',()=>{
+  scratchIndex((dir,index)=>{
+    const proof=contractReceipt(live)!;
+    index.note({...proof,owner:other},9200);
+    index.note(contractReceipt(past)!,9200);
+    expect(index.load(9200)).toEqual([]);
+    for(let i=0;i<10;i++)index.note({...proof,id:'tm_job'+i},9200);
+    expect(index.load(9200)).toHaveLength(8);
+    expect(index.load(9200+72*3600000)).toEqual([]);
+    expect(index.load(1)).toEqual([]);
+    for(const [p,w,u] of [[partition,'other',me],[partition,world,other],[{...partition,realm:'other'},world,me],
+      [{...partition,account:'other'},world,me],[{...partition,agent:'other'},world,me]] as const)
+      expect(new ContractReadIndex(dir,p,w,u).load(9200)).toEqual([]);
+    const folder=join(dir,'qiandengji-receipt-reads'),path=join(folder,readdirSync(folder)[0]);
+    const doc=JSON.parse(readFileSync(path,'utf8'));
+    expect(JSON.stringify(doc)).not.toContain(me);
+    for(const text of [JSON.stringify({...doc,keys:[{id:'tm_x /op',run,ended:8100}]}),JSON.stringify({...doc,partition:'other'}),'{}','x'.repeat(9000)]){
+      writeFileSync(path,text);
+      expect(index.load(9200)).toEqual([]);
+    }
+  });
 });
