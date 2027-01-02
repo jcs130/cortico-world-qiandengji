@@ -4,6 +4,15 @@ import { tradeView } from './event-projection.ts';
 const merchant=/^[sv]-[0-9a-f]{8}$/;
 // Only an item name, never a count, option, merchant ID or another command.
 const item=/^(?:minecraft:)?[\p{L}][\p{L}\p{N}_]{0,37}$/u;
+// This grammar has no purchase action. A free-text search is still valid;
+// intercept only the well-defined attempt to pass a merchant as a flag.
+export function merchantQuoteIssue(command:string):string|undefined {
+  const match=/^\/mycli\s+trade\s+(?:sell|buy)\s+(\S+)(?:\s+[1-9]\d*)?\s+--merchant\s+(\S+)$/iu.exec(command.trim());
+  if(!match || !item.test(match[1]) || !merchant.test(match[2]))return;
+  return '未发送。trade buy/sell 仅查报价，数量和 --merchant 会被当成物品名。用 /mycli trade info '+match[2]+
+    ' 核价，到场确认商人并右键交易。按实际成交与委托进度分别核验。'+(match[2].startsWith('s-')?'商店不计入村民收购，查 /mycli village villagers。':'');
+}
+
 function catalog(args:readonly string[]){
   if(!args.every(a=>typeof a==='string' && a.length<=48))return;
   const [op,subject]=args;

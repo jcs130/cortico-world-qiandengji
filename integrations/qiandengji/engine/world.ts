@@ -8,7 +8,7 @@ import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
 import { personalStashHelp, stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival, stashTakeCommandIssue } from './storage-trade-query.ts';
-import { ShopLocations } from './merchant-reads.ts';
+import { merchantQuoteIssue, ShopLocations } from './merchant-reads.ts';
 import { RecycleQuotes } from './recycle-quotes.ts';
 import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchases.ts';
 import { TrialEquipment } from './trial-equipment.ts';
@@ -243,6 +243,8 @@ protected readonly trialSearch = new TrialSearchState();
     return {view,scope:order.scope,bot,carried:next.shortage===0,key,item:next.item,need:next.need};
   }
   private merchantAdmission(command:string){
+    const quoteIssue=merchantQuoteIssue(command);
+    if(quoteIssue)return quoteIssue;
     if(!/^\/mycli\s+(?:village\s+villagers|guild\s+claim|journal\s+submit)\b/iu.test(command))return;
     const now=Date.now(),here=this.merchantOrder(now);
     if(!here)return;

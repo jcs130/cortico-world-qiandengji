@@ -346,3 +346,9 @@ it('uses one allowed owner detail request for a blocked slot and only resumes in
   }
   expect(bot.chat).toHaveBeenCalledTimes(1);
 });
+
+it('blocks a simulated shop sale before dispatch without needing an active guild contract',()=>{
+  const engine=Object.create(QiandengjiEngine.prototype);
+  expect(engine.extensionCommandAdmission('/mycli trade sell wheat 8 --merchant s-12345678')).toContain('未发送');
+  expect(engine.merchantAdmission('/mycli trade sell wheat')).toBeUndefined();
+});
