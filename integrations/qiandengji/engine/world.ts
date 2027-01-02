@@ -298,14 +298,19 @@ protected readonly trialSearch = new TrialSearchState();
   }
 
   private readonly rationLookup = new RepairLookup();
-  private rationTicket?:{at:number; scope:string; key:string; item:string; announced:boolean};
+  private rationTicket?:{at:number; scope:string; key:string; item:string; announced:boolean; unsentAt?:number};
   // Hunger, inventory eligibility and eating all belong to the SDK. This
   // pack only knows how to locate ordinary provisions on the personal pages.
-  private rationContext(now:number,carry=false){
+  private rationContext(now:number,mode:'lookup'|'carry'|'review'='lookup'){
+    const carry=mode!=='lookup';
     const ticket=this.rationTicket;
     // One short lookup window, a separate read-only handoff view. Reading
     // the latter must never refresh validity, start a lookup or emit events.
-    if(!ticket||ticket.announced!==carry||now<ticket.at||now-ticket.at>(carry?60_000:20_000)||this.shuttingDown)return;
+    if(!ticket||ticket.announced!==carry||now<ticket.at||this.shuttingDown)return;
+    if(mode==='review'){
+      if(ticket.unsentAt===undefined||now<ticket.unsentAt||now-ticket.unsentAt>=120_000
+        ||!this.stashMaterials.unchangedSince(ticket.unsentAt))return;
+    }else if(now-ticket.at>(carry?60_000:20_000))return;
     const view=this.housingViewer(),bot=this.bridge?.bot;
     if(!view||!bot||this.bridge?.invSynced!==true||bot.currentWindow||!(bot.health>0&&bot.food>=0&&bot.food<=17))return;
     const key=JSON.stringify([view.connection,view.revision,view.ownerUuid,view.worldKey,ticket.scope,ticket.item]);
@@ -316,17 +321,58 @@ protected readonly trialSearch = new TrialSearchState();
     return {key,scope:ticket.scope,item:ticket.item,view,bot,carried};
   }
   private rationCarry(now:number){
-    const ctx=this.rationContext(now,true);
+    const ctx=this.rationContext(now,'carry');
     if(!ctx||ctx.carried||ctx.bot._client?.state!=='play'||!this.stashMaterials?.hasCandidate(ctx.view,ctx.item,now))return;
     const source=this.stashMaterials.retrieval(ctx.view,ctx.item,now);
     if(source)return '[本人补给] '+ctx.item+' '+source+' 用 mc_command 取个人箱，take 只开实体箱。远程耗魔力，到账后等自动进食。';
   }
+  private rationBodyHeld(){
+    const bot=this.bridge?.bot;
+    return !bot||this.executor?.currentTask||this.bodyInhibitReason||this.combat?.active||
+      this.executor?.attacking||bot.usingHeldItem||bot.isSleeping||bot.currentWindow;
+  }
+
+  // The SDK reports a meal at <=6 even with zero edible stacks. An empty,
+  // non-pending meal is precisely when a verified supply lead is useful.
+  private rationProgress(ready:Record<string,unknown>|undefined,now:number){
+    // Older supported cores do not expose readiness. Keep their live,
+    // 60-second view, without inferring that an emergency meal is pending.
+    if(!ready)return this.rationBodyHeld()?undefined:this.rationCarry(now);
+    if(ready.commandBusy||ready.windowId!=null||ready.escaping||ready.engaging||
+      ready.submerged||ready.routineItem||typeof ready.at!=='number'||!(now>=ready.at&&now-ready.at<5000))return;
+    const meal=ready.meal;
+    if(meal!==undefined){
+      if(!record(meal)||meal.pending!==false||meal.candidates!==0||meal.paused!==0||
+        typeof meal.food!=='number'||meal.food>6||meal.food!==this.bridge?.bot?.food)return;
+    }else if(!ready.noRoutineFood)return;
+    const lead=this.rationCarry(now);
+    const ctx=this.rationContext(now,'review');
+    if(!ctx||ctx.carried||ctx.bot._client?.state!=='play')return lead;
+    if(lead)return '[上次取粮遇忙，未发送、未排队] '+lead;
+    // A busy receipt may briefly outlive the checked page, never its slot.
+    return '[本人补给] 上次取粮遇忙，未发送、未排队。旧槽不作数，仍缺粮可用 storage.find 重新核对 '+ctx.item+'。';
+  }
+
+  private rememberBusyRation(slot:number,now:number){
+    const ctx=this.rationContext(now,'carry');
+    if(!ctx||ctx.carried||ctx.bot._client?.state!=='play'||!this.stashMaterials.matchesSlot(ctx.view,ctx.item,slot,now))return;
+    // Do not save executable commands or extend the window on each refusal.
+    const ticket=this.rationTicket!;
+    if(ticket.unsentAt!==undefined)return false;
+    ticket.unsentAt=now;
+    return true;
+  }
+
   private rationLead(now:number){
     const ctx=this.rationContext(now);
     if(!ctx||ctx.carried||!this.stashMaterials?.hasCandidate(ctx.view,ctx.item,now))return;
     const source=this.stashMaterials.retrieval(ctx.view,ctx.item,now);
     if(!source)return;
     this.rationTicket!.announced=true;
+    // Preserve the lead in facts. Do not give an executable example while
+    // a task owns the body, or replace a checkpoint with a withdrawal.
+    if(this.rationBodyHeld())
+      return '[本人补给] 个人箱有 '+ctx.item+' 候选，手上正忙。先保命，手空再看最新库存；未取出，别排队或重发取物。';
     return '[本人补给] '+ctx.item+' '+source+' 个人箱用 mc_command，take 只开实体箱。远程取物消耗魔力，箱旁可省。仅取所需，常规食物到账后看自动进食回执，勿重复取或吃。';
   }
   private onNutritionNeed(need:unknown,now=Date.now()){
@@ -2317,6 +2363,17 @@ protected releaseMaidIdentity: (()=>void) | null = null;
           }
           if(isShopOrder(command)&&this.pendingPurchases)
             return this.pendingPurchases.run(command,()=>this.housingViewer(),()=>tool.handler(args,ctx),ctx.signal);
+          const slot=/^\/mycli arena stash take ([1-9]\d{0,2}) 1$/u.exec(command)?.[1];
+          if(slot&&this.rationTicket?.announced){
+            const ticket=this.rationTicket;
+            const result=await tool.handler(args,ctx);
+            if(ticket===this.rationTicket&&!ctx.signal?.aborted&&typeof result!=='string'&&result.failed&&
+              result.data?.status==='not_dispatched'&&result.data.reason==='body_busy'&&result.data.sent===false&&
+              this.rememberBusyRation(Number(slot),Date.now())){
+              return {...result,text:result.text+' 个人箱口粮没取到，也没有排队。等手上动作结束，再核对随身余粮和个人箱候选。'};
+            }
+            return result;
+          }
           // "page" is an interactive container. Do not silently turn it into a
           // read, but give the equivalent lookup on a confirmed unsent attempt.
           const page = /^\/mycli arena stash page ([1-9]|10)$/.exec(command)?.[1];
@@ -3418,8 +3475,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const activePlans=rpg?this.goalTable().list:[];
     const physical='readiness' in facts&&record(facts.readiness)?facts.readiness:undefined;
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
-      parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),this.deliveryCheck?.(sampledAt)?.hint,this.merchantLead?.(sampledAt)?.text,
-        !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(viewer,sampledAt,activePlans),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),this.draftAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
+      parts=[{key:'rpgProgress',text:[this.rationProgress(physical,sampledAt),rpg?.settlementHint?.(activePlans,sampledAt),this.deliveryCheck?.(sampledAt)?.hint,this.merchantLead?.(sampledAt)?.text,
+        history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(viewer,sampledAt,activePlans),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),this.draftAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings)+(camera?' '+camera:''):''},

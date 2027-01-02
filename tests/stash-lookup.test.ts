@@ -376,3 +376,104 @@ it('does not read across an actor, run, lifecycle, inventory, combat or connecti
     }
   }finally{vi.useRealTimers();}
 });
+
+function provisions(food=6,busy=false){
+  const stash=new StashMaterials(),viewer={...view},items:{name:string;count:number}[]=[];
+  const bot={food,health:11,inventory:{items:()=>items},registry:{foodsByName:{cooked_beef:{foodPoints:8}}},_client:{state:'play'}};
+  const bridge={invSynced:true,bot};
+  const engine=Object.assign(Object.create(QiandengjiEngine.prototype),{
+    bridge,housingViewer:()=>viewer,journeyScope:()=>'realm',connectionGeneration:1,
+    stashMaterials:stash,rationLookup:new RepairLookup(),rosterGuard:()=>undefined,
+  });
+  stash.terminal(detail([{id:'minecraft:cooked_beef',slot:327,count:5},
+    {id:'minecraft:cooked_beef',slot:328,count:1,displayName:'trophy'},
+    {id:'minecraft:stone',slot:329,count:1}],now),viewer,'Agent');
+  const need={schema:'agent-mc-nutrition-need/v1',atMs:now,scope:'realm',generation:'1',
+    availableRoutineUnits:0,routineUnits:0,food,pendingMeal:false};
+  if(busy)engine.executor={currentTask:{id:7}};
+  const cue=engine.onNutritionNeed(need,now);
+  if(busy){
+    expect(cue).toContain('手上正忙');
+    expect(cue).not.toContain('/mycli');
+  }else expect(cue).toContain('stash take 327 1');
+  const meal={food,candidates:0,pending:false,paused:0};
+  const read=(ms:number,patch={})=>engine.rationProgress({at:now+ms,meal,...patch},now+ms);
+  return {engine,bot,bridge,viewer,items,read,stash,meal};
+}
+
+it('waits for the body to become free before offering a personal slot, without synthetic busy receipts',()=>{
+  const {engine,read}=provisions(1,true);
+  expect(read(1,{commandBusy:true})).toBeUndefined();
+  expect(engine.rationProgress(undefined,now+1)).toBeUndefined();
+  engine.executor.currentTask=undefined;
+  expect(engine.rationProgress(undefined,now+500)).toContain('stash take 327 1');
+  expect(read(500)).toContain('stash take 327 1');
+  expect(read(500)).not.toContain('未发送');
+  expect(read(60_001)).toBeUndefined();
+});
+
+it.each([0,1,6])('keeps a verified supply lead at hunger %i only with no carried or pending meal',food=>{
+  const {engine,bot,bridge,viewer,items,read,meal}=provisions(food);
+  expect(read(1)).toContain('stash take 327 1');
+  expect(read(2)).not.toContain('未发送');
+  for(const patch of [{commandBusy:true},{escaping:true},{engaging:true},{submerged:{}},{windowId:0},
+    {at:now-5200},{at:now+500},{routineItem:'bread'},{meal:undefined},{meal:null},
+    ...[{pending:true},{candidates:1},{food:7},{paused:1},{pending:undefined}].map(m=>({meal:{...meal,...m}}))]){
+    expect(read(20,patch)).toBeUndefined();
+  }
+  expect(engine.rememberBusyRation(328,now+30)).toBeUndefined();
+  expect(engine.rememberBusyRation(329,now+30)).toBeUndefined();
+  expect(engine.rememberBusyRation(327,now+30)).toBe(true);
+  expect(read(35,{commandBusy:true})).toBeUndefined();
+  expect(read(35)).toContain('未发送、未排队');
+  expect(read(35)).toContain('stash take 327 1');
+  bridge.invSynced=false;expect(read(40)).toBeUndefined();bridge.invSynced=true;
+  items.push({name:'cooked_beef',count:1});expect(read(41)).toBeUndefined();items.length=0;
+  bot.health=0;expect(read(42)).toBeUndefined();bot.health=10;
+  viewer.revision++;expect(read(43)).toBeUndefined();viewer.revision--;
+  viewer.worldKey='minecraft:other';expect(read(44)).toBeUndefined();viewer.worldKey=view.worldKey;
+  viewer.ownerUuid=other;expect(read(45)).toBeUndefined();viewer.ownerUuid=ownerUuid;
+  viewer.connection++;expect(read(46)).toBeUndefined();viewer.connection--;
+  expect(engine.rememberBusyRation(327,now+55_000)).toBe(false);
+  expect(read(60_000)).toContain('storage.find');
+  expect(read(60_000)).not.toContain('327');
+  expect(read(120_030)).toBeUndefined();
+});
+
+it('drops unsent food leads after dispatch or a real transfer, never persisting the command',()=>{
+  for(const mode of ['dispatch','feedback']){
+    const {engine,stash,read,viewer}=provisions();
+    expect(engine.rememberBusyRation(327,now+15)).toBe(true);
+    expect(JSON.stringify(engine.rationTicket)).not.toMatch(/327|mycli/);
+    if(mode==='dispatch')stash.dispatch('/mycli arena stash take 327 1',now+20);
+    else stash.feedback('MC_STASH_TAKE {}',viewer,now+20);
+    expect(read(30)).toBeUndefined();
+    expect(read(65_000)).toBeUndefined();
+  }
+});
+
+it('does not send, retry or infer a withdrawal from a busy command receipt',async()=>{
+  const {engine,read}=provisions();
+  const signal=new AbortController().signal;
+  const unsent={text:'occupied',failed:true,data:{status:'not_dispatched',sent:false,reason:'body_busy'}};
+  const raw=vi.fn(async()=>unsent);
+  const spy=vi.spyOn(Object.getPrototypeOf(QiandengjiEngine.prototype),'tools')
+    .mockReturnValue([{name:'mc_command',handler:raw}]);
+  const clock=vi.spyOn(Date,'now').mockReturnValue(now+20);
+  try{
+    const tool=engine.tools()[0];
+    const run=(spec:string)=>tool.handler({action:'run',command:'/mycli arena stash take '+spec},{signal});
+    for(const spec of ['327 2','328 1','329 1'])expect(await run(spec)).toEqual(unsent);
+    raw.mockResolvedValueOnce({...unsent,data:{...unsent.data,sent:true}});
+    await run('327 1');
+    raw.mockResolvedValueOnce({...unsent,data:{...unsent.data,reason:'not_allowed'}});
+    await run('327 1');
+    expect(read(30)).not.toContain('未发送');
+    const r=await run('327 1');
+    expect(r.data).toEqual(unsent.data);
+    expect(r.text).toContain('没有排队');
+    expect(read(35)).toContain('未发送、未排队');
+    expect(read(60_000)).not.toContain('327');
+    expect(raw).toHaveBeenCalledTimes(6);
+  }finally{clock.mockRestore();spy.mockRestore()}
+});
