@@ -227,6 +227,15 @@ test('snapshot projection explains close and rejects pseudo-actions without touc
 test('goal outlines disclose attempt resets only if the installed validator supports them',()=>{
   const native = worldTools.find(t=>t.name==='mc_goal')!;
   const outline = outlines.get('mc_goal')!;
+  const asideOf = (value:unknown)=>(value as {properties:{aside?:{description?:string}}}).properties.aside;
+  const sourceAside = asideOf(MINECRAFT_TOOL_DECLS.find(t=>t.name==='mc_goal')!.parameters);
+  const shortAside = asideOf(outline.parameters);
+  assert.equal(Boolean(shortAside),Boolean(sourceAside));
+  if (sourceAside?.description) {
+    assert.equal(shortAside?.description,sourceAside.description);
+    assert.ok(!outline.validate({aside:{text:'check the route',next:'walk to the path'}}));
+    assert.ok(outline.validate({aside:{text:'check the route',next:3}}));
+  }
   if ('GOAL_PLAN_OUTLINE' in minecraftClientNamespace) {
     assert.match(outline.description,/\{"add":\{"text":.*?"verify":\{"source":"inventory"/);
     assert.match(outline.description,/"judgment":"/);
