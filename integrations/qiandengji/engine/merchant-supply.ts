@@ -199,7 +199,7 @@ export class MerchantSupply {
     const local=rows.filter(o=>v.at&&nearbyOffer(o.at,v.at));
     if(rows.length&&!local.length)return {text:first+'旧报价点已远离，查 /mycli village villagers 核当前附近职业，勿当作眼前村庄。'};
     const near=local.filter(o=>v.at&&Math.abs(o.at[1]-v.at[1])<=10);
-    if(!near.length)return {text:first+(local.length?'有报价但高差大；先找通路或同层其他职业，勿直挖。':'查 /mycli village villagers 找其他职业，商店不保证计入。')};
+    if(!near.length)return {text:first+(local.length?'有报价但高差大；先找通路或同层其他职业，勿直挖。':'查 /mycli village villagers 找其他职业，商店成交不计入村民收购。')};
     if(!bag)return {text:first+'背包数量待同步，勿按旧库存下单。'};
     const rank=near.map(o=>{
       const held=bag.filter(i=>i.name===o.item).reduce((n,x)=>n+x.count,0);

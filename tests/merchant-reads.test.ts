@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { ServerQueryLane } from 'agent-mc-world/extension';
 import * as client from 'agent-mc-world/client';
-import { merchantOffers as q, ShopLocations } from '../integrations/qiandengji/engine/merchant-reads.ts';
+import { merchantOffers as q, merchantQuoteIssue, ShopLocations } from '../integrations/qiandengji/engine/merchant-reads.ts';
 import { QIANDENGJI_SERVER_QUERIES as defs } from '../integrations/qiandengji/engine/server-query.ts';
 import { tradeView } from '../integrations/qiandengji/engine/event-projection.ts';
 
@@ -94,4 +94,32 @@ it('holds only actual unframed listings for five seconds without renewing the wi
   ledger.submitted(cmd,view,100);
   ledger.clear();
   expect(ledger.replay(cmd,view,101)).toBeUndefined();
+});
+
+it('distinguishes a shop projection from a proven village purchase without authorizing a player click',()=>{
+  const {remainingUses,...row}=offers[0];
+  const shop={...row,source:'shopkeepers',merchantId:'s-12345678',priceScope:'viewer_quote'};
+  const body={...page,mode:'all',query:'',merchantCount:2,offers:[shop,offers[1]]};
+  const supplied=JSON.stringify(body);
+  const text=tradeView(body)!.text;
+  expect(text).toContain('商店不计入村民收购');
+  expect(text).toContain('核实同名同位置商人投影');
+  expect(text).toContain('勿点普通玩家');
+  expect(text).toContain('v-12345678');
+  expect(text).toContain('s-12345678');
+  expect(text.length).toBeLessThanOrEqual(900);
+  expect(JSON.stringify(body)).toEqual(supplied);
+  expect(tradeView(page)!.text).not.toContain('商人投影');
+  expect(tradeView({...body,offers:[{...shop,merchantId:'v-12345678'}]})).toBeNull();
+  expect(tradeView({...body,offers:[{...shop,remainingUses}]})).toBeNull();
+});
+
+it('rejects only the mistaken catalog purchase form, preserving normal read commands',()=>{
+  const sell='/mycli trade sell wheat';
+  expect(merchantQuoteIssue(sell+' 8 --merchant s-12345678')).toContain('trade info s-12345678');
+  expect(merchantQuoteIssue('/mycli trade buy minecraft:bread --merchant v-12345678')).toContain('仅查报价');
+  for(const command of [sell,sell+' 8',sell+' --merchant a-12345678',sell+' 8 --merchant s-12345678 extra',
+    '/mycli trade info s-12345678','/mycli trade find wheat','/mycli trade list','/mycli trade buy 绿宝石','/shop buy bread']){
+    expect(merchantQuoteIssue(command)).toBeUndefined();
+  }
 });

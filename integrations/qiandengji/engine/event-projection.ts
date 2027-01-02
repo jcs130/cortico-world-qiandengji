@@ -579,7 +579,17 @@ export function tradeView(r:Record<string,unknown>):Display|null {
   const text='['+label+'报价·非成交] '+JSON.stringify(r.query)+' 页'+r.page+'/'+r.pages+' 共'+r.total+'项/'+r.merchantCount+
     '商人 仅已加载，未报不可用，商店就绪 @'+r.observedAt+'\n'+lines.join('\n')+
     '\n商人ID仅供 trade info/locate。到场右键，use 先近查 target 类型及整数 entityId，勿用商人ID或UUID。#配方序号不能当槽号或直接作交易 index。';
-  return text.length<=900?{text}:null;
+  if(text.length>900)return null;
+  if(r.offers.some(o=>o.source==='shopkeepers')){
+    // No entity targeting inferred from a server quote. Keep every offer and
+    // the original ID guard even if the optional note would exceed the budget.
+    const scope='s- 商店不计入村民收购，查 /mycli village villagers 找不同职业。';
+    const projection='可能显示为 player。仅核实同名同位置商人投影后，才用现场整数 entityId 和 target:"player" 空手查窗，勿点普通玩家。';
+    for(const note of [scope+projection,scope,'s- 商店不计入村民收购。']){
+      if(text.length+1+note.length<=900)return {text:text+'\n'+note};
+    }
+  }
+  return {text};
 }
 
 const economyCommon='schemaVersion requestId action queryOnly success reason item quantity balance pending currency balanceAvailable balanceCommand walletAlias';
