@@ -75,10 +75,30 @@ export function submissionRef(line:string):{id?:string;run?:string;stage?:number
 // A board entry is not an accepted order. Do not infer that 2 trades mean
 // 2 professions, attach a new attempt, or rewrite legacy proof in place.
 const saleQuotaTitle = /^(?:公会)?村庄收购单第(?:[三四五六七八九十百]+|[3-9]|[1-9]\d+)笔$/u;
-function saleTitle(text:string){
+function saleName(text:string){
   // The title may be carried in a revised target with a narrowly descriptive
   // outcome. Keep opaque IDs and unrelated suffixes outside this check.
-  return saleQuotaTitle.test(text.replace(/(?:的)?(?:实际)?成交(?:结果|成果|记录)?(?:与随身补给)?$/u,''));
+  const name=text.replace(/(?:的)?(?:实际)?成交(?:结果|成果|记录)?(?:与随身补给)?$/u,'');
+  return saleQuotaTitle.test(name)?name.replace(/^公会/u,''):undefined;
+}
+// Old mixed slots can contain a dated log after the title. "Independently
+// checked supplies" in that log is not a different quota. Limit this reading
+// to two matching titles and a stale trial binding. Never infer a new owner.
+function legacyQuotaTitle(g:ContractPlan,text:string){
+  const target=g.target && saleName(g.target.normalize('NFKC').trim());
+  if (!target || !/^trial:[a-f0-9]{64}$/u.test(g.evidenceScope??'')) return;
+  const at=text.search(/[。;]\s*\d{4}-\d\d-\d\d\s+\d\d:\d\d(?:\s|$)/u);
+  if(at<0) return;
+  const primary=text.slice(0,at).replace(/^原目标\s*:\s*/u,'');
+  if(/独立|另行|额外|单独/u.test(primary))return;
+  // Explicit personal trade intent anywhere still takes precedence.
+  if(/(?:个人|独立|另行|额外|单独)[^，。;、\n]{0,14}(?:买卖|买入|售出|收购单|卖出|交易|成交|第.{1,3}笔)/u.test(text))return;
+  const title=quotaTitle(primary);
+  return title===target?title:undefined;
+}
+function quotaTitle(text:string){
+  const first=text.replace(/^(?:核对并补足|核对并补齐|核对|完成|交付|继续|补足|补齐|推进|收尾)/u,'').split(/[的，,:。；;\s]/u,1)[0]!;
+  return saleName(first);
 }
 export function saleQuotaIssue(g: ContractPlan) {
   if (!g.text || g.blueprint || g.siteId || g.projectId || g.structureId ||
@@ -86,16 +106,17 @@ export function saleQuotaIssue(g: ContractPlan) {
     // A revision may copy the human title into target. That is not an
     // independent server identity and cannot authorize a different quota.
     (g.target && !/^contract:trader_supply(?::[\w.-]{1,100})?$/u.test(g.target) &&
-      !saleTitle(g.target.normalize('NFKC').trim()) && !/^(?:公会)?村庄收购单$/u.test(g.target.trim())) ||
-    /私人|私单|自用|玩家|朋友|代办|独立|另行|额外|单独|非公会|\b(?:commission|vq_|pc_|tm_)/iu.test(g.text)) return;
+      !saleName(g.target.normalize('NFKC').trim()) && !/^(?:公会)?村庄收购单$/u.test(g.target.trim())) ||
+    /私人|私单|自用|玩家|朋友|代办|非公会|\b(?:commission|vq_|pc_|tm_)/iu.test(g.text)) return;
   const text = g.text.normalize('NFKC').trim();
   // Only standalone coordinate annotations are not mentions. Any remaining
   // @, including a second addressee or malformed annotation, stays personal.
   if(text.replace(/(?<!\S)@\(-?\d{1,8},\s*-?\d{1,8},\s*-?\d{1,8}\)(?=$|[\s,;。])/gu,'').includes('@'))return;
-  const title=text.replace(/^(?:核对并补足|核对并补齐|核对|完成|交付|继续|补足|补齐|推进|收尾)/u,'').split(/[的，,:。；;\s]/u,1)[0]!;
-  if (!saleTitle(title)) return;
+  const legacy=legacyQuotaTitle(g,text);
+  if (!legacy && (/独立|另行|额外|单独/u.test(text) || !quotaTitle(text))) return;
   const note = g.evidenceScope?.startsWith('trial:') ? '旧槽带试炼场次，不能拿来验收卖货，也不要为此再进塔。' : '';
-  return note+'村庄收购单按卖给两种不同职业计，不按交易笔数。查本人在办委托与职业进度；未接单不按委托交付，个人交易另算。';
+  return note+'村庄收购单按卖给两种不同职业计，不按交易笔数。查本人在办委托与职业进度；未接单不按委托交付，个人交易另算。'
+    +(legacy?'旧槽可用 mc_goal 的 pause 暂存。别把补给等独立事项写进旧验收。':'');
 }
 
 export function guildContractGoal(g:ContractGoal){
