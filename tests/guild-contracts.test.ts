@@ -923,3 +923,87 @@ it('points a vetoed edit to the one bound order without reassigning the draft',(
   p.extensionGoalAdmission({...change,target:'tm_different'},[owner],3,(row:unknown)=>refs.push(row));
   expect(refs).toHaveLength(1);
 });
+
+it('answers a revised sales quota even after a second verb, supply suffix or trial detour',()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const detour={evidenceScope:'trial:'+'3'.repeat(64)};
+  for(const proposal of [
+    {text:'核对村庄收购单第三笔的实际成交成果，并补足库存。已去试炼塔搜集粮食。',target:'村庄收购单第三笔成交成果与随身补给'},
+    {text:'核对并补足村庄收购单第三笔。材料尚未卖出。',target:'村庄收购单第三笔实际成交'}
+  ]){
+    const g={...detour,...proposal};
+    expect(engine.extensionGoalAdmission(g)).toContain('两种不同职业');
+    expect(engine.extensionGoalRejection(g,'milestone')).toContain('试炼');
+    expect(engine.extensionGoalScope(g)).toBeUndefined();
+    expect(g.evidenceScope).toEqual(detour.evidenceScope);
+    expect(saleQuotaIssue({...g,target:'个人交易'})).toBeUndefined();
+    expect(saleQuotaIssue({...g,text:'朋友委托：'+g.text})).toBeUndefined();
+  }
+});
+
+it('distinguishes a merchant coordinate from actual addressees in a quota revision',()=>{
+  const text='核对并补足村庄收购单第三笔。查小麦报价 @(-123,65,-45) 报价有变';
+  const g={text,target:'村庄收购单第三笔实际成交',evidenceScope:'trial:'+'3'.repeat(64)};
+  expect(saleQuotaIssue(g)).toContain('试炼场次');
+  for(const suffix of [' @Alex',' ＠Alex',' @(1,2)',' @(1,2,3)Alex',' @张三 私单']){
+    expect(saleQuotaIssue({...g,text:text+suffix})).toBeUndefined();
+  }
+});
+
+it('uses a fresh contract plot and scoped owner to reroute a renamed circuit plan, never free text alone',()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const project={task:'tm_example',run:'sample-9',plot:{min:[3,65,6],max:[10,69,16]},outputs:new Map([['4,65,8','piston']])};
+  const worldKey='minecraft:demo';
+  const owner={slot:2,revision:7,text:'当前委托，机关验证阶段',
+    evidenceScope:attemptScope(worldKey,'contract',project.task,project.run)};
+  const draft={text:'调试机关并确认通断证据',plan:{steps:[
+    {do:'走到拉杆 (3,66,7) 附近并操作'},{do:'在工地 guild verify 验收'},{do:'guild claim 交付'}]}};
+  const revised={text:'备料后检查拉杆 [4, 66, 8] 旁的电路',target:'场内机关验收待补活塞/开关记录',plan:{steps:[
+    {do:'确认活塞伸出'},{do:'阶段通过后领取奖励',judgment:'以 guild verify 与奖励回执为准'}]}};
+  engine.housingViewer=()=>({worldKey});
+  engine.housing.engineering.current=()=>project;
+  engine.goalTable=()=>({list:[owner]});
+  for(const candidate of [draft,revised]){
+    let tried;
+    expect(engine.extensionGoalAdmission(candidate,[owner],undefined,(row:unknown)=>tried=row)).toContain('#2 v7');
+    expect(tried).toBe(owner);
+    expect(engine.extensionGoalRejection(candidate,'done')).toContain('未绑定');
+  }
+  const detached={...draft,plan:{steps:[{do:'查备料库存，核对活塞'},{do:'走到拉杆 [3,66,7]'}]}};
+  for(const g of [detached,{...draft,text:'帮朋友操作机关'},{...draft,target:'pc_house'},{...draft,target:'目录/key'},{...draft,siteId:'outside'},
+      {...draft,plan:{steps:[{do:'在 [3,66,22] 调试机关'},{do:'guild verify'},{do:'guild claim'}]}}])
+    expect(engine.extensionGoalAdmission(g,[owner])??'').not.toContain('#2 v7');
+  for(const rows of [[{...owner,evidenceScope:'contract:'+'d'.repeat(64)}],[owner,{...owner,slot:4}]]){
+    expect(engine.extensionGoalAdmission(draft,rows)??'').not.toContain('#2 v7');
+  }
+  engine.housingViewer=()=>({worldKey:'minecraft:elsewhere'});
+  expect(engine.extensionGoalAdmission(draft,[owner])??'').not.toContain('#2 v7');
+  engine.housing.engineering.current=()=>undefined;
+  engine.housingViewer=()=>({worldKey});
+  expect(engine.extensionGoalAdmission(draft,[owner])??'').not.toContain('#2 v7');
+});
+
+it('blocks delivery aliases, including queued chat, when a fresh personal journal still requires verification',()=>{
+  const {r,feed}=fixture(),now=Date.now()-200;
+  const pending={...item,stage:2,stages:2,requiresVerification:true,nextCommand:'/mycli guild verify'};
+  feed(page([pending]),now);
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  engine.rpgProgress=r;
+  engine.housingViewer=()=>({ownerUuid:me,worldKey:world});
+  Object.defineProperty(engine,'bridge',{value:{bot:{inventory:{slots:Array(46).fill(null)}}},configurable:true});
+  const command='/mycli journal submit contract:fixture_lamp:first-run-123:stage_2';
+  for(const text of [command,'/mycli guild claim','/mycli guild submit fixture_lamp']){
+    expect(engine.extensionCommandAdmission(text)).toContain('未发交付');
+    expect(engine.extensionAdmission([{skill:'chat',text}])).toContain('未发交付');
+  }
+  expect(r.guildClaimHold(me,world,now+1000,item.sourceId,item.runId,2)).toContain('0/1');
+  expect(r.guildClaimHold(other,world,now+1)).toBeUndefined();
+  expect(r.guildClaimHold(me,'minecraft:other',now+1)).toBeUndefined();
+  expect(r.guildClaimHold(me,world,now+30_001)).toBeUndefined();
+  for(const [index,fix] of [{progress:1},{requiresVerification:false},{canSubmit:true},{nextCommand:'/mycli guild claim'},
+    {journalState:'ready_to_claim'},{state:'ready_to_claim'}].entries()){
+    const time=now+1000+index;
+    feed(page([{...pending,...fix}]),time);
+    expect(r.guildClaimHold(me,world,time+1,item.sourceId,item.runId,2)).toBeUndefined();
+  }
+});

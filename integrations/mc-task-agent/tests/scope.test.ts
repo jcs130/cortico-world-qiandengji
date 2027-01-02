@@ -78,6 +78,11 @@ test('a verified public proposal and the privacy cue coexist only in a fresh sam
   const read=(extra={})=>handoffProposal({publicPeerProposal:{...p,...extra}} as unknown as Parameters<typeof handoffProposal>[0],scope,now);
   const line=read();
   assert.match(line!,/未确认.*一起找山脊登高/u);
+  const exchange={line:'测试向导 提过“我继续找村庄”',reply:'我先备料'};
+  assert.match(read(exchange)!,/未确认.*我继续找村庄.*我发过“我先备料”/u);
+  for(const reply of ['我先备料 /run','我先备料？','已经完成','我先备料。',false])
+    assert.equal(read({...exchange,reply}),undefined);
+  assert.equal(read({...exchange,worldKey:'other'}),undefined);
   const card=currentHandoff(scope,{commitments:'只在原私聊核对'},undefined,undefined,line);
   assert.deepEqual(card.pending,[line,'只在原私聊核对']);
   assert.deepEqual(currentHandoff(scope,null,undefined,undefined,line).pending,[]);

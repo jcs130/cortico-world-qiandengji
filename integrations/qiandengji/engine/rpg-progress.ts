@@ -5,7 +5,7 @@ import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedSh
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 import { TrialWallet } from './trial-wallet.ts';
-import { GuildContracts, draftPointsTo, losesContractTarget, lostContractReference, guildContractGoal, guildDraft, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
+import { GuildContracts, draftPointsTo, losesContractTarget, lostContractReference, saleQuotaIssue, guildContractGoal, guildDraft, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
 
 type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:unknown;evidence?:unknown};
 type Goal={kind?:string|null;text:string;target?:string|null;at?:number;revisionStartedAt?:number;restartAttempt?:boolean;
@@ -58,7 +58,7 @@ type Row=Record<string,unknown>;
 type Kind='main'|'contract'|'commission'|'dungeon'|'exam'|'village'|'trial';
 type Progress={kind:Kind;id:string;runId:string|null;floor?:number;phase:string;expiresAt:number|null;liveExam?:boolean;
   journalState?:string;startedAt?:number;certificateOnly?:boolean;needsCooperation?:boolean;companionWitness?:boolean;
-  progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;
+  progress?:number;target?:number;stage?:number;stages?:number;currentStage?:string;requiresVerification?:true;
   issuer?:boolean;participant?:boolean;unavailable?:boolean;acceptedAt?:number;canSubmit?:boolean;remainingMobs?:number;missingProofs?:string[];
   observedAt:number;blockedBy:string|null;next:string|null;reward:string;verified:boolean};
 const obj=(v:unknown):v is Row=>!!v && typeof v==='object' && !Array.isArray(v);
@@ -89,6 +89,7 @@ function counters(r:Row,kind:Kind):Partial<Progress>{
   if(time(r.acceptedAt))result.acceptedAt=Number(r.acceptedAt);
   if(r.participant===true)result.participant=true;
   if(typeof r.canSubmit==='boolean')result.canSubmit=r.canSubmit;
+  if(kind==='contract'&&r.requiresVerification===true)result.requiresVerification=true;
   if(Array.isArray(r.missingProofs))result.missingProofs=r.missingProofs.filter(x=>!!id(x)).slice(0,8);
   return result;
 }
@@ -545,13 +546,23 @@ export class RpgProgress {
   }
   guildClaimHold(owner:string,world:string,now=Date.now(),requested?:string,run?:string,stage?:number){
     if(!owner||this.subject!==owner||!world||this.world!==world)return;
+    const row=this.confirmedGuild(owner,world,now),page=this.journalPage;
+    const slot=row&&page?.rows.get('contract:'+row.id);
     if(requested){
-      const row=this.confirmedGuild(owner,world,now);
-      const page=this.journalPage,slot=page?.rows.get('contract:'+requested);
-      if(stage&&run&&row?.run===run&&slot?.runId===run&&slot.stage&&slot.stage!==stage&&
+      if(stage&&run&&row?.id===requested&&row.run===run&&slot?.runId===run&&slot.stage&&slot.stage!==stage&&
         page?.mineAll&&page.at<=now&&now<page.validUntil&&row.seen===page.at)
         return '未发交付。本人当前委托是第 '+slot.stage+' 阶段，先核对本阶段条件。';
       if(row&&(row.id!==requested||run&&row.run!==run))return '未发交付。本人在办 '+row.id+'，请求指向其他委托。保留原记录，不重交或重备旧材料。';
+    }
+    // A fresh personal progress row may veto a premature hand-in. It
+    // cannot grant credit. Later real checks evict this journal row.
+    if(row&&page?.mineAll&&page.at<=now&&now<page.validUntil&&now-page.at<30_000&&
+        row.seen===page.at&&slot?.observedAt===page.at&&slot.runId===row.run&&
+        slot.phase==='active'&&slot.journalState==='in_progress'&&!slot.canSubmit&&
+        slot.requiresVerification===true&&slot.next==='/mycli guild verify'&&
+        slot.progress!==undefined&&slot.target!==undefined&&slot.progress<slot.target){
+      return '未发交付。本人本阶段 '+slot.progress+'/'+slot.target+
+        '，需先验收。发送操作或扳动开关不代表已通过，当前没有交付在等回执。查本阶段缺口，条件有变化后再验。';
     }
     // A donation is a live stock check. A new pickup can make the very next
     // claim valid; a cached action failure must not veto it.
@@ -1150,7 +1161,7 @@ export class RpgProgress {
     return undefined;
   }
   scope(goal:Goal,trial:Trial,now=Date.now()){
-    if(localTrialChecklist(goal)||guildDraft(goal))return;
+    if(localTrialChecklist(goal)||guildDraft(goal)||saleQuotaIssue(goal))return;
     if(goal.restartAttempt&&guildContractGoal(goal)){
       const active=this.contracts.match({...goal,at:undefined},now);
       return active&&goal.target==='contract:'+active.id?attemptScope(this.world,'contract',active.id,active.run):undefined;

@@ -475,6 +475,61 @@ describe('bound signal and supplies from the private market receipt',()=>{
       lastCheck:{checkedAt:now-1,reason:'missing_components',evidence},
       current:{status:'observed',observedAt:now,evidence:e},...extra}});
   const wired={...evidence,added:{PISTON:2,REDSTONE_WIRE:8},missingComponents:{}} as typeof evidence;
+  const deckCircuit=(connected:unknown=false,fully=false)=>{
+    const c=currentCircuit({...wired,signalOutputsVerified:fully?2:1,
+      signalOutputs:wired.signalOutputs.map(o=>fully?{...o,seenOn:true,verified:true,reason:'verified'}:o)});
+    return {...c,steps:[{...stage,area:{...site.steps[0]!.area,deckY:65,start:'-5,65,5',end:'-5,65,11',
+      materials:['PISTON','LEVER','STONE_BRICKS','OAK_PLANKS']}}],
+      engineeringEvidence:{...c.engineeringEvidence,current:{status:'observed',observedAt:now,
+        evidence:{...c.engineeringEvidence.current.evidence,connected}}}};
+  };
+  const nearViewer={...viewer,at:[-5,66,7] as const};
+  const survey={wireSites:[],fragileDust:[],controls:[],switches:[]};
+  const wrong={...survey,actuators:[{at:[-7,65,9] as const,name:'piston',facing:'west',stroke:[-8,65,9] as const}]};
+  it('distinguishes a disconnected deck, a reversed actuator and an unseen actuator on the same live site',()=>{
+    const h=new Housing(),g=h.engineering;
+    read(h,deckCircuit());
+    const diagnosis=g.repairHint(nearViewer,now,()=>wrong);
+    expect(diagnosis).toContain('facing=west');
+    expect(diagnosis).toContain('facing=east');
+    expect(diagnosis).toContain('-8,65,9');
+    expect(diagnosis).toContain('关');
+    expect(g.recovery(viewer,now)).toContain('未连通');
+    expect(g.recovery(viewer,now)).toContain('[-5,65,5]');
+    expect(g.recovery(viewer,now)).toContain('[-5,65,11]');
+    expect(g.verificationIssue('/mycli guild verify',viewer,now)).toContain('未连通');
+    const unseen=g.repairHint(nearViewer,now,()=>survey);
+    expect(unseen).not.toContain('facing=west');
+    expect(unseen).toContain('核对');
+    expect(g.repairHint({...nearViewer,connection:4},now,()=>wrong)).toBeUndefined();
+    expect(g.repairHint(nearViewer,now+30_001,()=>wrong)).toBeUndefined();
+    expect(g.verificationIssue('/mycli guild verify',viewer,now+30_001)).toBeUndefined();
+    expect(g.repairHint(nearViewer,now,()=>({...wrong,actuators:[{...wrong.actuators[0]!,at:[-7,65,8] as const}]}))).not.toContain('facing=west');
+  });
+  it('does not infer deck damage or approval from a missing flag, a stale check, or a wiring score',()=>{
+    for(const [flag,expected] of [[false,true],[true,false],['false',false],[null,false]] as const){
+      const h=new Housing(),g=h.engineering;
+      read(h,deckCircuit(flag,true));
+      expect(!!g.verificationIssue('/mycli guild verify',viewer,now)).toBe(expected);
+      expect(g.verificationIssue('/mycli guild claim',viewer,now)).toContain('未交付');
+      const note=g.recovery(viewer,now)??'';
+      expect(note.includes('未连通')).toBe(expected);
+      if(flag!==true)expect(note).not.toContain('到场验一次');
+    }
+    const h=new Housing(),d=deckCircuit();
+    d.steps[0]!.area.start='-500,65,5';
+    read(h,d);
+    expect(h.engineering.recovery(viewer,now)).not.toContain('-500');
+    expect(h.engineering.repairHint(nearViewer,now,()=>wrong)??'').not.toContain('facing=east');
+  });
+  it('invalidates the old deck check after a measured site edit without granting a claim',()=>{
+    const h=new Housing(),g=h.engineering;
+    read(h,deckCircuit(false,true));
+    expect(g.verificationIssue('/mycli guild verify',viewer,now)).toContain('未连通');
+    g.changed([{skill:'build',outcome:'ok',observedEffect:{at:[-5,65,5],before:{target:{name:'air'}},changed:{target:true}}}],viewer,now+1);
+    expect(g.verificationIssue('/mycli guild verify',viewer,now+2)).toBeUndefined();
+    expect(g.recovery(viewer,now+2)??'').not.toContain('未连通');
+  });
   it('distinguishes current wiring from a failed formal inspection and does not grant a claim',()=>{
     const h=new Housing(),g=h.engineering;
     read(h,site);read(h,response);

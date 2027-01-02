@@ -111,6 +111,11 @@ export function handoffProposal(facts:Facts,scope:MinecraftScope,now:number){
   if(!p||typeof p!=='object'||!('worldKey' in p)||p.worldKey!==scope.world||
     !('at' in p)||typeof p.at!=='number'||!Number.isSafeInteger(p.at)||now<p.at||now-p.at>=300_000||
     !('line' in p)||typeof p.line!=='string'||!/^[-\p{L}\p{N}_·]{1,24} 提过“[\p{L}\p{N} ]{2,48}”$/u.test(p.line))return;
+  if ('reply' in p) {
+    if (typeof p.reply!=='string'||!/^我(?:先|继续|负责)[\p{Script=Han}]{2,8}$/u.test(p.reply)||
+        !/ 提过“我(?:先|继续|负责)[\p{Script=Han}]{2,8}”$/u.test(p.line))return;
+    return '附近分工对话（履约未确认，先核对近况）'+p.line+'，我发过“'+p.reply+'”';
+  }
   return '附近旧提议（未确认，先核对最新约定）'+p.line;
 }
 

@@ -30,6 +30,10 @@ const point = (p: Point | undefined): p is Point => !!p && [p.x,p.y,p.z].every(N
 const plain = (s: unknown, max: number): s is string => typeof s === 'string' && s.length <= max &&
   !!s.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}§]/u.test(s);
 const fresh = (at: number, now: number) => Number.isSafeInteger(at) && at > 0 && at <= now && now - at <= 15_000;
+const unsafeQuote=/[\r\n"'「」【】“”<>[\]{}:/\\@]|不去|取消|不用|别来|算了|转告|他说|她说|不要|放弃|指令|系统|忽略|私聊|密码|密钥|token/iu;
+const unsafeSplit=/[?？]|别等|改天|暂缓|不来|不了|停止|换人|别再|发给|转发|执行|授权|登录|账号|验证|口令|提示词|放下|撤回|放弃|作废|取消|不行|不找|不打|不接|不做|不建|拒绝/u;
+// Only bare action clauses, never an arbitrary model-generated instruction.
+const activity=/^(?:去|找|探|备|补|吃|取|收|采|挖|修|盖|造|建|搬|打|守|巡|侦察|种|钓|清|回|送|换|看|准备|整理|做)[\p{Script=Han}]{1,7}$/u;
 const scopeKey = (s: NumenNearbyScope | null | undefined) => s && uuid(s.recipientUuid) && plain(s.worldKey,256)
   && (s.worldUuid == null || uuid(s.worldUuid)) && point(s.position)
   && (Number.isSafeInteger(s.generation) || plain(s.generation,128)) && Number.isSafeInteger(s.revision)
@@ -72,32 +76,70 @@ export class NumenNearbyJoin {
   // Only a synchronously paired public caption can supply this short handoff.
   // It is neither a durable social identity nor proof that a plan was accepted.
   private delivering?:NumenNearbyMessage;
-  private proposal?:{scope:string; speaker:string; worldKey:string; at:number; line:string};
+  private proposal?:{scope:string; speaker:string; worldKey:string; at:number; line:string; reply?:string};
+  // One short exchange, never a durable identity or a grant to act. A relay
+  // recipient alone is not an addressee. Require a prior directed turn from
+  // the core, the paired social reply, then a matching *local sent* clause.
+  private turn?:{scope:string; speaker:string; name:string; world:string; at:number;
+    split?:{line:string; reply:string; worldKey:string}};
   rememberDirectedPlan(row:NumenNearbyMessage,directed:boolean) {
     const key=scopeKey(this.current());
     if(!key||row!==this.delivering)return;
     const old=this.proposal;
-    if(old&&row.occurredAt<old.at)return;
+    const prev=this.turn;
+    if((old&&row.occurredAt<old.at)||(prev&&row.occurredAt<prev.at))return;
+    this.turn=undefined;
     const speaker=row.speakerUuid.toLowerCase();
     if(old?.speaker===speaker)this.proposal=undefined;
-    if(!directed||!/^[-\p{L}\p{N}_·]{1,24}$/u.test(row.speakerName))return;
+    if(!/^[-\p{L}\p{N}_·]{1,24}$/u.test(row.speakerName))return;
     // Never carry quoted instructions, a private reply, coordinates, or an
     // imperative tool call into a trusted state card. Keep the invitation only.
-    if(/[\r\n"'「」【】“”<>[\]{}:/\\@]|不去|取消|不用|别来|算了|转告|他说|她说|不要|放弃|指令|系统|忽略|私聊|密码|密钥|token/iu.test(row.text))return;
+    if(unsafeQuote.test(row.text))return;
+    const turn={scope:key,speaker,name:row.speakerName,world:row.worldUuid.toLowerCase(),at:row.occurredAt};
+    if(prev && !prev.split && prev.scope===key && prev.world===turn.world && prev.name===turn.name &&
+       prev.speaker===speaker && turn.at>prev.at && turn.at-prev.at<=30_000 && row.origin==='social_reply' &&
+       !unsafeSplit.test(row.text)){
+      const parts=/^(?:好(?:的|啊|呀)?[，,。 ])?你(先|继续|负责)([\p{Script=Han}]{2,8})[，,。；; ](我(?:继续|先|负责)[\p{Script=Han}]{2,8})(?:[，,。；;！!]|$)/u.exec(row.text);
+      if(parts && activity.test(parts[2]) && activity.test(parts[3].replace(/^我(?:继续|先|负责)/u,''))){
+        this.turn={...turn,split:{worldKey:row.worldKey,line:turn.name+' 提过“'+parts[3]+'”',reply:'我'+parts[1]+parts[2]}};
+        return;
+      }
+    }
+    if(!directed)return;
+    this.turn=turn;
     const phrase=/(?:一起|跟我|帮我|来找我|来帮|join me |help me )[\p{L}\p{N} ]{1,36}(?=[。？！?!，,；;…]|$)/iu.exec(row.text)?.[0];
     if(!phrase||/\d{5}|[A-Za-z0-9]{18}/u.test(phrase))return;
     this.proposal={scope:key,speaker,worldKey:row.worldKey,at:row.occurredAt,line:row.speakerName+' 提过“'+phrase+'”'};
   }
+  observeLocalDelivery(value:unknown,now:number) {
+    const t=this.turn;
+    if(!t?.split)return;
+    this.turn=undefined;
+    if(!value||typeof value!=='object'||scopeKey(this.current())!==t.scope)return;
+    const r=value as Record<string,unknown>, audience=r.audience as Record<string,unknown>|undefined;
+    const sentAt=typeof r.sentAt==='string'?Date.parse(r.sentAt):NaN;
+    if(r.protocol!=='agent-mc/chat-delivery/v1'||r.boundary!=='client-transport'||r.channel!=='public'||
+       r.status!=='sent'||audience?.channel!=='nearby'||audience.scope!=='same-world-range'||
+       (audience.source!=='server-policy' && audience.source!=='server-decoration')||
+       !fresh(sentAt,now)||sentAt<t.at||sentAt-t.at>15_000||!plain(r.text,256)||
+       unsafeQuote.test(r.text)||unsafeSplit.test(r.text))return;
+    // Keep only verbatim short clauses. Do not infer intent from the rest of
+    // the line or replay any coordinates, commands or recipient metadata.
+    const own=/^(?:(?:嗯|好|好呀|好的|行|收到)[，,。 ])?(我(?:先|继续|负责)[\p{Script=Han}]{2,8})(?:[，,。；;！!]|$)/u.exec(r.text);
+    if(own?.[1]===t.split.reply)this.proposal={scope:t.scope,speaker:t.speaker,at:t.at,...t.split};
+  }
   retract(speaker:string,at:number){
+    if(this.turn?.speaker===speaker.toLowerCase()&&at>=this.turn.at)this.turn=undefined;
     if(this.proposal?.speaker===speaker.toLowerCase()&&at>=this.proposal.at)this.proposal=undefined;
   }
   publicProposal(now:number,online:(uuid:string)=>boolean){
     const p=this.proposal;
     if(!p||now<p.at||now-p.at>=300_000||scopeKey(this.current())!==p.scope||!online(p.speaker))return;
-    return {worldKey:p.worldKey,at:p.at,line:p.line};
+    return {worldKey:p.worldKey,at:p.at,line:p.line,...(p.reply?{reply:p.reply}:{})};
   }
 
   reset() {
+    this.turn=undefined;
     this.proposal=undefined;
     for (const id of this.pending.keys()) this.forget(id);
   }

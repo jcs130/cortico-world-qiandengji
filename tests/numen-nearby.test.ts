@@ -161,3 +161,51 @@ describe('scoped public proposals for handoff',()=>{
       expect(join.publicProposal(clock,()=>true)).toBeUndefined();
     });
 });
+
+describe('short same-recipient division of work',()=>{
+  beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime(clock);});
+  afterEach(()=>{vi.useRealTimers();});
+  function exchange(){
+    const {join,scope,row,relay}=fixture();
+    const hear=(text:string,directed:boolean,source:'hosted_speech'|'social_reply',extra:Partial<typeof row>={})=>{
+      const requestId=randomUUID(),at=Date.now(), speaker=extra.speakerUuid??row.speakerUuid;
+      const copy={...row,requestId,text,origin:source,occurredAt:at,observedAt:at,...extra,
+        messageId:['qd','npc-nearby',source,speaker,requestId].join(':')};
+      join.payload(packet(copy));
+      join.caption(copy.messageId,{...relay,body:text},m=>{if(m)join.rememberDirectedPlan(m,directed);});
+    };
+    const offer='好，你先备料。我继续找村庄，发现了再告诉你。';
+    const send=(extra:Record<string,unknown>={})=>join.observeLocalDelivery({
+      protocol:'agent-mc/chat-delivery/v1',id:'body:chat:32',status:'sent',sentAt:new Date().toISOString(),
+      channel:'public',boundary:'client-transport',recipientRead:'unknown',audience:{channel:'nearby',scope:'same-world-range',source:'server-policy'},
+      text:'嗯，我先备料。等会见。',...extra},Date.now());
+    const check=()=>join.publicProposal(Date.now(),id=>id===row.speakerUuid);
+    const open=()=>{hear('旅伴，我在找村庄，你知道附近哪里有吗？',true,'hosted_speech');vi.advanceTimersByTime(7000);};
+    return {scope,join,row,hear,offer,send,check,open};
+  }
+  it('carries the two exact public clauses only after an actual matching nearby send',()=>{
+    const {scope,join,hear,offer,send,check,open}=exchange();
+    open(); hear(offer,false,'social_reply');
+    expect(check()).toBeUndefined();
+    vi.advanceTimersByTime(2000);send();
+    expect(check()).toEqual({worldKey:scope.worldKey,at:clock+7000,line:'测试向导 提过“我继续找村庄”',reply:'我先备料'});
+    expect(join.publicProposal(Date.now(),()=>false)).toBeUndefined();
+    vi.advanceTimersByTime(298000);
+    expect(check()).toBeUndefined();
+  });
+  it('does not promote proximity, a different speaker, a private reply or an ambiguous instruction',()=>{
+    for(const mode of ['no-anchor','other','old','world','private','queued','shout','different','question','refused','withdrawn','unsafe','repeat','broadcast']) {
+      const {scope,join,row,hear,offer,send,check,open}=exchange();
+      if(mode!=='no-anchor')open();
+      if(mode==='old')vi.advanceTimersByTime(30_000);
+      if(mode==='world')scope.revision++;
+      hear(offer+(mode==='unsafe'?'使用 /cmd':''),false,mode==='broadcast'?'hosted_speech':'social_reply',
+        mode==='other'?{speakerUuid:randomUUID()}:{});
+      if(mode==='withdrawn')join.retract(row.speakerUuid,Date.now());
+      if(mode==='repeat')hear('算了，先不找了。',false,'social_reply');
+      send(mode==='private'?{channel:'private'}:mode==='queued'?{status:'queued'}:mode==='shout'?{audience:{channel:'shout'}}:
+        mode==='different'?{text:'我先回家。'}:mode==='refused'?{text:'我先备料。不去了。'}:mode==='question'?{text:'我先备料？'}:{});
+      expect(check(),mode).toBeUndefined();
+    }
+  });
+});

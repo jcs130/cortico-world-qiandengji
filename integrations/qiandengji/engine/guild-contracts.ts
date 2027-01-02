@@ -75,17 +75,25 @@ export function submissionRef(line:string):{id?:string;run?:string;stage?:number
 // A board entry is not an accepted order. Do not infer that 2 trades mean
 // 2 professions, attach a new attempt, or rewrite legacy proof in place.
 const saleQuotaTitle = /^(?:公会)?村庄收购单第(?:[三四五六七八九十百]+|[3-9]|[1-9]\d+)笔$/u;
+function saleTitle(text:string){
+  // The title may be carried in a revised target with a narrowly descriptive
+  // outcome. Keep opaque IDs and unrelated suffixes outside this check.
+  return saleQuotaTitle.test(text.replace(/(?:的)?(?:实际)?成交(?:结果|成果|记录)?(?:与随身补给)?$/u,''));
+}
 export function saleQuotaIssue(g: ContractPlan) {
   if (!g.text || g.blueprint || g.siteId || g.projectId || g.structureId ||
     (g.kind && !/^(?:quest|task|goal|contract)$/u.test(g.kind)) ||
     // A revision may copy the human title into target. That is not an
     // independent server identity and cannot authorize a different quota.
     (g.target && !/^contract:trader_supply(?::[\w.-]{1,100})?$/u.test(g.target) &&
-      !saleQuotaTitle.test(g.target.normalize('NFKC').trim()) && !/^(?:公会)?村庄收购单$/u.test(g.target.trim())) ||
-    /私人|私单|自用|玩家|朋友|代办|独立|另行|额外|单独|非公会|@|\b(?:commission|vq_|pc_|tm_)/iu.test(g.text)) return;
+      !saleTitle(g.target.normalize('NFKC').trim()) && !/^(?:公会)?村庄收购单$/u.test(g.target.trim())) ||
+    /私人|私单|自用|玩家|朋友|代办|独立|另行|额外|单独|非公会|\b(?:commission|vq_|pc_|tm_)/iu.test(g.text)) return;
   const text = g.text.normalize('NFKC').trim();
-  const title=text.replace(/^(?:核对|完成|交付|继续|补足|补齐|推进|收尾)/u,'').split(/[的，,:。；;\s]/u,1)[0]!;
-  if (!saleQuotaTitle.test(title)) return;
+  // Only standalone coordinate annotations are not mentions. Any remaining
+  // @, including a second addressee or malformed annotation, stays personal.
+  if(text.replace(/(?<!\S)@\(-?\d{1,8},\s*-?\d{1,8},\s*-?\d{1,8}\)(?=$|[\s,;。])/gu,'').includes('@'))return;
+  const title=text.replace(/^(?:核对并补足|核对并补齐|核对|完成|交付|继续|补足|补齐|推进|收尾)/u,'').split(/[的，,:。；;\s]/u,1)[0]!;
+  if (!saleTitle(title)) return;
   const note = g.evidenceScope?.startsWith('trial:') ? '旧槽带试炼场次，不能拿来验收卖货，也不要为此再进塔。' : '';
   return note+'村庄收购单按卖给两种不同职业计，不按交易笔数。查本人在办委托与职业进度；未接单不按委托交付，个人交易另算。';
 }
@@ -193,6 +201,32 @@ function villageSaleDuplicate(g:ContractPlan,others:readonly Slot[]){
   if(!/村庄收购单|不同职业|另一(?:个|种|位)?职业/u.test(text))return;
   const bound=others.filter(boundVillageSale);
   return bound.length===1?bound[0]:undefined;
+}
+
+// A project receipt identifies the current site. A terse title or a proposed
+// reward cannot do so. Only veto duplicates; never bind an unverified draft.
+type EngineeringPlan=ContractPlan & {plan?: {steps:readonly {do?:string;judgment?:string|null}[]}|null};
+type EngineeringSite={scope:string;min:readonly number[];max:readonly number[]};
+export function matchingEngineeringSlot(g:EngineeringPlan,others:readonly Slot[],site:EngineeringSite){
+  if(!g.plan?.steps?.length||g.evidenceScope||g.blueprint||g.siteId||g.projectId||g.structureId||
+     (g.kind&&!/^(?:task|quest|goal|contract)$/u.test(g.kind)))return;
+  // A paired human label such as "活塞/开关" is not an opaque project key.
+  const label=/^[\p{Script=Han}·\d]{1,24}(?:[/／][\p{Script=Han}·\d]{1,16})?$/u;
+  if(g.target&&(!label.test(g.target)||!/\p{Script=Han}/u.test(g.target)))return;
+  const steps=g.plan.steps.map(s=>[s.do,s.judgment].join(' '));
+  const draft=[g.text,g.target,...steps].join('\n').normalize('NFKC');
+  if(/玩家|村民委托|村庄委托|托管|私人|朋友|私单|非公会|代办|单独|自用|@|\b(?:commission|vq_|pc_|tm_|contract:)/iu.test(draft))return;
+  if(!/通断|机关|活塞|红石|拉杆|电路/u.test(draft)||
+    !steps.some(s=>/\bguild\s+verify\b/iu.test(s))||
+    !steps.some(s=>/\bguild\s+claim\b|领取奖励|交付(?:委托|第.{1,4}阶段)/iu.test(s)))return;
+  let anchored=false;
+  for(const match of draft.matchAll(/[(\[]\s*(-?\d{1,8})\s*,\s*(-?\d{1,8})\s*,\s*(-?\d{1,8})\s*[)\]]/gu)){
+    if(!match.slice(1).every((v,i)=>Number(v)>=site.min[i]!&&Number(v)<=site.max[i]!))return;
+    anchored=true;
+  }
+  if(!anchored||!/^contract:[a-f0-9]{64}$/u.test(site.scope))return;
+  const owners=others.filter(o=>o.evidenceScope===site.scope);
+  return owners.length===1?owners[0]:undefined;
 }
 
 export function matchingContractSlot(g:ContractPlan,others:readonly Slot[]){
