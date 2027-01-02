@@ -6,7 +6,7 @@ import { QIANDENGJI_SERVER_QUERIES, journalCounts, shelterCertificate, untimedSh
 import { landAccessStatus } from './agentfriend-protection.ts';
 import type { TrialSearchState } from './trial-search.ts';
 import { TrialWallet } from './trial-wallet.ts';
-import { GuildContracts, draftPointsTo, losesContractTarget, lostContractReference, saleQuotaIssue, guildContractGoal, guildDraft, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
+import { GuildContracts, draftPointsTo, losesContractTarget, lostContractReference, saleQuotaIssue, hasSaleTarget, trialSaleConflict, guildContractGoal, guildDraft, unboundContractTitle, type ContractGoal } from './guild-contracts.ts';
 
 type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:unknown;evidence?:unknown};
 type Goal={kind?:string|null;text:string;target?:string|null;at?:number;revisionStartedAt?:number;restartAttempt?:boolean;
@@ -1242,7 +1242,7 @@ export class RpgProgress {
     const row=this.match(goal,trial,now);
     if(!row?.runId||inactive.has(row.phase))return;
     // A result can verify the original goal, never enroll a revised one.
-    if(row.kind==='trial'&&(staleDungeonTarget(goal)||!['active','floor_clear'].includes(row.phase)
+    if(row.kind==='trial'&&(hasSaleTarget(goal.target)||staleDungeonTarget(goal)||!['active','floor_clear'].includes(row.phase)
       ||goal.restartAttempt&&(goal.target!=='trial_tower'||trial.source!=='MC_TRIAL_STATE')))return;
     if(row.kind==='trial'){
       const difficulty=requestedTrialDifficulty(goal.text);
@@ -1253,6 +1253,8 @@ export class RpgProgress {
     return attemptScope(this.world,row.kind,row.id,row.runId);
   }
   rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now(),checkpoint?:GoalCheckpoint){
+    const conflict=trialSaleConflict(goal,binding);
+    if(conflict)return conflict;
     const draft=this.contractDraftNote(goal,now);
     if(draft)return draft;
     const kind=goalKind(goal,[binding??'',milestone??'',checkpoint?.do??'',checkpoint?.judgment??'',checkpoint?.claim??'']);

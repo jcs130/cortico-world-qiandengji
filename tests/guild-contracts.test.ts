@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {saleQuotaIssue,submissionRef,GuildContracts, duplicateContractAdvice, guildDraft, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
+import {saleQuotaIssue,trialSaleConflict,submissionRef,GuildContracts, duplicateContractAdvice, guildDraft, matchingContractSlot, unboundContractTitle} from '../integrations/qiandengji/engine/guild-contracts.ts';
 import {RpgProgress,attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
@@ -902,6 +902,45 @@ it('a human target copied into a revision cannot turn a third sale into contract
     expect(saleQuotaIssue({...legacy,target})).toBeUndefined();
   for (const text of ['核对村庄收购单第三笔的私人支出','核对村庄收购单，确认两种不同职业','完成个人交易第三笔','村庄收购单第三笔记'])
     expect(saleQuotaIssue({...legacy,text,target:'村庄收购单第三笔'})).toBeUndefined();
+});
+
+it('treats a sale target retained across title changes as incompatible with trial evidence',()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const old={text:'核对村庄收购单第三笔',target:'村庄收购单第三笔实际成交',evidenceScope:'trial:'+'3'.repeat(64)};
+  const copy=structuredClone(old);
+  for(const text of ['保留收购单第三笔核对：先筹备物资','待确认交易','调整路线，过试炼塔时取材料']){
+    const next={...old,text};
+    const issue=engine.extensionGoalAdmission(next,[],1);
+    expect(issue).toContain('pause');
+    expect(issue).not.toContain('trial.status');
+    for(const op of ['done','milestone']){
+      expect(engine.extensionGoalRejection(next,op,'材料齐了',old.evidenceScope)).toBe(issue);
+      expect(engine.rpgProgress.rejection({text,target:old.target},op,none,'',old.evidenceScope)).toBe(issue);
+    }
+  }
+  expect(old).toEqual(copy);
+});
+
+it('never binds an active trial to a sale target during implicit board refresh',()=>{
+  const r=new RpgProgress();r.bind(world);
+  const active={kind:'trial',id:'trial_tower',runId:'fresh',phase:'active'};
+  Object.assign(r,{match:()=>active});
+  const text='经过试炼塔，登记当前进度';
+  expect(r.scope({text,target:'trial_tower'},none)).toBe(attemptScope(world,'trial',active.id,active.runId));
+  for(const target of ['村庄收购单','村庄收购单第２笔','公会村庄收购单第３笔实际成交','村庄收购单第四笔实际成交与随身补给']){
+    expect(r.scope({text,target},none)).toBeUndefined();
+  }
+});
+
+it('requires both an explicit sale target and an exact conflicting attempt, never just a mention',()=>{
+  const g={text:'个人交易，已核对。',target:'村庄收购单第三笔实际成交',evidenceScope:'trial:'+'4'.repeat(64)};
+  for(const target of ['contract:trader_supply','contract:trader_supply:valid','村庄收购单第一笔',g.target])
+    expect(trialSaleConflict({...g,target})).toContain('不能');
+  for(const evidenceScope of [undefined,'trial:old','contract:'+'4'.repeat(64),'village:'+'4'.repeat(64)])
+    expect(trialSaleConflict({...g,evidenceScope})).toBeUndefined();
+  for(const target of [undefined,'trial_tower','村庄收购单第三笔的私人备忘','contract:trader_supply_alt','vq_fixture'])
+    expect(trialSaleConflict({...g,target,text:'途经村庄收购单第三笔'})).toBeUndefined();
+  expect(saleQuotaIssue(g)).toBeUndefined();
 });
 
 it('points a vetoed edit to the one bound order without reassigning the draft',()=>{
