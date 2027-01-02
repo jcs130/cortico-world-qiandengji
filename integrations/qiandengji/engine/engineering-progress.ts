@@ -53,11 +53,27 @@ export function readCircuit(e:Row,project:{components:ReadonlyMap<string,number>
   return {missing,failures,...(complete?{partsComplete:true as const}:{}),
     ...(Number.isSafeInteger(wire)&&wire>0?{wireSurplus:wire}:{}),signature:JSON.stringify([missing,[...failures].sort()])};
 }
-export function describeCircuit(sample?:CircuitReading) {
+// Bill of materials, required output locations and switch samples are
+// independent. A spare actuator anywhere in the plot can satisfy the bill.
+export function outputPlacementIssue(sample:CircuitReading|undefined,outputs:ReadonlyMap<string,string>){
+  if(!sample)return;
+  for(const [key,reason] of sample.failures){
+    const material=outputs.get(key);
+    if(!material||!(reason==='wrong_material'||reason==='unchanged_baseline'))continue;
+    return '指定输出 ['+key+'] 需 '+material+'，'+stateText[reason]+'。'+
+      (sample.partsComplete?'场内总数够，先核对是否装错位置。':'')+
+      '先核对该格和占用，别拆底图或别人的设备。修正后再测通断。';
+  }
+}
+export function describeCircuit(sample?:CircuitReading,current?:{outputs:ReadonlyMap<string,string>}) {
   if(!sample)return '';
-  const rows=[...sample.failures].map(([key,s])=>key+' '+stateText[s]);
-  return (sample.missing.length?'先补 '+sample.missing.map(x=>x.item+'×'+x.need).join('、')+'。':sample.partsComplete?'上次验收部件数量已够。':'')+
-    (rows.length?'本次缺路 '+rows.join('；')+'。':'');
+  const rows=[...sample.failures].map(([key,s])=>{
+    const expected=current?.outputs.get(key);
+    return key+' '+stateText[s]+(expected&&(s==='wrong_material'||s==='unchanged_baseline')?'（需 '+expected+'）':'');
+  });
+  const count=sample.missing.length?'场内还缺 '+sample.missing.map(x=>x.item+'×'+x.need).join('、')+'。'
+    :sample.partsComplete?(current?'场内部件总数够。':'上次验收部件数量已够。'):'';
+  return count+(rows.length?'未通过的输出 '+rows.join('；')+'。':'');
 }
 
 /** Site details are observations, never claim/verification receipts. Both

@@ -486,6 +486,39 @@ describe('bound signal and supplies from the private market receipt',()=>{
   const nearViewer={...viewer,at:[-5,66,7] as const};
   const survey={wireSites:[],fragileDust:[],controls:[],switches:[]};
   const wrong={...survey,actuators:[{at:[-7,65,9] as const,name:'piston',facing:'west',stroke:[-8,65,9] as const}]};
+  it.each(['wrong_material','unchanged_baseline'])('does not send a player to switches with a full bill and a %s output',fault=>{
+    const h=new Housing(),g=h.engineering,d=deckCircuit(false);
+    const c=d.engineeringEvidence.current.evidence;
+    c.signalOutputsVerified=0;
+    c.signalOutputs=c.signalOutputs.map((o,i)=>({...o,seenOff:false,seenOn:false,verified:false,reason:i?fault:'not_sampled'}));
+    read(h,d);
+    const note=g.recovery(nearViewer,now);
+    expect(note).toContain('桥面未连通');
+    expect(note).toContain('现场通断 0/2');
+    expect(note).toContain('场内部件总数够');
+    expect(note).toContain('-7,65,8 未采样');
+    expect(note).toContain('-7,65,9 '+(fault==='wrong_material'?'器件不符':'仍是底图')+'（需 piston）');
+    expect(note).not.toMatch(/本次缺路|上次验收部件/);
+    expect(g.materialNeeds(nearViewer,now)).toEqual([]);
+    const tip=g.repairHint(nearViewer,now,()=>wrong);
+    expect(tip).toContain('指定输出 [-7,65,9] 需 piston');
+    expect(tip).toContain('核对是否装错位置');
+    expect(tip).not.toMatch(/先关|试开关|按已通过|facing|缺的是通断/);
+    expect(g.verificationIssue('/mycli guild claim',nearViewer,now)).toContain('未交付');
+    expect(g.repairHint({...nearViewer,connection:4},now,()=>wrong)).toBeUndefined();
+    expect(g.repairHint(nearViewer,now+30_001,()=>wrong)).toBeUndefined();
+    g.changed([{skill:'build',outcome:'ok',observedEffect:{at:[-7,65,9],before:{target:null},changed:{target:true}}}],nearViewer,now+1);
+    expect(g.repairHint(nearViewer,now+2,()=>wrong)).toBeUndefined();
+  });
+  it('reports an unsampled output without inferring wrong placement or a disconnected path',()=>{
+    const h=new Housing(),g=h.engineering,d=deckCircuit(true);
+    const c=d.engineeringEvidence.current.evidence;
+    c.signalOutputs=c.signalOutputs.map((o,i)=>i?{...o,seenOff:false,reason:'not_sampled'}:o);
+    read(h,d);
+    expect(g.recovery(nearViewer,now)).toContain('-7,65,9 未采样');
+    expect(g.recovery(nearViewer,now)).not.toMatch(/桥面未连通|器件不符|缺路/);
+    expect(g.repairHint(nearViewer,now,()=>wrong)??'').not.toMatch(/装错位置|器件不符|先关拉杆/);
+  });
   it('distinguishes a disconnected deck, a reversed actuator and an unseen actuator on the same live site',()=>{
     const h=new Housing(),g=h.engineering;
     read(h,deckCircuit());

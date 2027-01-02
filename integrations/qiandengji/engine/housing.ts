@@ -1,5 +1,5 @@
 import type { ProtectionReads } from './protection-reads.ts';
-import { describeCircuit, readCircuit, readEngineeringDetail, type CircuitReading } from './engineering-progress.ts';
+import { describeCircuit, outputPlacementIssue, readCircuit, readEngineeringDetail, type CircuitReading } from './engineering-progress.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 
 type Point = readonly [number, number, number];
@@ -392,12 +392,12 @@ class EngineeringAccess {
     }
     for(const id of excluded)existing.delete(id);
     const freeCells=candidates.filter(row=>!excluded.has(row.to));
-    const diagnosis=fronts.length?'活塞 '+fronts.slice(0,2).join('；')+'。伸出面不能直接给该活塞供电，'+(filter?.failures.size?'先修上报缺路。':'尚不确定是哪路未通过。'):'';
+    const diagnosis=fronts.length?'活塞 '+fronts.slice(0,2).join('；')+'。伸出面不能直接给该活塞供电，'+(filter?.failures.size?'先核对未通过的输出。':'尚不确定是哪路未通过。'):'';
     if(passive)return diagnosis||undefined;
     if(!existing.size&&!freeCells.length&&!diagnosis)return;
     return '[调试] '+diagnosis+(diagnosis?'先查侧面或背面供电与伸展空间。仅在有权且确认自建时调整；改动后所有输出须重新通断。':'')
       +(existing.size?'先 use 已见按钮 '+[...existing].slice(0,3).join('、')+'，等复位。':'')
-      +(freeCells.length?'仍有缺路可分路就近触发。输出→邻接按钮候选格（装在下方固定支撑顶面，勿挂活塞侧壁）'+freeCells.slice(0,4).map(({from,to})=>from+'→'+to).join('；')+'。仅在授权后补缺，勿向悬空格铺粉或挖场地下方。改动后逐个重测。':'');
+      +(freeCells.length?'未通电的输出可分路就近触发。输出→邻接按钮候选格（装在下方固定支撑顶面，勿挂活塞侧壁）'+freeCells.slice(0,4).map(({from,to})=>from+'→'+to).join('；')+'。仅在授权后补缺，勿向悬空格铺粉或挖场地下方。改动后逐个重测。':'');
   }
   // Only the commissioned outputs within this fresh personal grant are
   // protected. An unknown/occluded device is not evidence of a conflict.
@@ -443,7 +443,7 @@ class EngineeringAccess {
           return '未派工。['+at+'] 是本单指定输出 '+output+' 的位置，不能在同格铺线。保留输出，检查相邻有支撑的空格或侧向开关。';
         if(at[1]!==p.plot.min[1])continue;
         const below:Point=[at[0],at[1]-1,at[2]];
-        if(empty(at)&&empty(below))return '未派工。['+at+'] 下方空气，支撑格 ['+below+'] 在承包区外。不要在这个空格补线、点空气或重复查权限。先试现有按钮；仍缺路时在输出旁找场内有支撑的按钮位，改动后各路重测。';
+        if(empty(at)&&empty(below))return '未派工。['+at+'] 下方空气，支撑格 ['+below+'] 在承包区外。不要在这个空格补线、点空气或重复查权限。先试现有按钮；仍未通电时在输出旁找场内有支撑的按钮位，改动后各路重测。';
       }
     }
   }
@@ -547,6 +547,10 @@ class EngineeringAccess {
     if(!p||!at||!p.outputs.size||this.pending(now)||at.some((v,i)=>v<p.plot.min[i]!-12||v>p.plot.max[i]!+12))return;
     if(this.survey!==undefined&&(!x||x.count===x.total&&!x.sample?.missing.length))return;
     const last=x?.sample&&now>=x.at&&now-x.at<600_000?x.sample:undefined;
+    // A current, owner-scoped mismatch takes precedence over trying switches.
+    // Never use a previous inspection to infer placement after a layout edit.
+    const misplaced=this.survey&&outputPlacementIssue(last,p.outputs);
+    if(misplaced)return '[工地实查] '+misplaced;
     const outputs=[...p.outputs.keys()].flatMap(k=>{const a=corner(k);return a?[a]:[];});
     const survey=read({min:p.plot.min,max:p.plot.max,outputs});
     if(!survey)return;
@@ -563,7 +567,7 @@ class EngineeringAccess {
     const testedLayout=!!this.survey&&last?.partsComplete;
     const count=missing+(testedLayout||!last&&this.layoutChanged?0:Math.max(0,fragile.length-(last?.wireSurplus??0)));
     if(last?.partsComplete&&last.failures.size&&!count)
-      tips.push('验收材料数量足，缺的是通断，勿重复铺线或按已通过的按钮');
+      tips.push('部件总数够，核对指定输出和通断，勿重复铺线或按已通过的按钮');
     if(wires&&count){
       const available=stock?.('redstone');
       if(missing)tips.push('上次工地缺线×'+missing+(available===undefined?'':'，背包红石粉×'+available)+'；点已有线不算补线');
@@ -637,7 +641,7 @@ class EngineeringAccess {
       :r.sample?.connected!==true?'桥面连通待核。':'';
     return '现场通断 '+r.count+'/'+r.total+'（只读，未验收）。'+path+
       (r.count===r.total&&!r.sample?.missing.length&&!path?'现有线路已测齐，勿改线，复位后到场验一次。':
-       describeCircuit(r.sample)+'已通过的不用重做。最后一次施工会重置全部通断。');
+       describeCircuit(r.sample,this.recent)+'布局改动后全部输出须重测。');
   }
   private check?: {sample?:CircuitReading;at:number; count:number; total:number; changed?:boolean; peak:number; stalled:boolean};
   reset(){this.askedSite=undefined;this.foreignSite=undefined;this.invalidate();this.lastDetailRead=undefined;this.stamp=undefined;this.entry=undefined;}
@@ -794,7 +798,7 @@ class EngineeringAccess {
     if(p&&this.survey!==undefined&&!this.pending(now))return this.fieldNote(now);
     if(!p||!x||x.changed||now<x.at||now-x.at>=600_000||this.pending(now))return;
     if(x.sample?.missing.length||x.sample?.failures.size)
-      return '上次 '+x.count+'/'+x.total+'，没有待回执。'+describeCircuit(x.sample)+'先修缺件或缺路，改动后全部重新触发复位。不要重报同一验收。';
+      return '上次 '+x.count+'/'+x.total+'，没有待回执。'+describeCircuit(x.sample)+'先核对器件与信号，改动后全部重新触发复位。不要重报同一验收。';
     const todo=[...p.outputs].filter(([key])=>!this.cycled.has(key));
     const inspect=todo.length>0&&todo.length<p.outputs.size
       ?'尚未目视完整通断 '+todo.map(([key,name])=>name+'@'+key).join('、')+'（可能漏看）。':'';
@@ -839,7 +843,7 @@ class EngineeringAccess {
         return '尚未取得正式验收，未交付。'+this.fieldNote(now);
       if(this.pending(now))return '验收已发起，尚未收到结果。本次未交付，先等原验收结果。';
       if(x&&now>=x.at)
-        return '上次验收未通过，未交付。'+this.advice(now)+(x.changed?'已有新操作，到场复验通过后再交付。':'换未试开关或修复缺路；先做别的也可保留进度。');
+        return '上次验收未通过，未交付。'+this.advice(now)+(x.changed?'已有新操作，到场复验通过后再交付。':'核对未通过的输出；先做别的也可保留进度。');
       return;
     }
     if(this.pending(now))
@@ -851,9 +855,9 @@ class EngineeringAccess {
        &&pos.some((v,i)=>v<p.plot.min[i]-12||v>p.plot.max[i]+(i===1?14:13)))
       return '距离当前工程过远，未发验收。工地 ['+p.plot.min+']至['+p.plot.max+']。继续施工时先实际到场核对；正在做别的事就先做完，不要远程重交。';
     if(p.deck&&this.survey&&this.diagnosis(now)?.sample?.connected===false)
-      return '当前读数仍有断点，未发验收。'+this.fieldNote(now);
+      return '未发验收。'+this.fieldNote(now);
     if(x&&!x.changed&&now>=x.at)
-      return '本次未重复验收。'+this.advice(now)+'换未试开关、补齐缺路或取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
+      return '本次未重复验收。'+this.advice(now)+'查未通过的输出，取得新通断证据再验；暂不可行就保留委托，另做能收尾的事。';
   }
   submitted(command:string,now=Date.now(),viewer?:Viewer){
     if(/^\/mycli\s+guild\b/iu.test(command)){
