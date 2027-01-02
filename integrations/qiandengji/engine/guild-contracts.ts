@@ -100,6 +100,19 @@ function quotaTitle(text:string){
   const first=text.replace(/^(?:核对并补足|核对并补齐|核对|完成|交付|继续|补足|补齐|推进|收尾)/u,'').split(/[的，,:。；;\s]/u,1)[0]!;
   return saleName(first);
 }
+// An explicit target can survive several title edits. Use it to exclude
+// incompatible evidence, never to infer ownership, acceptance or a sale.
+export function hasSaleTarget(target?:string|null){
+  if(!target)return false;
+  const label=target.normalize('NFKC').trim();
+  return /^contract:trader_supply(?::[\w.-]{1,100})?$/u.test(label)
+    || /^(?:公会)?村庄收购单(?:第[一二12]笔(?:实际成交)?)?$/u.test(label)
+    || !!saleName(label);
+}
+export function trialSaleConflict(g:ContractGoal,binding=g.evidenceScope){
+  if(hasSaleTarget(g.target)&&[g.evidenceScope,binding].some(x=>/^trial:[a-f0-9]{64}$/u.test(x??'')))
+    return '收购目标沿用了试炼场次，不能用进塔或清层验收交易。用 mc_goal 的 pause 暂存旧槽，按本人委托和实际成交另核。公会收购看两种不同职业，个人交易另计。';
+}
 export function saleQuotaIssue(g: ContractPlan) {
   if (!g.text || g.blueprint || g.siteId || g.projectId || g.structureId ||
     (g.kind && !/^(?:quest|task|goal|contract)$/u.test(g.kind)) ||
