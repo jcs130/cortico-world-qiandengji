@@ -23,7 +23,7 @@ import { ContractRelease } from './contract-release.ts';
 import { VillageCommissions, villagePlanKey, villageReferenceIssue, wrongVillageSettlement } from './village-commissions.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { ContractReadIndex } from './contract-read-index.ts';
-import { RpgProgress, foreignGuildEvidence, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
+import { creditPrompt, RpgProgress, foreignGuildEvidence, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { deliveredSupplyGoal } from './daily-supply.ts';
 import type { SupplyDelivery } from './contract-receipt.ts';
 import { checkPortalBlock } from './survey-reference.ts';
@@ -973,6 +973,21 @@ protected readonly trialSearch = new TrialSearchState();
       ?this.goalTable().list.find(g=>g.slot===args.resume&&guildContractGoal(g)&&(g.status==='paused'||g.status==='blocked')):undefined;
     const village=typeof args.resume==='number'&&Number.isSafeInteger(args.resume)
       ?this.goalTable().list.find(g=>g.slot===args.resume&&g.status==='blocked'&&g.evidenceScope?.startsWith('village:')):undefined;
+    // Only resolve the explicit receipt question. Never rewrite a free-form
+    // assertion of payment, normalize unknown parameters or bypass core checks.
+    const question=args.milestone;
+    if(record(question)&&typeof question.judgment==='string'&&question.judgment.trim().startsWith(creditPrompt)){
+      const goal=this.goalTable().list.find(g=>g.slot===question.slot);
+      const progress=goal&&this.progressHere();
+      const now=Date.now();
+      const note=goal&&progress?.creditNote(goal,question.step,question.judgment.trim(),now);
+      if(!note){
+        markPackRejection?.();
+        const hint=goal&&progress?.settlementHint([goal],now);
+        return '[mc_goal 失败] 无匹配的本人记账回执或当前步骤不符，未写入。'+(hint??'先核对原单与步骤，勿重交。');
+      }
+      request[0]={...args,milestone:{...question,judgment:note}};
+    }
     const previous=this.contractResume;
     this.contractResume=Object.keys(args).length===1?resuming??village:undefined;
     let receipt:string;
@@ -995,7 +1010,7 @@ protected readonly trialSearch = new TrialSearchState();
     }
     const stale=current&&this.filedRoomRoute(current);
     const merchant=!Object.keys(args).length||typeof slot==='number'||resuming?this.merchantLead?.(Date.now())?.text:undefined;
-    const review=current&&(resuming||current.status==='blocked'||args.done===slot)&&guildContractGoal(current)
+    const review=current&&(resuming||current.status==='blocked'||args.done===slot||record(args.milestone))&&guildContractGoal(current)
       ?this.progressHere()?.settlementHint([current],Date.now()):undefined;
     // Existing records can predate admission checks. Correct the premise on a
     // read, including a suspended row, without rewriting its attempt identity.
