@@ -8,7 +8,7 @@ export type RoomChoice = {key:string; version:string; missing:string[]; source:'
 type Fixture='bed'|'door'|'window';
 type BedRule={step:'bed'|'cover'|'clearance'|'check';point?:[number,number,number]};
 export type Card = { run:string|null; until:number; started:number; expires:number; phase:'preview'|'active'|'unknown'|'ready'|'filed'; version?:string; detail:boolean; placed?:number; selected?:RoomChoice; unfit?:RoomChoice;
-  visual?:'waiting'|'review'|'ready'|'inspect'; roomOpen?:boolean; checks?:Partial<Record<Fixture,boolean>>; bedRule?:BedRule };
+  visual?:'waiting'|'review'|'ready'|'inspect'; roomOpen?:boolean; checks?:Partial<Record<Fixture,boolean>>; bedRule?:BedRule; gap?:ProofGap; previousGap?:Pick<ProofGap,'missing'|'until'> };
 const exam='shelter_basic';
 export const roomId='guild-cozy-room';
 const info='先用 mc_query {"query":"guild.exam.info","arguments":["shelter_basic"]} 读题，再选图。';
@@ -23,6 +23,56 @@ function position(value:unknown):[number,number,number]|undefined{
   const {x,y,z}=value;
   if(typeof x==='number'&&typeof y==='number'&&typeof z==='number'&&[x,y,z].every(Number.isSafeInteger)
     &&Math.abs(x)<=30_000_000&&Math.abs(z)<=30_000_000&&Math.abs(y)<=2048)return [x,y,z];
+}
+
+type Cell=[number,number,number];
+type Missing='bed'|'roof'|'both';
+type ProofGap={missing:Missing; until:number; inner?:Cell};
+const proofNames={bed:'床',roof:'屋顶',both:'床、屋顶'};
+
+/** The server checks the nearest solid in each column. The diagnostic is
+ * occupied; it is neither the construction cell nor evidence of ownership.
+ * Never infer a missing placement from a partial, conflicting or stale sheet. */
+function placementGap(a:Record<string,unknown>, r:Record<string,unknown>, now:number):ProofGap|undefined {
+  const {placementProofs:proof,checks,missingProofs:missing,issue,visualReview:review}=r;
+  if(a.type!=='status'||a.state!=='active'||a.canSubmit===true||!a.runId||!a.version||
+    r.policy!==shelterVisualPolicy||r.ready!==false||r.available!==true||
+    !record(checks)||checks.bed!==true||checks.roof!==true||!record(proof)||
+    typeof proof.bed!=='boolean'||typeof proof.roof!=='boolean'||(proof.bed&&proof.roof)||
+    !Array.isArray(r.unchecked)||r.unchecked.length||!Array.isArray(missing)||!record(issue)||
+    (r.actorUuid!==undefined&&r.actorUuid!==a.subjectUuid)||(r.runId!==undefined&&r.runId!==a.runId)||
+    (r.startedAt!==undefined&&r.startedAt!==a.startedAt)||
+    (r.observedAt!==undefined&&(typeof r.observedAt!=='number'||!Number.isSafeInteger(r.observedAt)||
+      typeof a.startedAt!=='number'||r.observedAt<a.startedAt||r.observedAt>now+5000||r.observedAt<=now-600_000))||
+    (a.houseReason!==undefined&&a.houseReason!==r.reason)||
+    (review!==undefined&&(!record(review)||review.status!==r.reason||
+      (review.policy!==undefined&&review.policy!==r.policy))))return;
+  const expected=['bed','roof'].filter(key=>proof[key]===false).map(key=>key+'_placement');
+  if(missing.length!==expected.length||!expected.every(x=>missing.includes(x)))return;
+  const foot=position(r.bedFoot),head=position(r.bedHead),p=position(issue);
+  if(!foot||!head||!p||foot[1]!==head[1]||Math.abs(foot[0]-head[0])+Math.abs(foot[2]-head[2])!==1)return;
+  const covers=[position(r.footCover),position(r.headCover)];
+  const sameColumn=(b:Cell,c:Cell)=>b[0]===c[0]&&b[2]===c[2];
+  const atIssue=(c:Cell|undefined)=>c&&sameColumn(p,c)&&p[1]===c[1];
+  if(![foot,head].every((b,i)=>{
+    const c=covers[i];
+    return c&&sameColumn(b,c)&&c[1]>=b[1]+2;
+  }))return;
+  const until=Math.min(now,typeof r.observedAt==='number'?r.observedAt:now)+600_000;
+  if(!proof.bed){
+    if(r.reason!=='bed_placement_unverified'||issue.check!=='bed'||issue.observed!=='bed'||![foot,head].some(atIssue))return;
+    return {missing:proof.roof?'bed':'both',until};
+  }
+  if(r.reason!=='roof_placement_unverified'||issue.check!=='roof'||issue.observed!=='solid'||!covers.some(atIssue))return;
+  return {missing:'roof',until,...(p[1]>foot[1]+2?{inner:[p[0],foot[1]+2,p[2]] as Cell}:{})};
+}
+
+function placementCue(gap:ProofGap) {
+  const next=gap.missing!=='roof'?'先核实自宅中本人有效放置的床，勿拆归属不明的床。':
+    gap.inner?'只有自宅允许施工、现场为空且安全时，才考虑在内侧 ['+gap.inner.join(',')+'] 补不坠落实心顶，床上留一格空气。':
+      '该列无加层余地，先核实可用的自宅床位。';
+  return '床和两列屋顶实物符合，缺本人'+proofNames[gap.missing]+'放置凭证。旧记录也可能过期，不能据此判断归属。屋顶原格已占，勿叠放或拆屋。'+next+
+    '变化后在同床旁查 guild.exam.status，逐列核对，再等四视图和交卷回执。';
 }
 
 /** A validator issue is a diagnostic cell, never a general build origin.
@@ -95,6 +145,14 @@ export class ShelterExam {
         : result.ready===true||a.canSubmit===true||a.state==='ready'?'inspect':'review'
       : same&&result?.policy===undefined?prev.visual:undefined;
     const rule=result&&knownShelterPolicy(result.policy)?bedRule(result):same?prev.bedRule:undefined;
+    const proof=live&&detail&&visual==='review'&&result&&
+      (result.worldKey===undefined||result.worldKey===v.worldKey)?placementGap(a,result,now):undefined;
+    // A later query away from the bed may lose its location. Keep only a
+    // non-actionable reminder and never extend its original TTL.
+    const earlier=same&&prev.detail?prev.gap??prev.previousGap:undefined;
+    const previousGap=live&&detail&&visual==='review'&&a.state==='active'&&result?.reason==='place_complete_bed'
+      &&record(result.checks)&&result.checks.bed===false&&Array.isArray(result.unchecked)&&result.unchecked.includes('roof')
+      &&earlier&&now<earlier.until?{missing:earlier.missing,until:earlier.until}:undefined;
     const placed=result?.newStructuralBlocks;
     const checks:Card['checks']=same?{...prev.checks}:{};
     const roomOpen=!!live&&(a.houseReason==='room_open_or_over_225_cells'||result?.reason==='room_open_or_over_225_cells'
@@ -114,7 +172,7 @@ export class ShelterExam {
     }
     if(record(d)&&!detail)return this.clear(); // A different rubric cannot be evaluated here.
     this.scope=scope(v);
-    this.card={run,started,expires,version,detail,checks,roomOpen,visual,bedRule:rule,selected:same&&detail&&!rule?prev.selected:undefined,
+    this.card={run,started,expires,version,detail,checks,roomOpen,visual,gap:proof,previousGap,bedRule:rule,selected:same&&detail&&!rule?prev.selected:undefined,
       until:Math.min(now+600_000,expires||Infinity),
       phase:!run?'preview':(!visual||visual==='ready')&&(a.state==='ready'||a.canSubmit===true||result?.ready===true)?'ready':
         live?'active':same?prev.phase:'unknown',
@@ -131,6 +189,9 @@ export function examCue(c:Card,now=Date.now(),local:readonly string[]=[]){
   if(c.visual==='inspect')return head+'视觉回执不完整，保留现房，核实本场 guild.exam.status。';
   if(c.phase==='ready')return head+'核对交卷回执，待交卷不等于通过。';
   if(!c.detail)return head+info;
+  if(c.phase==='active'&&c.gap&&now<c.gap.until)return head+placementCue(c.gap);
+  if(c.phase==='active'&&c.previousGap&&now<c.previousGap.until)return head+'本次未定位床，上次床旁还缺本人'+proofNames[c.previousGap.missing]+
+    '放置凭证。先回原床查 guild.exam.status，勿据此另造或拆屋。';
   if(c.bedRule){
     const {point,step}=c.bedRule;
     const cell=point?'['+point.join(',')+']':'';
