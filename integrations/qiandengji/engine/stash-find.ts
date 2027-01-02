@@ -11,6 +11,15 @@ export function findKey(args:readonly unknown[]){
   return arg.replace(/^minecraft:/,'');
 }
 
+/** Only the single-material read may be normalized. Keep help, page,
+ * window, extraction and all unrecognized arguments on the original route. */
+export function stashFindRead(command:string){
+  const match=/^\/mycli arena stash find ([a-z0-9_:]+)(?: --json)?$/u.exec(command);
+  if(!match||match[0]!==command||match[1]==='help')return;
+  const key=findKey([match[1]]);
+  return key?{query:'storage.find',arguments:[key]}:undefined;
+}
+
 /** Base IDs also match named gear. This lookup is a page index; its counts
  * and global slots never enter available inventory. */
 export function readFind(value:unknown,owner:string,item:string,now:number){
