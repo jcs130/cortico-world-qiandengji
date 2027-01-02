@@ -23,7 +23,7 @@ import { ContractRelease } from './contract-release.ts';
 import { VillageCommissions, villagePlanKey, villageReferenceIssue, wrongVillageSettlement } from './village-commissions.ts';
 import { deniedStation, stationAdvice, StationRecovery } from './station-recovery.ts';
 import { ContractReadIndex } from './contract-read-index.ts';
-import { RpgProgress, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
+import { RpgProgress, foreignGuildEvidence, attemptScope, examDeadline, type GoalCheckpoint } from './rpg-progress.ts';
 import { deliveredSupplyGoal } from './daily-supply.ts';
 import type { SupplyDelivery } from './contract-receipt.ts';
 import { checkPortalBlock } from './survey-reference.ts';
@@ -911,6 +911,17 @@ protected readonly trialSearch = new TrialSearchState();
         if(issue){markPackRejection?.();return '[mc_goal 失败] 未写入。'+issue+' 受阻原因可只写未到场或待核。';}
       }
     }
+    // Pausing or retiring an order to switch activities is legitimate.
+    // A different task cannot own its evidence, blocker or reopened step.
+    for(const op of [args.block,args.reopen,args.milestone]){
+      if(!record(op)||typeof op.slot!=='number')continue;
+      const slot=this.goalTable().list.find(g=>g.slot===op.slot);
+      const mismatch=slot&&foreignGuildEvidence(slot,op===args.milestone?op.judgment:op.reason);
+      if(slot&&mismatch){
+        markPackRejection?.();
+        return '[mc_goal 失败] #'+slot.slot+' v'+(slot.revision??1)+' 属于 '+mismatch.key+'，未更改。'+mismatch.hint;
+      }
+    }
     for(const change of [args.block,args.pause,args.drop]){
       if(!record(change)||typeof change.slot!=='number'||typeof change.reason!=='string')continue;
       const slot=this.goalTable().list.find(g=>g.slot===change.slot);
@@ -984,7 +995,7 @@ protected readonly trialSearch = new TrialSearchState();
     }
     const stale=current&&this.filedRoomRoute(current);
     const merchant=!Object.keys(args).length||typeof slot==='number'||resuming?this.merchantLead?.(Date.now())?.text:undefined;
-    const review=current&&(resuming||current.status==='blocked')&&guildContractGoal(current)
+    const review=current&&(resuming||current.status==='blocked'||args.done===slot)&&guildContractGoal(current)
       ?this.progressHere()?.settlementHint([current],Date.now()):undefined;
     // Existing records can predate admission checks. Correct the premise on a
     // read, including a suspended row, without rewriting its attempt identity.
@@ -992,6 +1003,9 @@ protected readonly trialSearch = new TrialSearchState();
     const invalid=quotas.length ? quotas.map(g=>'#'+g.slot).join('/')+' '+saleQuotaIssue(
       quotas.find(g=>g.evidenceScope?.startsWith('trial:'))??quotas[0]!) : undefined;
     const grant=!Object.keys(args).length?this.freshSiteCorrection(Date.now()):undefined;
+    if(review&&args.done===slot&&current?.plan.steps.some(s=>s.state==='pending')){
+      return [review,'先核原槽当前步骤；done 不能代替 milestone，也不能替代后面的现场检查。',receipt].join('\n');
+    }
     return [grant,invalid,merchant,drafts,reminder,stale,receipt,restored,review].filter(Boolean).join('\n');
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
@@ -3210,12 +3224,16 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       const progress=this.progressHere();
       const receivedAt=Date.now();
       const localText=this.journalClock?.project(text,this.housingViewer(),receivedAt)??text;
+      let checkedOrder:string|undefined;
       const page=progress?.observe(localText,bot?.username??'',bot?.player?.uuid??bot?._client?.uuid,receivedAt,
         proof=>this.settleDeliveredSupply(proof),taskKey=>this.prepareDeliveryRead?.(taskKey),receipt=>{
           const view=this.housingViewer?.();
+          if(view&&view.ownerUuid===receipt.owner&&receipt.source==='history'&&receipt.state==='completed')
+            checkedOrder=attemptScope(view.worldKey,'contract',receipt.id,receipt.run);
           if(view&&view.ownerUuid===receipt.owner&&this.readIndex(view)?.note(receipt,receivedAt)===false)
             this.diag?.write?.({lane:'link',event:'contract-index-unavailable',msg:'Read pointer not persisted. Retaining live proof only.'});
         });
+      if(checkedOrder)this.repairForeignHold(checkedOrder,receivedAt);
       if(page?.journal.filter==='mine'||text.startsWith('MC_GUILD_STATUS '))this.prepareDeliveryLookup?.();
       if(page)this.contractRelease?.journal(page.journal,page.at,this.housingViewer());
       if(page&&bot&&this.housing?.engineering?.onSelfJournal){
@@ -3454,6 +3472,39 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     if(this.dataDir)return new ContractReadIndex(this.dataDir,this.goalCheckpointScope(),view.worldKey,view.ownerUuid);
   }
   private receiptReadGeneration?:number;
+  // Metadata is optional on earlier SDKs. Do nothing if its kind and start
+  // cannot be checked or the hold carries a non-text material/review proof.
+  private legacyHoldSince(goal:object){
+    if(!('blockerKind' in goal)||goal.blockerKind!=='other'||
+        ('materialHold' in goal&&goal.materialHold)||('recheckHold' in goal&&goal.recheckHold)||
+        !('blockedSince' in goal)||typeof goal.blockedSince!=='number'||!Number.isSafeInteger(goal.blockedSince)||goal.blockedSince<=0)return;
+    return goal.blockedSince;
+  }
+  // An older build could write an exam blocker over the receipt checkpoint of
+  // an unrelated order. Only reconcile that exact, unchanged, single hold on
+  // a fresh read. Never sign a milestone, touch a real shortage or dispatch work.
+  private pendingHoldRead?:{view:Viewer;slot:number;rev:number;scope:string;since:number;sent:number};
+  private repairForeignHold(scope:string,now:number){
+    const pending=this.pendingHoldRead;
+    if(!pending||pending.scope!==scope)return;
+    this.pendingHoldRead=undefined;
+    const here=this.housingViewer(),view=pending.view;
+    if(!here||here.connection!==view.connection||here.worldKey!==view.worldKey||here.revision!==view.revision||
+        here.ownerUuid!==view.ownerUuid||now<pending.sent||now-pending.sent>15000||this.shuttingDown)return;
+    const goal=this.goalTable().list.find(g=>g.slot===pending.slot);
+    if(!goal||goal.status!=='blocked'||goal.evidenceScope!==scope||goal.revision!==pending.rev||
+        this.legacyHoldSince(goal)!==pending.since||
+        !goal.blockerReason||foreignGuildEvidence(goal,goal.blockerReason)?.subject!=='shelter'||
+        !this.progressHere()?.canReconcileReceipt(goal,now))return;
+    const held=goal.plan.steps.filter(s=>s.blocker);
+    const next=goal.plan.steps.find(s=>s.state==='pending');
+    if(held.length!==1||next!==held[0]||!next?.blocker||next.blocker.reason!==goal.blockerReason||
+        next.blocker.blockedAt!==pending.since||next.verify||!next.judgment||
+        !/验收|交单|领奖回执|\bready\b/iu.test(next.judgment+' '+next.do))return;
+    this.setGoal({resume:goal.slot});
+    if(this.goalTable().list.some(g=>g.slot===pending.slot&&g.evidenceScope===scope&&g.status==='active'))
+      this.emit('minecraft.event','#'+goal.slot+' 已核对本人原单，仅解除误挂的小屋考试阻塞。验收步骤未勾选。小屋条件单看 guild.exam.status。',false,{trigger:'piggyback'});
+  }
   private readContractOnEntry(bot:Bot,view:Viewer){
     if(!this.dataDir||this.receiptReadGeneration===view.connection||!this.rpgProgress)return;
     const pointers=this.readIndex(view)?.load(Date.now());
@@ -3468,7 +3519,13 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         here.worldKey!==view.worldKey||this.shuttingDown||this.bridge?.bot!==bot||bot._client?.state!=='play'||
         this.combat?.active||this.executor?.attacking||!this.canReadAtSpawn(read.command.slice(1)))return;
       const fresh=match();
-      if(fresh?.slot===read.slot&&fresh.revision===read.revision&&fresh.command===read.command)bot.chat(read.command);
+      if(fresh?.slot!==read.slot||fresh.revision!==read.revision||fresh.command!==read.command)return;
+      const goal=this.goalTable().list.find(g=>g.slot===read.slot);
+      const since=goal&&this.legacyHoldSince(goal);
+      if(goal?.status==='blocked'&&goal.evidenceScope&&since&&goal.revision&&
+          foreignGuildEvidence(goal,goal.blockerReason)?.subject==='shelter')
+        this.pendingHoldRead={view,slot:goal.slot,scope:goal.evidenceScope,rev:goal.revision,since,sent:Date.now()};
+      bot.chat(read.command);
     },5000).catch(()=>this.diag?.write?.({lane:'link',event:'contract-read-unavailable',msg:'No fresh confirmation. No retry or submission.'}));
   }
   private async afterJournal(bot:Bot,start:Viewer|undefined){

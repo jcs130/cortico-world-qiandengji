@@ -6,7 +6,7 @@ import {ContractReadIndex} from '../integrations/qiandengji/engine/contract-read
 import {contractReceipt} from '../integrations/qiandengji/engine/contract-receipt.ts';
 import {MYMC_DEFAULTS} from '../integrations/qiandengji/config.ts';
 import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
-import {RpgProgress,attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
+import {RpgProgress,attemptScope,foreignGuildEvidence} from '../integrations/qiandengji/engine/rpg-progress.ts';
 import {TrialSearchState} from '../integrations/qiandengji/engine/trial-search.ts';
 import {QIANDENGJI_SERVER_QUERIES} from '../integrations/qiandengji/engine/server-query.ts';
 const world='minecraft:overworld',me='00000000-0000-4000-8000-000000000001',other='00000000-0000-4000-8000-000000000002';
@@ -485,4 +485,77 @@ it('limits receipt pointer lifetime, cardinality, trust and partition identity',
       expect(index.load(9200)).toEqual([]);
     }
   });
+});
+
+const otherWork='小屋安居考试仍 active、awaiting_structure，缺本人屋顶记录';
+function boundReview(){
+  const e=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const saved={...description,status:'blocked',realTime:new Date(1000).toISOString(),day:null,
+    blockedSince:9100,blockerReason:otherWork,blockerKind:'other',plan:{steps:[
+      {state:'pending',do:'现场验收',judgment:'阶段达标',blocker:{reason:otherWork,blockedAt:9100}},
+      {state:'pending',do:'另查通路',judgment:'现场确认'}]}};
+  const table={list:[saved]},view={connection:1,ownerUuid:me,worldKey:world,revision:2};
+  const {r,feed}=fixture();
+  e.goalTable=e.goals=()=>table;
+  e.rpgProgress=r;e.progressHere=()=>r;
+  e.housingViewer=()=>view;
+  e.emit=vi.fn();
+  e.pendingHoldRead={slot:1,view:{...view},scope,rev:3,since:9100,sent:9110};
+  return {e,saved,feed,view};
+}
+it('separates native task subjects before accepting a blocker, reopen or assessment',()=>{
+  const {e,saved}=boundReview(),before=structuredClone(saved);
+  for(const op of [
+    {block:{slot:1,reason:'小屋安居现场床已通过，但考试仍缺本人放置床记录'}},
+    {block:{slot:1,step:1,reason:otherWork}},{reopen:{slot:1,step:1,reason:otherWork}},
+    {milestone:{slot:1,step:1,judgment:otherWork}},{block:{slot:1,reason:'contract:tm_else 尚未交付'}}]){
+    const reject=vi.fn();
+    expect(e.setGoal(op,reject)).toContain('属于 tm_fixture');
+    expect(reject).toHaveBeenCalledOnce();
+    expect(saved).toEqual(before);
+  }
+});
+it('allows independent blockers, multi-part jobs, explicit dependencies and real trial waits',()=>{
+  for(const reason of ['未抵达工地，缺石砖','昨日小屋安居考试已完成，当前路线不通',
+      '小屋安居考试是本单要求的前置','小屋安居考试与 tm_fixture 为同一任务'])
+    expect(foreignGuildEvidence(description,reason)).toBeUndefined();
+  expect(foreignGuildEvidence({...description,plan:{steps:[{do:'通过小屋安居考试'}]}},otherWork)).toBeUndefined();
+  expect(foreignGuildEvidence({...description,evidenceScope:undefined},otherWork)).toBeUndefined();
+  expect(foreignGuildEvidence({...description,evidenceScope:'trial:'+scope.slice(9)},'队友尚未报到')).toBeUndefined();
+});
+it('repairs one stale, foreign exam hold only after fresh personal settlement, preserving every milestone',()=>{
+  const clock=vi.spyOn(Date,'now').mockReturnValue(9200);
+  try{
+    const {e,saved,feed}=boundReview();
+    feed(wire(past));
+    e.repairForeignHold(scope,9200);
+    expect(saved.status).toBe('active');
+    expect(saved.blockerReason).toBeNull();
+    expect(saved.plan.steps.map(s=>s.state)).toEqual(['pending','pending']);
+    expect(saved.evidenceScope).toBe(scope);
+    expect(saved.revision).toBe(3);
+    e.repairForeignHold(scope,9201);
+    expect(e.emit).toHaveBeenCalledOnce();
+    expect(e.setGoal({done:1})).toContain('done 不能代替 milestone');
+  }finally{clock.mockRestore();}
+});
+it('does not clear valid holds, paused tasks, missing proof, delayed or mismatched entry reads',()=>{
+  for(const mode of ['paused','material','subject','world','revision','missing','late','new-hold','multiple','route','local','review']){
+    const {e,saved,feed,view}=boundReview();
+    if(mode!=='missing')feed(wire(past));
+    if(mode==='paused')saved.status='paused';
+    if(mode==='material')saved.blockerKind='material_shortage';
+    if(mode==='subject')view.ownerUuid=other;
+    if(mode==='world')view.worldKey='minecraft:other';
+    if(mode==='revision')saved.revision++;
+    if(mode==='new-hold')saved.blockedSince++;
+    if(mode==='multiple')saved.plan.steps[1].blocker={reason:otherWork,blockedAt:9100};
+    if(mode==='route')Object.assign(saved.plan.steps[0],{verify:[{source:'path'}]});
+    if(mode==='review')Object.assign(saved,{recheckHold:true});
+    if(mode==='local')saved.blockerReason='现场缺电源';
+    const before=structuredClone(saved);
+    e.repairForeignHold(scope,mode==='late'?26000:9200);
+    expect(saved,mode).toEqual(before);
+    expect(e.emit,mode).not.toHaveBeenCalled();
+  }
 });
