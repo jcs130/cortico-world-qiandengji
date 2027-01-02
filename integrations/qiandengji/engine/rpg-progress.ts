@@ -183,6 +183,24 @@ function localTrialChecklist(goal:Goal){
   }
   return steps;
 }
+// A plan can have a local title and no bound run. A typed read / arrival
+// step still cannot attest a later room result, even when a previous run won.
+// Check only the registered step, never commands or labels in the reply.
+function dungeonCheckpointIssue(step:GoalCheckpoint){
+  const proof=step.judgment?.trim();
+  const read=proof==='server_read'&&/\bdungeon(?:\.|\s+)info\b/u.test(step.do);
+  const arrival=(proof==='reach'||proof==='reach_receipt')&&/\bdungeon(?:\.|\s+)travel\b/u.test(step.do);
+  if(!read&&!arrival)return;
+  // Leave combined objectives to the regular attempt and delivery checks.
+  if(/清场|清怪|清完|通关|击败|打通|击杀|领取|领奖|结算/u.test(step.do))return;
+  const result=step.claim.split(/[，,。！；;\n]/u).some(part=>{
+    if(/未|没有|没能|没清|不代表|不等于|不算|并非|不是|尚无|待确认|待核|能否|是否|若|如果|假如|模拟|举例|上次|上场|历史|前一场|[?？]/u.test(part))return false;
+    return /(?:已经?|刚刚?|全部)(?:完成)?(?:清场|通关|清完|击败|清理完|结算|领奖|领取奖励)|(?:通关|清场|结算|清理)完(?:成|毕)|(?:全场通关|全室清空|(?:剩余|余)怪\s*(?:为|[=:：])?\s*0(?!\d))/u.test(part);
+  });
+  if(!result)return;
+  return (read?'本步只登记地下城资料读数':'本步只登记传送或到达入口')+
+    '。请去掉清场、通关或领奖断言，按原步骤重填；战果在对应战斗步骤核对本场回执，查询或到场本身不能证明。';
+}
 // A dungeon run and a guild delivery have independent identities. Inspect
 // the registered step as well as the free-form claim, including older plans
 // whose title never mentioned a contract. An inquiry alone isn't a delivery.
@@ -1255,6 +1273,10 @@ export class RpgProgress {
   rejection(goal:Goal,action:'done'|'milestone',trial:Trial,milestone?:string,binding?:string,now=Date.now(),checkpoint?:GoalCheckpoint){
     const conflict=trialSaleConflict(goal,binding);
     if(conflict)return conflict;
+    if(action==='milestone'&&checkpoint){
+      const issue=dungeonCheckpointIssue(checkpoint);
+      if(issue)return issue;
+    }
     const draft=this.contractDraftNote(goal,now);
     if(draft)return draft;
     const kind=goalKind(goal,[binding??'',milestone??'',checkpoint?.do??'',checkpoint?.judgment??'',checkpoint?.claim??'']);
