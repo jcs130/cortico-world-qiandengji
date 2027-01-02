@@ -92,12 +92,14 @@ function isCompanionMode(action:string):boolean {
   return action==='follow'||action==='stay'||action==='sit';
 }
 
+const NATIVE_DIALOGUE_MS=120_000;
 type MaidWrite = {
   entry: MaidCommand;
   reply?: MaidReply;
   check?: ReturnType<typeof setTimeout>;
   checked?: boolean;
   chatScope?: string;
+  chatStartedAt?: number;
   chatOrigin?: {connection:number;owner:string;world:string};
   modeDispatch?: { scope: string; at: number };
   queueScope?: string;
@@ -2397,6 +2399,24 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     if (previous && (entry.order || previous.submission !== 'not_dispatched')) return this.maidSubmission(previous,undefined,true);
 
     if(entry.action==='chat'&&typeof native.text==='string'){
+      // A controller can still be processing this conversation when the model
+      // changes the wording or picks another ID. Do not send or reserve that
+      // second ID. Only the same native channel and current peer are busy.
+      const scope=this.dialogueScope(bot),now=Date.now();
+      for(const prior of this.maidWrites.values()){
+        if(prior.entry.action!=='chat' || !prior.entry.maidId || prior.entry.maidId!==entry.maidId
+          || prior.chatScope!==scope || prior.resolved || prior.reply?.ok===false
+          || (prior.submission!=='dispatching' && prior.submission!=='queued')
+          || prior.chatStartedAt===undefined)continue;
+        // The shorter server deadline schedules a read, not a new send.
+        // A lost reply can hold this lane for at most one native lifetime.
+        if(now<prior.chatStartedAt || now-prior.chatStartedAt>=NATIVE_DIALOGUE_MS)continue;
+        const operationId=prior.entry.requestId;
+        return {failed:true,text:'这位伙伴的上一条对话还没有明确结果，新消息未发送。不要换编号重发，可先继续自己的事。'
+            + '如需核对用 receipt 加原 companionId 和 operationId='+operationId+'。',
+          data:{status:'not_dispatched',reason:'companion_dialogue_pending',companionId:entry.maidId,
+            previousOperationId:operationId,sent:false,terminal:true,retryable:false,goalCompleted:false}};
+      }
       const hold=this.maids?.dialogueHold?.(entry.maidId);
       if(hold)return {failed:true,text:'这位伙伴上次对话未送达，控制端离线。本次未发送。先做其他事或联系在线同伴，勿重复召回或换号重发。',
         data:{status:'not_dispatched',reason:'controller_unavailable',previousOperationId:hold.operationId,
@@ -2478,6 +2498,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
       write.submission = 'dispatching';
       delete write.reason;
       write.chatScope=this.dialogueScope(bot);
+      write.chatStartedAt=Date.now();
       const world=readWorldIdentity(bot).key, owner=bot.player?.uuid??bot._client?.uuid;
       write.chatOrigin=world&&owner?{connection:this.connectionGeneration,owner,world}:undefined;
       let attempted=false;
@@ -2503,7 +2524,7 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         // A dropped push must not require a model-initiated receipt read.
         // The native conversation lifetime is 120s. A verified server expiry
         // can replace this fallback, never add another read.
-        if(!write.check)this.checkDialogueOnce(write,bot,port,120_000);
+        if(!write.check)this.checkDialogueOnce(write,bot,port,NATIVE_DIALOGUE_MS);
         const hint=bot===this.bridge?.bot&&this.cooperationIdentity()
           ?this.cooperationParty?.intent.companionChat(native.text,Date.now(),this.progressHere()?.cooperation()?.companionWitness!==undefined):undefined;
         return this.maidSubmission(write, { text: '已提交对话指令，尚未确认送达伙伴。'+(hint??'') });
