@@ -418,3 +418,15 @@ it('coalesces lighting reads, drops stale sends and limits only placement hints,
   expect(sent).toHaveLength(1);
   expect(engine.lightingCue(now)).toBeUndefined();
 });
+
+it('does not turn missing local grant state into a denial of a project or home',()=>{
+  const h=new Housing();
+  const steps=[{skill:'goto',at:[10,65,11]},{skill:'build',material:'redstone',anchors:[[10,65,12]]}] as SkillCall[];
+  const msg=h.admit(steps,viewer,design,when);
+  expect(msg).toContain('未受理');
+  expect(msg).toContain('缺凭证不等于被拒');
+  expect(msg).toContain('移动另下单');
+  expect(msg!.indexOf('guild market')).toBeLessThan(msg!.indexOf('housing.status'));
+  expect(h.current(viewer,when)).toBeUndefined();
+  expect(h.engineering.current(viewer,when)).toBeUndefined();
+});

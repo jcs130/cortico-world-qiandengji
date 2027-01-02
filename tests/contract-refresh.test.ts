@@ -529,3 +529,29 @@ it('only a new inspection of this nearby blocked site can surface a diagnosis wi
   state.status='paused';
   expect(engine.projectParked(item.sourceId,item.runId,world,seen+4)).toBe(true);
 });
+
+it('reconciles an earlier access hold only against a fresh grant for that exact attempt',()=>{
+  const {engine,goal,view}=fixture();
+  Object.assign(goal,{status:'blocked',blockedSince:seen,blockerReason:'缺少地块授权，已查 housing.status'});
+  const p={viewer:view,task:item.sourceId,run:item.runId,stage:2,at:seen+2,observed:seen+1};
+  engine.housing.engineering.site=p;
+  const before=structuredClone(goal);
+  const read=()=>engine.freshSiteCorrection(seen+10);
+  expect(read()).toContain('#3 fixture_lamp 第2阶段');
+  expect(read()).toContain('不代表验收通过');
+  expect(goal).toEqual(before);
+  expect(engine.queryServer).not.toHaveBeenCalled();
+  expect(engine.freshSiteCorrection(seen+90002)).toBeUndefined();
+  for(const edits of [{run:'other'},{observed:seen},{observed:seen+11},{viewer:{...view,revision:3}},
+    {viewer:{...view,worldKey:'minecraft:other'}},{viewer:{...view,ownerUuid:'other'}},
+    {viewer:{...view,connection:2}}]){
+    engine.housing.engineering.site={...p,...edits};
+    expect(read()).toBeUndefined();
+  }
+  engine.housing.engineering.site=p;
+  for(const edits of [{status:'paused'},{status:'active'},{evidenceScope:undefined},
+    {blockerReason:'缺木料'},{blockedSince:undefined},{blockedSince:seen+4}]){
+    engine.goalTable=()=>({list:[{...goal,...edits}]});
+    expect(read()).toBeUndefined();
+  }
+});

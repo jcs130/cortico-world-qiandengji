@@ -168,6 +168,13 @@ export const outlines = new Map(worldTools.flatMap(tool => {
   const useGuide = tool.name==='mc_goal' && revisionHint && !revisionSchema?.required?.includes('reason')
     && typeof planGuide==='string' && planGuide.length>0;
   const outline = deferToolParameters({ ...original, description: useGuide ? planGuide : description });
+  // The short-plan hint is owned by the loaded SDK. Keep just that line
+  // on the deferred object; exact keys and limits stay in the validator.
+  if (outline && tool.name === 'mc_goal') {
+    const aside = (outline.parameters as OutlineNode).properties?.aside;
+    const hint = goalSchema?.properties?.aside?.description;
+    if (aside?.type === 'object' && !aside.description && hint) aside.description = hint;
+  }
   // The native validator and exact help keep the complete nested schema. Show
   // optimistic concurrency and reset fields from the installed SDK even in
   // deferred presentation. Omitted optional properties must remain legal.

@@ -338,13 +338,14 @@ describe('query display before text pagination',()=>{
   const projector=(id:string)=>(query(id) as {presentReply?:Project}).presentReply;
   it('limits query projections to explicit reads and keeps shop, offers, stash and census displays distinct',()=>{
     expect(QIANDENGJI_SERVER_QUERIES.filter(q=>'presentReply' in q).map(q=>q.id).sort())
-      .toEqual(['dungeon.status','party.status','storage.find','storage.stash','trade.offers','trade.shop.list','trial.status']);
+      .toEqual(['dungeon.status','party.status','storage.find','storage.inventory','storage.stash','trade.offers','trade.shop.list','trial.status']);
     expect(typeof projector('trade.shop.list')).toBe('function');
     for (const id of ['trade.offers','storage.stash','trial.status']) {
       expect(projector('trade.shop.list')).not.toBe(projector(id));
     }
     expect(projector('trade.offers')).not.toBe(projector('trial.status'));
     expect(projector('storage.stash')).not.toBe(projector('trial.status'));
+    expect(projector('storage.stash')).not.toBe(projector('storage.inventory'));
     for(const id of ['dungeon.status','party.status'])expect(projector(id)).toBe(projector('trial.status'));
     const d={schemaVersion:1,active:true,recipient:'alice',activityType:'site_dungeon',commandRoot:'/mycli dungeon',
       id:'crypt',presentPlayers:1,presentMaidAgents:1,presentCount:2,attendance:2,requiredRooms:3,

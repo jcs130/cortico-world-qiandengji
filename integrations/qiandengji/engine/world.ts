@@ -7,7 +7,7 @@ import { ShelterExam, activeShelter, choices, examCue, record, review, roomId, r
 import { inspectShelter } from './shelter-plan.ts';
 import { QIANDENGJI_CAST_TOOL, invokeQiandengjiCast } from './cast-tool.ts';
 import { portableStorageMisuseNote } from './portable-storage.ts';
-import { stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival, stashTakeCommandIssue } from './storage-trade-query.ts';
+import { personalStashHelp, stashPage, stashWindowHint, stashWindowMisuse, stashTakeAdmission, stashTakeArrival, stashTakeCommandIssue } from './storage-trade-query.ts';
 import { ShopLocations } from './merchant-reads.ts';
 import { RecycleQuotes } from './recycle-quotes.ts';
 import { PendingPurchases, isShopOrder, shopRejection } from './pending-purchases.ts';
@@ -986,7 +986,8 @@ protected readonly trialSearch = new TrialSearchState();
     const quotas=!Object.keys(args).length ? this.goalTable().list.filter(g=>saleQuotaIssue(g)) : [];
     const invalid=quotas.length ? quotas.map(g=>'#'+g.slot).join('/')+' '+saleQuotaIssue(
       quotas.find(g=>g.evidenceScope?.startsWith('trial:'))??quotas[0]!) : undefined;
-    return [invalid,merchant,drafts,reminder,stale,receipt,restored,review].filter(Boolean).join('\n');
+    const grant=!Object.keys(args).length?this.freshSiteCorrection(Date.now()):undefined;
+    return [grant,invalid,merchant,drafts,reminder,stale,receipt,restored,review].filter(Boolean).join('\n');
   }
   protected extensionGoalScope(goal: {kind?:string|null;text:string;target?:string|null}){
     return this.villageOrders?.binding(goal,this.housingViewer(),Date.now())??this.progressHere()?.scope(goal,this.trialSearch.facts());
@@ -1013,6 +1014,19 @@ protected readonly trialSearch = new TrialSearchState();
     const fault=this.housing?.engineering?.deckFault?.(this.housingViewer(),now);
     if(fault?.task===task&&fault.run===run)return false;
     return this.repairLead(now)?.scope!==scope;
+  }
+  // A project grant can supersede a report of missing permission. It cannot
+  // authorize a particular write, undo a pause, or attest contract progress.
+  private freshSiteCorrection(now:number){
+    const view=this.housingViewer(),p=view&&this.housing?.engineering?.current?.(view,now);
+    if(!p||!view||!Number.isSafeInteger(p.observed)||p.observed>now)return;
+    const scope=attemptScope(view.worldKey,'contract',p.task,p.run);
+    const held=this.goalTable().list.filter(g=>g.status==='blocked'&&g.evidenceScope===scope&&
+      'blockedSince' in g&&typeof g.blockedSince==='number'&&g.blockedSince>0&&p.observed>g.blockedSince&&
+      /授权|施工权|地块权|地块许可|工地许可|承包凭证|施工凭证|地块凭证|housing\.status/iu.test(g.blockerReason??''));
+    if(!held.length)return;
+    return '[凭证更新] '+held.map(g=>'#'+g.slot).join('/')+' '+p.task+' 第'+p.stage+
+      '阶段已取得新承包凭证，旧缺授权说法待纠正。仅限承包区逐格核验，住宅与日志另核，不代表验收通过。';
   }
   private projectGoals(scope:string,now:number){
     return this.goalTable().list.filter(goal=>guildContractGoal(goal)&&
@@ -2176,6 +2190,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
         }
         return tool.handler(args,ctx);
       }};
+      if(tool.name==='mc_help')return {...tool,handler:async(args,ctx)=>{
+        const answer=Object.keys(args).length===1 && personalStashHelp(args.query);
+        if (!answer) return tool.handler(args,ctx);
+        ctx.signal?.throwIfAborted();
+        return {text:answer,data:{topic:'storage.stash',sent:false}};
+      }};
       if(tool.name==='mc_query_receipt')return {...tool,handler:async(args,ctx)=>{
         const out=await tool.handler(args,ctx);
         return typeof out==='string'?out:displayQuery(out);
@@ -3273,7 +3293,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const repair=!parked&&bot&&this.circuitRepair(sampledAt);
     const circuit=!parked&&!repair&&bot&&this.circuitReadout(sampledAt,false);
     const recovery=parked?undefined:this.housing?.engineering?.recovery?.(viewer,sampledAt);
-    const home=[repair,recovery&&circuit,parked??this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.lightingCue?.(sampledAt),this.housing?.brief(viewer)].filter(Boolean).join('\n');
+    const home=[this.freshSiteCorrection(sampledAt),repair,recovery&&circuit,parked??this.housing?.engineering?.brief(viewer),!recovery&&circuit,this.lightingCue?.(sampledAt),this.housing?.brief(viewer)].filter(Boolean).join('\n');
     const teamwork=this.coBuildHere()?.brief()??rpg?.coBuild(!!facts.parts?.some(p=>['goals','goal','ownBase','queue'].includes(p.key)&&/蓝图|共建|地基|施工/.test(p.text)));
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
     const preparedSkillWithoutRule=this.preparedRuleGap();

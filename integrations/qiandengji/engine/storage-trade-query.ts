@@ -43,6 +43,17 @@ function confusedRewardCommand(command: string): string | null {
     ? '未发送。查 storage.overview；若 pendingRewardEntries>0 且箱有空位，/mycli arena stash collect 可把待领物品转入个人箱，核对 MC_STASH_COLLECT。已入箱则按分类页查 storage.stash，再 /mycli arena stash take <全局槽> <数量> 并核对随身。'
     : null;
 }
+const transferHelp = '用 mc_query {"query":"storage.find","arguments":["物品ID"]} 只定位，按命中页查 storage.stash ["页码"] 核对物品名、附魔和全局箱槽。取 /mycli arena stash take <全局箱槽1–540> <所需数量1–64>，以回执和随身增量为准。存 /mycli arena stash putslot <随身槽0–35> <数量>，随身槽查 storage.inventory。';
+/** Static help, not a tab completion, authenticated balance or transfer. */
+export function personalStashHelp(query:unknown) {
+  if(typeof query!=='string' || !query.trim() || query.length>200) return;
+  const text=query.trim();
+  if(!/(?:个人箱|个人仓库|随身仓库|储物箱全局槽|\b(?:personal|arena)\s+stash\b|\/mycli\s+arena\s+stash\b|\bstorage\.(?:find|stash)\b)/iu.test(text)) return;
+  if(!/(?:取|存|找|查询|槽|\b(?:slot|take|putslot|put|withdraw|retrieve|find|search|lookup)\b)/iu.test(text)) return;
+  if(/(?:minepacks|ender.?chest|末影箱|地面箱|大背包|交易|回收|奖励|rewards?|sell|shop|collect)/iu.test(text)) return;
+  return '个人箱操作说明（未查询、未搬运） '+transferHelp;
+}
+
 export function stashTakeCommandIssue(command: string): string | null {
   const issue = confusedRewardCommand(command);
   if (issue) return issue;
@@ -255,8 +266,36 @@ export function inventoryBatchPreviews(playerUuid?: string): ServerQueryDefiniti
 // Keep the full receipt for the SDK and the ledger. In model text only,
 // name the columns once per page. Never infer local slots from row order.
 const itemColumns=['slot','id','count','displayName','enchantments'] as const;
+// Keep native records for every reader except the compact model view. Slots in
+// these tables have different origins; only the five lossless columns are shared.
+type StorageReply = Readonly<{text:string;textTruncated:boolean;data?:unknown;ok?:boolean;dataTruncated?:boolean}>;
+function itemTable(rows: readonly unknown[], start: number, end: number) {
+  const seen=new Set<number>(), items=[];
+  for (const row of rows) {
+    if (!object(row) || Object.keys(row).length!==itemColumns.length || !integer(row.slot,start)
+        || row.slot>end || seen.has(row.slot) || !integer(row.count,1)
+        || typeof row.id!=='string' || !itemId.test(row.id)
+        || (row.displayName!==null && typeof row.displayName!=='string')
+        || (row.enchantments!==null && typeof row.enchantments!=='string')) return;
+    seen.add(row.slot);
+    items.push(itemColumns.map(k=>row[k]));
+  }
+  return items;
+}
+
+function inventoryTable(reply: StorageReply) {
+  const d=reply.data;
+  if (reply.ok!==true || reply.textTruncated || reply.dataTruncated || !object(d)
+      || d.source!=='inventory' || d.slotConvention!=='Bukkit inventory 0–35'
+      || reply.text!=='MC_INVENTORY_SUMMARY slots=0-35' || d.complete!==true
+      || d.capacity!==36 || Object.hasOwn(d,'itemColumns') || !Array.isArray(d.items)
+      || d.items.length<3 || d.occupied!==d.items.length || d.freeSlots!==36-d.items.length) return;
+  const items=itemTable(d.items,0,35);
+  if (items) return {text:reply.text,data:{itemColumns:[...itemColumns],...d,items}};
+}
+
 // Older peers lack presentReply and continue to display the native receipt.
-function stashTable(reply: Readonly<{text:string;textTruncated:boolean;data?:unknown;ok?:boolean;dataTruncated?:boolean}>) {
+function stashTable(reply: StorageReply) {
   const d=reply.data;
   if (reply.ok!==true || reply.textTruncated || reply.dataTruncated || !object(d)
       || d.source!=='personal_stash' || d.scope!=='requested_page_only' || d.complete!==true
@@ -266,17 +305,8 @@ function stashTable(reply: Readonly<{text:string;textTruncated:boolean;data?:unk
   const end=d.page*54, start=end-53;
   if (reply.text!==`MC_STASH_SUMMARY occupied=${d.items.length}/54 page=${d.page} pages=10 capacity=540`
       || !Array.isArray(d.slotRange) || d.slotRange.length!==2 || d.slotRange[0]!==start || d.slotRange[1]!==end) return;
-  const seen=new Set<number>(), items=[];
-  for (const row of d.items) {
-    if (!object(row) || Object.keys(row).length!==itemColumns.length || !integer(row.slot,start)
-        || row.slot>end || seen.has(row.slot) || !integer(row.count,1)
-        || typeof row.id!=='string' || !itemId.test(row.id)
-        || (row.displayName!==null && typeof row.displayName!=='string')
-        || (row.enchantments!==null && typeof row.enchantments!=='string')) return;
-    seen.add(row.slot);
-    items.push(itemColumns.map(k=>row[k]));
-  }
-  return {text:reply.text,data:{itemColumns:[...itemColumns],...d,items}};
+  const items=itemTable(d.items,start,end);
+  if (items) return {text:reply.text,data:{itemColumns:[...itemColumns],...d,items}};
 }
 
 /** Text-only projection for the legacy burst of one event per personal-stash
@@ -304,9 +334,9 @@ export function sampledStashSlot(text:string, observedAt:string) {
 function storage(kind: 'inventory' | 'stash'): ServerQueryDefinition {
   const stash = kind === 'stash';
   return { id: `storage.${kind}`, maxReplyParts: stash ? 54 : 36,
-    ...(stash ? {presentReply:stashTable} : {}),
+    ...{presentReply: stash ? stashTable : inventoryTable},
     description: stash
-      ? '只读个人仓库一页，arguments:["1".."10"]；10页×54格，不是Minepacks大背包。保留全局箱槽1–540、实际物品与空格；其他页未读，不全量常驻。不会开窗、搬物或扣魔力。存入用身体命令 /mycli arena stash putslot <随身槽0–35> <数量>；取出用 stash take <全局箱槽> <数量>。'
+      ? '按物品先查 storage.find ["物品ID"]。命中后只读个人箱对应页 arguments:["1".."10"]，每页54格，仅代表本页。个人箱不是Minepacks大背包。取 /mycli arena stash take <全局箱槽1–540> <数量>；存 putslot <随身槽0–35> <数量>。'
       : '只读本人随身背包各个服务端槽位0–35，arguments:[]。不含盔甲/副手。另查个人箱 storage.overview 和 storage.stash；回收清单 chest 的槽号就是个人箱全局槽号。',
     argumentsSchema: stash ? pageArgs(10) : noArgs,
     command: args => stash ? page(args, 10) === null ? null : `/mycli arena stash list ${args[0]}`
@@ -326,7 +356,7 @@ function storage(kind: 'inventory' | 'stash'): ServerQueryDefinition {
       return { ok: true, data: { source: 'personal_stash', page: p, pages: 10, pageSize: 54, capacity: 540,
         occupiedOnPage: parts.length, freeSlotsOnPage: 54 - parts.length, slotRange: [start, end],
         items: parts, complete: true, scope: 'requested_page_only', pendingRewards: null,
-        note: '其他页与待入箱奖励未核实；开窗后才装入待领奖励。putslot自动跨页找空位；take使用本回执的全局箱槽。' } };
+        note: '其他页未核；开窗才装待领奖励。按ID先查 storage.find；取 /mycli arena stash take <全局箱槽> <数量>；putslot 跨页存。' } };
     } };
 }
 

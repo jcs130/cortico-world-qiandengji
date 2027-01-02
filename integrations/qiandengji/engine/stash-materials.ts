@@ -17,6 +17,11 @@ export function storeAdmission(command: string, reservations: () => readonly Res
   review?:()=>readonly {item:string;slot:number;carried:number}[]): string | null {
   const line = command.trim();
   const transfer = put.exec(line);
+  if (/^\/(?:agentfriend:)?mycli\s+(?:arena|试炼)\s+(?:stash|储物)\s+putslot(?:\s|$)/iu.test(line) &&
+      (!transfer || !/^\+?\d+$/.test(transfer[2]) || Number(transfer[2])>35 ||
+       Number(transfer[3])<1 || Number(transfer[3])>64)) {
+    return '未发送。putslot 是存入，参数仅为 storage.inventory 的随身槽 0–35 与数量 1–64。若要取出，先查 storage.stash 核对物品，再用 /mycli arena stash take <全局箱槽1–540> <数量1–64>。';
+  }
   if (transfer) {
     const active = reservations().filter(row => row.reserved > 0);
     let quantity = Number(transfer[3]);

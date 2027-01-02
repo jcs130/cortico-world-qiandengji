@@ -754,6 +754,75 @@ describe('bound signal and supplies from the private market receipt',()=>{
     g.submitted('/mycli guild abandon',now+6,viewer);
     expect(g.recentInspection(command,viewer,now+7)).toBeUndefined();
   });
+  it('coalesces the exact sent route for 12s before a grant, without fabricating owner evidence',()=>{
+    const h=new Housing(),g=h.engineering,cmd='/mycli guild engineering tm_demo';
+    expect(g.recentInspection(cmd,viewer,now)).toBeUndefined();
+    g.submitted(cmd,now,viewer);
+    const result=g.recentInspection(cmd,viewer,now+10);
+    expect(result).toMatchObject({data:{sent:false,status:'already_requested',requestedAt:now},feedback:{terminalNoRetry:true}});
+    expect(result!.text).not.toContain('本人承包工地');
+    expect(result!.text).toContain('engineering 和 market 同源');
+    expect(g.recentInspection('/mycli guild market tm_demo',viewer,now+20)?.data)
+      .toMatchObject({sent:false,status:'already_requested'});
+    expect(g.current(viewer,now+10)).toBeUndefined();
+    for(const v of [{...viewer,ownerUuid:'other'},{...viewer,connection:2},{...viewer,worldKey:'minecraft:other'},{...viewer,revision:3}])
+      expect(g.recentInspection(cmd,v,now+30)).toBeUndefined();
+    for(const other of [cmd+' accept',cmd+'2',cmd+' --force','/mycli guild verify','/mycli guild market tm_other'])
+      expect(g.recentInspection(other,viewer,now+40)).toBeUndefined();
+    expect(g.recentInspection(cmd,viewer,now-1)).toBeUndefined();
+    expect(g.recentInspection(cmd,viewer,now+11_999)?.data.sent).toBe(false);
+    expect(g.recentInspection(cmd,viewer,now+12_000)).toBeUndefined();
+    g.invalidate();
+    expect(g.recentInspection(cmd,viewer,now+100)).toBeUndefined();
+  });
+  it('compares attempts and views, not the object address of a repeated detail response',()=>{
+    const h=new Housing(),g=h.engineering,cmd='/mycli guild engineering tm_demo';
+    read(h);
+    g.submitted(cmd,now+1,viewer);
+    const packet=(seq:number,runId:string)=>g.observe(MARKET_CHANNEL,Buffer.from(JSON.stringify({...detail,
+      sequence:seq,observedAt:now+seq,construction:{...detail.construction,runId}})),viewer,now+seq);
+    packet(2,'run-12');
+    expect(g.recentInspection(cmd,viewer,now+3)).toMatchObject({
+      data:{status:'recent_read',stage:1,observedAt:now+2,sent:false},feedback:{terminalNoRetry:true}});
+    expect(g.current(viewer,now+3)?.at).toBe(now+2);
+    packet(4,'new-run');
+    expect(g.recentInspection(cmd,viewer,now+5)).toBeUndefined();
+    g.submitted(cmd,now+6,viewer);
+    g.submitted('/mycli guild verify',now+7,viewer);
+    expect(g.recentInspection(cmd,viewer,now+8)).toBeUndefined();
+  });
+  it('folds both spellings after the first detail, but leaves a changed stage and mutations alone',()=>{
+    const h=new Housing(),g=h.engineering,cmd='/mycli guild market tm_demo';
+    const alt='/mycli guild engineering tm_demo';
+    g.submitted(cmd,now,viewer);
+    expect(g.recentInspection(alt,viewer,now+1)?.data.status).toBe('already_requested');
+    g.observe(MARKET_CHANNEL,Buffer.from(JSON.stringify({...detail,observedAt:now+2})),viewer,now+2);
+    for(const alias of [cmd,alt,'/mycli  guild   engineering tm_demo']){
+      const r=g.recentInspection(alias,viewer,now+4);
+      expect(r?.data).toMatchObject({sent:false,task:'tm_demo',stage:1,observedAt:now+2});
+      expect(r?.text).toContain('[本人承包]');
+      expect(r?.feedback.terminalNoRetry).toBe(true);
+    }
+    expect(g.recentInspection(alt+' resume',viewer,now+5)).toBeUndefined();
+    expect(g.recentInspection(cmd+' claim',viewer,now+6)).toBeUndefined();
+    expect(g.recentInspection(alt,viewer,now+12_005)).toBeUndefined();
+    expect(g.current(viewer,now+90_002)).toBeUndefined();
+  });
+  it('lets an actual change inside the site invalidate both read spellings without granting credit',()=>{
+    const h=new Housing(),g=h.engineering,cmd='/mycli guild market tm_demo';
+    const alt='/mycli guild engineering tm_demo';
+    read(h);g.submitted(alt,now+1,viewer);
+    const change=(at:[number,number,number],ok:boolean)=>g.changed([{skill:'build',outcome:ok?'ok':'blocked',
+      observedEffect:{at,before:{target:null},changed:{target:true}}}],viewer,now+2);
+    change([-8,65,7],false);
+    change([110,65,7],true);
+    expect(g.recentInspection(cmd,viewer,now+3)?.data.sent).toBe(false);
+    change([-8,65,7],true);
+    for(const c of [cmd,alt])expect(g.recentInspection(c,viewer,now+4)).toBeUndefined();
+    expect(g.current(viewer,now+5)?.at).toBe(now);
+    g.submitted(cmd,now+6,viewer);
+    expect(g.recentInspection(alt,viewer,now+7)?.data.sent).toBe(false);
+  });
   it('reuses only exact short-lived owner detail, never changes the grant or suppresses a check',()=>{
     const h=new Housing(),g=h.engineering;read(h,site);
     const command='/mycli guild market tm_demo';
@@ -861,7 +930,7 @@ describe('remote engineering directions',()=>{
     expect(e.routeIssue({...move,at:[-4,0,11],groundY:true},away,now+34_100)).toBeTruthy();
     expect(e.recentInspection(cmd,away,now+33_000)).toMatchObject({data:{sent:false},feedback:{terminalNoRetry:true}});
     expect(e.recentInspection(cmd,away,now+46_000)).toBeUndefined();
-    expect(e.recentInspection('/mycli guild market tm_demo',away,now+30)).toBeUndefined();
+    expect(e.recentInspection('/mycli guild market tm_demo',away,now+30)?.feedback.code).toBe('foreign_engineering_site');
     expect(e.routeIssue(move,away,now+121_000)).toBeUndefined();
   });
   it('leaves unrelated, explicit same-world and local movements available',()=>{
