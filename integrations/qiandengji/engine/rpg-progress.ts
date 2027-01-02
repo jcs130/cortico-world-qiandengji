@@ -232,6 +232,30 @@ function goalKind(goal:Goal,claims:readonly string[]=[]):Kind|undefined{
   if(towerPractice(included))return 'trial';
 }
 
+// Native task labels are not interchangeable even when two chains both
+// involve placing blocks. Do not infer identity from a slot number, a generic
+// shortage, or an explanatory aside about another task.
+type BoundSlot=ContractGoal & {plan?:{steps:readonly {do:string;judgment?:string|null}[]}};
+function primaryShelterCheck(text:string){
+  const lead=text.trim().replace(/^(?:\d{4}[-/]\d\d[-/]\d\d\s*)?(?:\d\d:\d\d(?::\d\d)?\s*)?/u,'');
+  return /^(?:小屋安居(?:实操)?考试|公会(?:小屋安居|安居小屋)考试|(?:guild[.:])?exam[.:]shelter_basic\b)/iu.test(lead)||
+    /^(?:小屋安居|小屋考试).{0,40}(?:考试仍缺|awaiting_structure|本人放置)/u.test(lead);
+}
+export function foreignGuildEvidence(g:BoundSlot,text:unknown){
+  if(typeof text!=='string'||!g.evidenceScope||!/^contract:[a-f0-9]{64}$/u.test(g.evidenceScope)||!guildContractGoal(g))return;
+  const ids=(s:string)=>new Set(s.match(/\b(?:tm|db)_[a-z0-9_]+\b/gu));
+  const keys=ids([g.target,g.text].join(' '));
+  if(keys.size!==1)return;
+  const [own]=keys,mentioned=ids(text);
+  if(mentioned.has(own)||/作为(?:本单|原单|委托)前置|(?:本单|原单|本委托)(?:要求|依赖|需要)/u.test(text))return;
+  const definition=[g.text,g.target,...(g.plan?.steps??[]).flatMap(s=>[s.do,s.judgment])].join(' ');
+  if(primaryShelterCheck(text)&&!/小屋安居|小屋考试|安居小屋|shelter_basic|awaiting_structure|公会考试/u.test(definition))
+    return {key:own,subject:'shelter' as const,hint:'小屋安居考试与此委托分开。查 mc_query guild.exam.status，续考试原槽；没有原槽时单独登记，勿覆盖委托。'};
+  if(mentioned.size===1&&/^(?:本人|公会|当前|原单|委托|任务|\s)*(?:contract[:：])?(?:tm|db)_/iu.test(text)&&
+      !ids(definition).has([...mentioned][0]))
+    return {key:own,subject:'order' as const,hint:'这是另一张委托。查本人任务日志与 mc_goal，按完整编号找原槽。'};
+}
+
 // A string in a judgment can require a stronger check, never supply proof.
 // Re-read earlier judgments at closure so a restored self-assessment cannot
 // stand in for receiving a reward. Distinguish inquiries and negatives.
