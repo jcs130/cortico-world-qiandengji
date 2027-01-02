@@ -831,8 +831,12 @@ class EngineeringAccess {
   verificationIssue(command:string,viewer:Viewer|undefined,now=Date.now()){
     // Current-stage commands share proof across presentation flags. In
     // particular, a claim must not consume the scope of an unfinished check.
-    const op=/^\/mycli\s+guild\s+(verify|claim)(?:\s+--(?:verbose|json))*$/iu.exec(command.trim())?.[1]?.toLowerCase();
-    if(!op)return;
+    const match=/^\/mycli\s+guild\s+(verify|claim)(?:\s+([\w][\w.-]{0,95}))?(?:\s+--(?:verbose|json))*$/iu.exec(command.trim());
+    if(!match)return;
+    const op=match[1]!.toLowerCase(),task=match[2];
+    // An explicit task can share only its own bounded receipt. In particular,
+    // a stale project of the same name must not hold a new contract forever.
+    if(task&&this.context(viewer,now)?.task!==task)return;
     if(viewer && this.sentBy && same(viewer,this.sentBy) && this.pending(now))
       return op==='claim'?'验收已发起，尚未收到结果。本次未交付，先等原验收结果。':'已发起本场验收，等待原结果，不重复发包。';
     const p=this.evidenceContext(viewer,now);
@@ -1003,6 +1007,13 @@ class EngineeringAccess {
   current(viewer:Viewer|undefined,now:number){
     const p=this.site;
     if(p&&viewer&&same(p.viewer,viewer)&&now>=p.at&&now-p.at<90_000&&now-p.observed<90_000)return p;
+  }
+  // A private negative receipt can still identify a duplicate draft after
+  // verify invalidates the build grant. Do not return Project or renew site.
+  planningSite(viewer:Viewer|undefined,now:number) {
+    const p=this.context(viewer,now), check=this.check;
+    if(!p||!check?.sample||now<check.at||now-check.at>=90_000)return;
+    return {task:p.task,run:p.run,plot:{min:p.plot.min,max:p.plot.max},outputs:p.outputs};
   }
   brief(viewer:Viewer|undefined,now=Date.now()){
     const p=this.current(viewer,now);

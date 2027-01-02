@@ -1,4 +1,6 @@
 import { describe,expect,it } from 'vitest';
+import {attemptScope} from '../integrations/qiandengji/engine/rpg-progress.ts';
+import {QiandengjiEngine} from '../integrations/qiandengji/engine/world.ts';
 import { Housing, MARKET_CHANNEL } from '../integrations/qiandengji/engine/housing.ts';
 import type { SkillCall } from 'agent-mc-world/extension';
 
@@ -466,6 +468,72 @@ describe('bound signal and supplies from the private market receipt',()=>{
       {at:'-7,65,9',material:'PISTON',seenOff:true,seenOn:false,verified:false,reason:'missing_on'}]};
   const response={...signal,sequence:2,type:'MC_MARKET_CHECK',ready:false,reason:'missing_components',
     task:'tm_demo',runId:'run-12',step:1,subjectUuid:viewer.ownerUuid,evidence};
+  it('shares the flight and the negative receipt only with the exact engineering task, then allows real edits',()=>{
+    const h=new Housing(),e=h.engineering;
+    const verify='/mycli guild verify',named=verify+' tm_demo';
+    read(h,site);
+    expect(e.verificationIssue(named,viewer,now)).toBeUndefined();
+    e.submitted(named,now,viewer);
+    for(const command of [verify,named,named+' --verbose',named+' --json','/mycli guild claim tm_demo']){
+      expect(e.verificationIssue(command,viewer,now+100)).toContain('验收');
+    }
+    for(const command of [verify+' another',named+'_v2',named+' extra',named+' --force',verify+' --unknown'])
+      expect(e.verificationIssue(command,viewer,now+100)).toBeUndefined();
+    expect(e.verificationIssue(named,{...viewer,connection:2},now+100)).toBeUndefined();
+    expect(e.verificationIssue(named,viewer,now+12_000)).toBeUndefined();
+    read(h,response);
+    expect(e.current(viewer,now+1)).toBeUndefined();
+    expect(e.verificationIssue(named,viewer,now+2)).toContain('未重复验收');
+    expect(e.verificationIssue(named,viewer,now+44_000)).toContain('未重复验收');
+    expect(e.verificationIssue('/mycli guild claim tm_demo',viewer,now+4)).toContain('未交付');
+    expect(e.verificationIssue(named,viewer,now+600_000)).toBeUndefined();
+    const edit={skill:'build',outcome:'ok',observedEffect:{at:[-7,65,8] as const,before:{target:null},changed:{target:true}}};
+    e.changed([edit],viewer,now+45_000);
+    expect(e.verificationIssue(named,viewer,now+45_001)).toBeUndefined();
+    expect(e.planningSite(viewer,now+45_001)).toBeUndefined();
+    read(h,{...site,sequence:3,construction:{...site.construction,runId:'new-run'}});
+    expect(e.verificationIssue(named,viewer,now+45_002)).toBeUndefined();
+  });
+
+  it('links a structured circuit draft to one attested attempt after the grant expires, never grants or closes it',()=>{
+    const h=new Housing(),e=h.engineering;
+    read(h,site);e.submitted('/mycli guild verify tm_demo',now,viewer);
+    read(h,response);
+    const p=Object.create(QiandengjiEngine.prototype);
+    const owner={slot:2,revision:6,text:'在办的机关委托',evidenceScope:attemptScope(viewer.worldKey,'contract',site.id,site.construction.runId)};
+    const draft={slot:4,revision:1,text:'调试工地机关并验收，按冻结布局核对活塞通断并领取阶段奖励',plan:{steps:[
+      {state:'pending',do:'核对布局',verify:[{source:'position',region:{dimension:viewer.worldKey,min:[-11,64,7],max:[-6,67,10]}}]},
+      {do:'试拉开关',judgment:'实测两次通断'},
+      {do:'到工地验收并领取本阶段奖励',verify:[{source:'block',at:[-8,64,8],is:'stone_bricks'}]}
+    ]}};
+    const before=JSON.stringify([owner,draft]);
+    p.housingViewer=()=>viewer;
+    p.goalTable=()=>({list:[owner,draft]});
+    // Supply a clock only at the boundary of the actual engineering tracker.
+    p.housing={engineering:{current:()=>e.current(viewer,now+55_000),planningSite:()=>e.planningSite(viewer,now+55_000)}};
+    expect(e.current(viewer,now+55_000)).toBeUndefined();
+    let reference;
+    expect(p.extensionGoalAdmission(draft,[owner],undefined,(row:unknown)=>reference=row)).toContain('原槽 #2 v6');
+    expect(reference).toBe(owner);
+    expect(p.extensionGoalAdmission(draft,[owner],draft.slot)).toContain('原槽 #2');
+    expect(p.extensionGoalRejection(draft,'done')).toContain('未绑定');
+    expect(p.draftAdvice([owner,draft])).toContain('#4');
+    expect(p.draftAdvice([owner,draft])).toContain('#2 v6');
+    expect(JSON.stringify([owner,draft])).toBe(before);
+    expect(e.current(viewer,now+55_001)).toBeUndefined();
+    for(const change of [{connection:2},{worldKey:'minecraft:elsewhere'},{revision:2},{ownerUuid:signal.sessionId}])
+      expect(e.planningSite({...viewer,...change},now+60_000)).toBeUndefined();
+    expect(e.planningSite(viewer,now+90_000)).toBeUndefined();
+    read(h,{...response,sequence:3,ready:true,reason:'verified'});
+    expect(e.planningSite(viewer,now+1000)).toBeUndefined();
+  });
+  it('does not use a bare aggregate or pending check as a planning authority',()=>{
+    const h=new Housing(),e=h.engineering;
+    read(h,site);e.submitted('/mycli guild verify',now,viewer);
+    expect(e.planningSite(viewer,now+1)).toBeUndefined();
+    read(h,{...response,runId:undefined,subjectUuid:undefined});
+    expect(e.planningSite(viewer,now+2)).toBeUndefined();
+  });
   const checkFirst=(h:Housing,d:unknown=response,send=true)=>{
     if(send)h.engineering.submitted('/mycli guild verify',now-100,viewer);
     return h.engineering.observe(MARKET_CHANNEL,Buffer.from(JSON.stringify(d)),viewer,now);

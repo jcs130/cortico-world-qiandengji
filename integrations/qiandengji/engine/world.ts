@@ -969,7 +969,7 @@ protected readonly trialSearch = new TrialSearchState();
     // A site grant may have arrived while this precise goal was paused.
     // Reconcile committed state, never infer a resume from a requested edit.
     const restored=resuming&&this.resumeProjectRead(resuming.slot,Date.now());
-    const drafts=!Object.keys(args).length&&this.progressHere()?duplicateContractAdvice(this.goalTable().list):undefined;
+    const drafts=!Object.keys(args).length&&this.progressHere()?this.draftAdvice(this.goalTable().list):undefined;
     if(before&&activeShelter(card)){
       const linked=this.shelterGoals(card).find(g=>g.blueprint===key && before.get(g.slot)!==(g.revision??1));
       if(linked)this.roomPreview(key,'goal',linked.slot);
@@ -1212,10 +1212,26 @@ protected readonly trialSearch = new TrialSearchState();
   }
   private engineeringOwner(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]){
     const view=this.housingViewer();
-    const site=view&&this.housing?.engineering?.current?.(view,Date.now());
-    if(!view||!site?.outputs.size)return;
-    return matchingEngineeringSlot(goal,others,{min:site.plot.min,max:site.plot.max,
-      scope:attemptScope(view.worldKey,'contract',site.task,site.run)});
+    if(!view)return;
+    const engineering=this.housing?.engineering,now=Date.now();
+    const grant=engineering?.current?.(view,now);
+    const site=grant??engineering?.planningSite?.(view,now);
+    if(!site?.outputs.size)return;
+    return matchingEngineeringSlot(goal,others,{min:site.plot.min,max:site.plot.max,worldKey:view.worldKey,
+      outputs:site.outputs,diagnosticOnly:!grant,scope:attemptScope(view.worldKey,'contract',site.task,site.run)});
+  }
+  // Include older drafts with prior position checks. Never move their
+  // observations, delete their steps or treat them as proof of delivery.
+  private draftAdvice(goals:Parameters<typeof duplicateContractAdvice>[0]){
+    const existing=duplicateContractAdvice(goals);
+    if(existing)return existing;
+    if(goals.length<2||!goals.some(g=>g.evidenceScope?.startsWith('contract:')))return;
+    for(const draft of goals){
+      if(draft.evidenceScope||!draft.plan?.steps.length)continue;
+      const owner=this.engineeringOwner(draft,goals);
+      if(owner)return '工程原槽 #'+owner.slot+' v'+(owner.revision??1)+'，#'+draft.slot+
+        ' 是同场未绑定草稿。保留原验收条件，先核对草稿独有进展，确认重复再撤草稿，不算交付。';
+    }
   }
   protected extensionGoalAdmission(goal:ContractGoal,others:readonly (ContractGoal&{slot:number;revision?:number})[]=[],
       slot?:number, reviewExisting?:(owner:{slot:number;revision?:number})=>void){
@@ -3362,7 +3378,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const physical='readiness' in facts&&record(facts.readiness)?facts.readiness:undefined;
     const companionParts=[{key:'companions',text:present.length?'[伙伴当前观察；旧服务端采样不覆盖此项]\n'+present.join('\n')+'\n'+this.maids.brief():''}].filter(p=>p.text),
       parts=[{key:'rpgProgress',text:[rpg?.settlementHint?.(activePlans,sampledAt),this.deliveryCheck?.(sampledAt)?.hint,this.merchantLead?.(sampledAt)?.text,
-        !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(viewer,sampledAt,activePlans),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
+        !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(viewer,sampledAt,activePlans),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),this.draftAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
         {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings)+(camera?' '+camera:''):''},
