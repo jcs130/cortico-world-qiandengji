@@ -1,8 +1,51 @@
 type Gathering = { id: string; name: string; eventId: string; expiresAt: number; nextCommand: string };
 
+type PhotoViewer = {ownerUuid:string;worldKey:string;revision:number;connection:number};
+const photoBlocked = '上次相机回执为未就绪，冷却为零也未拍成。留影可选，先继续探路或原计划。只需本地画面可用 mc_photo，不计作服务端照片。改日或得知恢复时用 /mycli photo status 核实。';
+const photoCapture = /^\/mycli\s+photo\s+take(?:\s|$)/iu;
+
+function viewerKey(who: PhotoViewer | undefined, username: string | undefined) {
+  if (!who?.ownerUuid || !who.worldKey || !username || !Number.isSafeInteger(who.revision) || !Number.isSafeInteger(who.connection)) return;
+  return JSON.stringify([who.ownerUuid,who.worldKey,who.revision,who.connection,username]);
+}
+
 /** AgentCoach sends at most four active WorldEvents. Attendance is a separate server receipt. */
 export class AdventureGatherings {
   private readonly notices = new Map<string, Gathering>();
+  private unavailable?: {viewer:string;at:number;until:number};
+  /** Called only from the trusted feedback lane. A stopped old job alone says
+   * nothing about camera availability. Never infer success from a ready flag. */
+  photoFeedback(text:string, who:PhotoViewer|undefined, username:string|undefined, now=Date.now()) {
+    if(!text.startsWith('MC_PHOTO ')||text.length>8192)return;
+    const viewer=viewerKey(who,username);
+    if(!viewer)return;
+    let packet;
+    try {packet=JSON.parse(text.slice('MC_PHOTO '.length));}catch{return;}
+    if(!packet||packet.recipient!==username||typeof packet.status!=='string')return;
+    if(packet.ready===true) {
+      if(this.unavailable?.viewer===viewer)this.unavailable=undefined;
+      return;
+    }
+    if(packet.ready!==false||packet.cooldownSeconds!==0||
+      !['denied','stopped','unavailable','not_ready'].includes(packet.status))return;
+    // Replays cannot advance the deadline of an existing hold. Only the camera
+    // is affected. A fresh capability reading can reopen capture at any time.
+    if(this.cameraHint(who,username,now))return;
+    const event=this.current(now).find(v=>v.id==='qd-explorers-gather');
+    const ttl=event?Math.min(600_000,event.expiresAt-now):120_000;
+    this.unavailable={viewer,at:now,until:now+ttl};
+  }
+
+  cameraHint(who:PhotoViewer|undefined, username:string|undefined, now=Date.now()){
+    const h=this.unavailable;
+    return h && h.viewer===viewerKey(who,username) && now>=h.at && now<h.until ? photoBlocked : undefined;
+  }
+
+  admission(command:string, who:PhotoViewer|undefined, username:string|undefined, now=Date.now()){
+    if(!photoCapture.test(command.trim()))return;
+    const hint=this.cameraHint(who,username,now);
+    if(hint)return '未提交拍摄。'+hint;
+  }
   current(now = Date.now()) {
     for (const [id, notice] of this.notices) if (notice.expiresAt <= now) this.notices.delete(id);
     return Array.from(this.notices.values(), notice => ({...notice}));

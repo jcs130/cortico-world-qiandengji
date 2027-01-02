@@ -1842,8 +1842,12 @@ protected releaseMaidIdentity: (()=>void) | null = null;
     const extra=searching?'正在核对个人箱，等读数再采集，勿重复查。':origin;
     return {due,counts,hint:donationHint(due,counts)+(extra?' '+extra:'')};
   }
+  private unavailablePhoto(command:string) {
+    if(this.adventureGatherings && /\bphoto\b/iu.test(command))
+      return this.adventureGatherings.admission(command,this.housingViewer(),this.bridge?.bot?.username);
+  }
   protected extensionCommandAdmission(command: string) {
-    const inappropriate=this.merchantAdmission?.(command);
+    const inappropriate=this.unavailablePhoto?.(command)??this.merchantAdmission?.(command);
     if(inappropriate)return inappropriate;
     const claim=submissionRef(command);
     if(claim){
@@ -3265,6 +3269,9 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       }
     }
     this.occupiedSites?.observe(text, Date.now(), this.bridge?.bot?.username);
+    if (text.startsWith('MC_PHOTO ')) {
+      (this.adventureGatherings ??= new AdventureGatherings()).photoFeedback(text,this.housingViewer(),this.bridge?.bot?.username);
+    }
     if (text.startsWith('MC_COACH ')) {
       (this.adventureGatherings ??= new AdventureGatherings()).observe(text,this.bridge?.bot?.player?.uuid??this.bridge?.bot?._client?.uuid);
     }
@@ -3321,6 +3328,8 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
     const coBuild=home?{...teamwork,text:teamwork?home+'\n'+teamwork.text:home}:teamwork;
     const preparedSkillWithoutRule=this.preparedRuleGap();
     const gatherings=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.adventureGatherings?.current() ?? [];
+    const camera=gatherings.some(v=>v.id==='qd-explorers-gather')
+      ?this.adventureGatherings?.cameraHint(this.housingViewer(),this.bridge?.bot?.username):undefined;
     const occupiedRevisit=currentTrial.fresh && 'participant' in currentTrial && currentTrial.participant ? [] : this.occupiedSites.due();
     const companions=this.maids.decisionSummary(Date.now(),Array.isArray(observations)?observations as IdentityObservation[]:[],facts.decisionBoundary);
     const nameCounts=new Map<string,number>();
@@ -3346,7 +3355,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         !physical?.meal&&!physical?.commandBusy?this.rationCarry(sampledAt):undefined,history,this.contractRelease?.examHint?.(this.housingViewer()),this.villageOrders?.hint(viewer,sampledAt,activePlans),this.trialGearCue?.(),exam?this.shelterCue(exam):this.pendingShelterCue(),this.stations?.hint(this.housingViewer(),Date.now()),rpg?.examContinuity(rows,activePlans),rpg?.contractReminder?.(activePlans,Date.now(),()=>(this as unknown as GoalPort).portalLead?.('minecraft:the_nether')),duplicateContractAdvice(activePlans),this.cooperationParty?.intent.ruleHint(Date.now()),rpg?.trialCheckpointReminder?.(activePlans,currentTrial),
         rpg?.brief(rows,Date.now(),facts.idleWork?.goal?{goal:facts.idleWork.goal,goals:activePlans}:undefined,activePlans)].filter(Boolean).join('\n')},{key:'coBuild',text:coBuild?.text??''},{key:'currentTrial',text:'[当前试炼；历史成绩不能当作本次通关]\n'+JSON.stringify(companionFields(currentTrial))},
         {key:'nativeRpg',text:this.nativeRpg.brief()+(preparedSkillWithoutRule?'\n[战术待评估] 已准备 '+preparedSkillWithoutRule.spell+'，当前战术 v'+preparedSkillWithoutRule.tacticRevision+' 没有它的快决策施法规则。可读 skills.info 核对条件，再决定是否用 mc_combat_tactic 编排。':'')},
-        {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings):''},
+        {key:'adventureGatherings',text:gatherings.length?'[服务器集结公告；报名状态另查] '+JSON.stringify(gatherings)+(camera?' '+camera:''):''},
         ...(recovery?[{key:'projectRecovery',text:recovery}]:[]),
         {key:'occupiedSites',text:occupiedRevisit.length?'[待复查占用副本] '+occupiedRevisit.map(s=>{
           const at = new Date(s.observedAt).toISOString().slice(11,16);
@@ -3366,6 +3375,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
         ...(nearbyRelayResponse ? { nearbyRelayResponse } : {}),
         ...(preparedSkillWithoutRule?{preparedSkillWithoutRule}:{}),
         ...(gatherings.length?{adventureGatherings:gatherings}:{}),
+        ...(camera?{gatheringCamera:{lastReady:false,hint:camera}}:{}),
         ...(occupiedRevisit.length?{occupiedSiteRevisit:occupiedRevisit}:{}),
         ...(companions.length?{companionObservations:companionFields(companions)}:{})}}}:{}) };
   }
@@ -3857,6 +3867,7 @@ protected sendAutoCombatSpell(bot: Bot, spell: CombatSpell, ruleId?: string): bo
       if(held&&index>0&&steps.slice(0,index).some(s=>s.skill==='build'||s.skill==='use'))
         return '第 '+(index+1)+' 步验收或交付受阻，整单未执行，前面的施工和操作也未发生。先单独提交合法 build，待成功后再分开操作开关，全部复位后另单验收。'+held;
       const denied = command && (held
+        ??this.unavailablePhoto?.(command)
         ??this.merchantAdmission?.(command)
         ??(index===0?this.travelCycleIssue?.(command):null)??this.companionCommandIssue?.(command)??invitationAddressIssue(command,this.bridge?.bot?.username)
         ??this.villageOrders?.admission(command,this.housingViewer())
