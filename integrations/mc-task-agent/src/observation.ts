@@ -300,7 +300,9 @@ export function minecraftObservation(event: EventEnvelope, seenLessons?: Map<str
     if (mem?.protocol === 'agent-mc/player-memory/v1' && mem.localOnly === true && mem.historical === true
       && mem.currentWorldVerified === false && Array.isArray(mem.entries) && mem.entries.length > 0) {
       return { type: MEMORY, text: bound(event.text, 1000), trigger: 'piggyback',
-        meta: { gamePlayerMemory: mem } };
+        meta: { gamePlayerMemory: mem, ...(typeof event.meta?.gamePlayerMemorySubjectRef==='string'
+          && /^[a-f0-9]{32}$/u.test(event.meta.gamePlayerMemorySubjectRef)
+          ? {gamePlayerMemorySubjectRef:event.meta.gamePlayerMemorySubjectRef} : {}) } };
     }
     return null;
   }

@@ -1007,3 +1007,27 @@ it('blocks delivery aliases, including queued chat, when a fresh personal journa
     expect(r.guildClaimHold(me,world,time+1,item.sourceId,item.runId,2)).toBeUndefined();
   }
 });
+
+it('reviews the matching public title before a dated side activity without relabelling the trial',()=>{
+  const engine=new QiandengjiEngine({cfg:structuredClone(MYMC_DEFAULTS) as never}) as any;
+  const evidenceScope='trial:'+'e'.repeat(64);
+  const target='村庄收购单第三笔实际成交';
+  const rows=[
+    {target:target+'与随身补给',text:'核对村庄收购单第三笔的实际成交成果。原目标先保留。2026-09-11 08:01 随身补给已独立整理，存了皮革。'},
+    {target,text:'原目标：核对并补足村庄收购单第三笔；2026-09-11 08:02 已看报价。候选独立试验场地还缺材料。'},
+  ];
+  for(const row of rows){
+    const g={...row,evidenceScope},snapshot=structuredClone(g);
+    expect(saleQuotaIssue(g)).toContain('两种不同职业');
+    expect(engine.extensionGoalAdmission(g,[],1)).toContain('pause');
+    expect(engine.extensionGoalRejection(g,'done')).toContain('试炼');
+    expect(g).toEqual(snapshot);
+    for(const bad of [
+      {target:'村庄收购单第四笔'},{target:'contract:other'},{target:undefined},
+      {evidenceScope:'trial:invalid'},{evidenceScope:undefined},{evidenceScope:'contract:'+'e'.repeat(64)},
+      {text:'代办'+row.text},{text:'独立'+row.text},{text:row.text+' @friend'},
+      {text:row.text+' 另行卖出第三笔。'},{text:row.text+' 当前是个人交易。'},
+      {text:row.text.replace(/2026-09-11/,'昨天')},{text:row.text+' 朋友委托。'},
+    ])expect(saleQuotaIssue({...g,...bad})).toBeUndefined();
+  }
+});
