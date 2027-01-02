@@ -408,6 +408,32 @@ it('redirects a contradictory legacy story step to status only for its already a
  r.observe(journal([story,{sourceSystem:'contract',sourceId:'other',runId:'second',phase:'active'}]),'me',uuid,1300);
  expect(r.facts(none,1301).find(x=>x.kind==='main')?.next).toBe(story.nextCommand);
 });
+it('keeps room clears and prizes out of typed travel and information checkpoints on local goals',()=>{
+ const r=new RpgProgress();r.bind('minecraft:overworld');
+ const goal={text:'遗迹初访，按步骤尝试'};
+ const enter={do:'/mycli dungeon travel cave 前往集合点',judgment:'reach_receipt'};
+ const query={do:'查 dungeon.info cave 了解房间机制与奖励',judgment:'server_read'};
+ for(const step of [enter,{...enter,judgment:'reach'},query]){
+  for(const claim of ['第二室已清场，系统提示前往下一室','已经通关','奖励结算完成','本场余怪 0','领取奖励前已击败首领']){
+   const problem=r.rejection(goal,'milestone',none,claim,undefined,1000,{...step,claim});
+   expect(problem).toContain(step===query?'资料读数':'到达入口');
+  }
+  for(const claim of ['到达入口，尚未清场','资料显示可领奖，是否已通关待核','上次已清场，本次未确认','没有证据说明本场已清场','已到入口，当前为第二室']){
+   expect(r.rejection(goal,'milestone',none,claim,undefined,1000,{...step,claim})).toBeNull();
+  }
+ }
+});
+
+it('does not infer an arrival rule from an untrusted claim or convert a combined step into a travel gate',()=>{
+ const r=new RpgProgress();r.bind('minecraft:overworld');
+ const claim='已清场，路过 /mycli dungeon travel cave';
+ for(const [step,proof] of [['本层战斗','dungeon_status'],['读地图','server_read'],['核实路标','reach'],
+   ['dungeon travel cave 到达入口并清场','reach_receipt'],['dungeon.info cave','follow_up']]){
+  const checkpoint={do:step!,judgment:proof!,claim};
+  expect(r.rejection({text:'途中观察'},'milestone',none,claim,undefined,1100,checkpoint)).toBeNull();
+ }
+});
+
 const active={phase:'moving',active:true,participant:true,run:'one',participantRun:'one',stage:3,stages:3,
  remainingSeconds:800,remainingMobs:0,statusCommand:'/mycli dungeon status cave --json'};
 const ended={phase:'ended',active:false,participant:false,outcomeKnown:true,endedAt:1800,endReason:'completed',
