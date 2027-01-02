@@ -12,7 +12,7 @@ type TrialChecklistStep={do:string;judgment?:string|null;state?:string;blocker?:
 type Goal={kind?:string|null;text:string;target?:string|null;at?:number;revisionStartedAt?:number;restartAttempt?:boolean;
   evidenceScope?:string;plan?:{steps:readonly TrialChecklistStep[]}};
 type GoalFocus={goal:{slot:number;next:string};goals:readonly (Goal & {slot:number;status?:string;blockerReason?:string|null;evidenceScope?:string})[]};
-type ContractSlot=ContractGoal & {plan?:{steps:readonly {state?:string;judgment?:string|null;blocker?:unknown;dependsOn?:unknown}[]};slot:number;revision?:number;status?:string;blockerReason?:string|null;recheckHold?:boolean};
+type ContractSlot=ContractGoal & {plan?:{steps:readonly {do?:string;state?:string;verify?:unknown;judgment?:string|null;blocker?:unknown;dependsOn?:unknown}[]};slot:number;revision?:number;status?:string;blockerReason?:string|null;recheckHold?:boolean};
 const blockedSlot=(g:ContractSlot)=>g.status==='blocked'&&!g.recheckHold&&!g.restartAttempt&&!checkPortalBlock(g)&&
   /^contract:[a-f0-9]{64}$/u.test(g.evidenceScope??'')&&guildContractGoal(g);
 // After a cross-world death the sole revised slot may coexist with other
@@ -29,10 +29,27 @@ function portalReview(goals:readonly ContractSlot[]){
 }
 export type GoalCheckpoint={do:string;judgment:string|null;claim:string};
 const rewardReceiptSummary='已验收，奖励已记账待入箱，未核实箱格或取出。';
+// The receipt request is a question, never directly admissible as evidence.
+// Its answer must be derived from the bound order at the instant of registration.
+export const creditPrompt='仅核本人原单记账回执';
+function creditOnlyStep(action:string|undefined,criterion:string|null|undefined){
+  return criterion?.trim()==='领奖回执'&&/^(?:第?阶段\s*\d+\s*通过后)?领取奖励$/u.test(action?.trim()??'');
+}
+function pendingCredit(goal:ContractSlot){
+  const steps=goal.plan?.steps;
+  if(goal.status!=='active'||!steps||steps.some(s=>s.blocker||s.dependsOn))return;
+  const index=steps.findIndex(s=>s.state==='pending');
+  const step=steps[index];
+  if(!step||step.verify||!creditOnlyStep(step.do,step.judgment)||steps.slice(0,index).some(s=>s.state!=='verified'&&s.state!=='judged'))return;
+  if(!goal.evidenceScope)return;
+  const key=createHash('sha256').update(JSON.stringify([goal.evidenceScope,goal.slot,goal.revision,index])).digest('hex').slice(0,12);
+  return {slot:goal.slot,step:index+1,judgment:creditPrompt+' '+key};
+}
 // Only discard an entire, explicitly negative clause in the actor's account.
 // Do not strip substrings from claims, the registered step, or its criteria.
 function isRewardDisclaimer(clause:string):boolean {
-  const negative=clause.trim().match(/^(?:尚未|并未|还未|未|没有|无法|不能)(?:核实|确认|证明)?(.+)$/u);
+  if(/^(?:具体|实际)?(?:箱格|槽位|提取|取出|领取|入包|入箱)(?:仍|尚)?未(?:核实|核|确认)$/u.test(clause.trim()))return true;
+  const negative=clause.trim().match(/^(?:奖励)?(?:尚未|并未|还未|未|没有|无法|不能)(?:核实|确认|证明)?(.+)$/u);
   return !!negative&&negative[1]!.split(/或|和|、/u).every(part=>
     /^(?:本人|实际|具体)?(?:箱格|槽位|提取|取出|领取|领到|拿到|入包|入箱)$/u.test(part.trim()));
 }
@@ -50,8 +67,7 @@ function requiresPhysicalReward(text:string,checkpoint?:GoalCheckpoint):boolean 
     : claim;
   // Receiving the claim receipt is distinct from withdrawing its contents.
   // Only the plain workflow label can refer to a queue credit here.
-  const filing=credited&&/^领奖回执$/u.test(criterion.trim())&&
-    /^(?:第?阶段\s*\d+\s*通过后)?领取奖励$/u.test(checkpoint?.do.trim()??'');
+  const filing=credited&&creditOnlyStep(checkpoint?.do,criterion);
   if (physical.test(asserted)||/(?:领奖|领赏|到账)/u.test(asserted)||
       physical.test(criterion.replace(/领奖回执到账/gu,''))||
       (checkpoint&&!filing&&physical.test(checkpoint.do))) return true;
@@ -842,6 +858,15 @@ export class RpgProgress {
   canReconcileReceipt(goal:ContractGoal,now:number){
     return !!this.settlement(goal,goal.evidenceScope,now);
   }
+  // Narrow, read-only conversion. Keep the core's order, body and evidence
+  // checks intact. Neither the model nor a lookup pointer supplies the answer.
+  creditNote(goal:ContractSlot,step:unknown,question:string,now:number){
+    const request=pendingCredit(goal);
+    if(!request||request.step!==step||request.judgment!==question||!goal.evidenceScope)return;
+    const proof=this.settlement(goal,goal.evidenceScope,now);
+    if(!proof)return;
+    return proof.id+displayAttempt(proof.run,8)+' 本人原单已验收。'+rewardReceiptSummary;
+  }
   settlementHint(goals:readonly ContractSlot[],now:number){
     let stale:string|undefined;
     for(const goal of goals){
@@ -862,7 +887,9 @@ export class RpgProgress {
       const steps=goal.plan?.steps;
       const index=steps?.findIndex(s=>s.state==='pending')??-1;
       const step=steps?.[index];
-      const next=step?.judgment&&!step.blocker&&!steps?.some(s=>s.dependsOn)
+      const credit=pendingCredit(goal);
+      const next=credit?'仅登记记账回执，直接用 mc_goal '+JSON.stringify({milestone:credit}):
+        step?.judgment&&!step.blocker&&!steps?.some(s=>s.dependsOn)
         ? '按本人实证逐项登记 mc_goal milestone(slot='+goal.slot+',step='+(index+1)+',judgment)，本项：'+step.judgment.slice(0,58)
         : '核对原槽各项证据';
       return ref+proof.id+displayAttempt(proof.run,8)+
@@ -1270,6 +1297,7 @@ export class RpgProgress {
       if(steps)return steps.every(s=>(s.state==='judged'||s.state==='verified')&&!s.blocker)
         ? null : '整备清单尚有未核对或受阻的步骤。先核对背包、装备和技能，无需为此开启试炼。';
     }
+    if(checkpoint?.claim?.trim().startsWith(creditPrompt))return '该请求需要当前本人原单记账回执和对应待核步骤，未写入。';
     const text=action==='done'?goal.text:milestone??'';
     if(kind==='trial'&&action==='milestone'&&
       (checkpoint?[checkpoint.judgment,checkpoint.do,checkpoint.claim].some(assertsTrialReady):assertsTrialReady(text))){

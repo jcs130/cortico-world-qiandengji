@@ -559,3 +559,62 @@ it('does not clear valid holds, paused tasks, missing proof, delayed or mismatch
     expect(e.emit,mode).not.toHaveBeenCalled();
   }
 });
+
+it.each([live,past])('binds the credit-only question to its original pending step and answer ($type)',data=>{
+  const {r,feed}=fixture();
+  feed(wire(data));
+  const credit={do:'阶段2通过后领取奖励',judgment:'领奖回执',state:'pending'};
+  const pending={...description,status:'active',plan:{steps:[
+    {do:'本人交付',state:'judged'},credit,{do:'另验路线',state:'pending',verify:[{source:'path'}]},
+  ]}};
+  const frozen=structuredClone(pending);
+  const hint=r.settlementHint([pending],9200);
+  const cmd=JSON.parse(hint!.match(/mc_goal (\{"milestone":\{[^{}]+\}\})/u)![1]!).milestone;
+  expect(cmd).toMatchObject({slot:1,step:2});
+  const note=r.creditNote(pending,2,cmd.judgment,9200);
+  expect(note).toContain('已记账待入箱');
+  expect(note).toContain('未核实箱格或取出');
+  const check=(claim:string)=>r.rejection(pending,'milestone',trial,credit.do+' '+claim,scope,9200,{...credit,claim});
+  expect(check(note!)).toBeNull();
+  expect(check(cmd.judgment)).toBeTruthy();
+  expect(check('奖励已记账，具体箱格未核。')).toBeNull();
+  expect(check('奖励已记账，奖励尚未核实入箱或取出。')).toBeNull();
+  for(const claim of ['已记账，箱格未核但已经拿到','奖励已记账，已取出，箱格未核','奖励尚未核实入箱或取出，奖励已领取。'])expect(check(claim)).toBeTruthy();
+  expect(r.creditNote(pending,3,cmd.judgment,9200)).toBeUndefined();
+  expect(r.creditNote(pending,2,cmd.judgment,129000)).toBeUndefined();
+  expect(r.creditNote(pending,2,cmd.judgment+'已领',9200)).toBeUndefined();
+  for(const patch of [
+    {slot:2},{revision:4},{status:'blocked'},{status:'paused'},
+    {evidenceScope:attemptScope(world,'contract',id,other)},
+    ...[{blocker:{}},{verify:[{}]},{dependsOn:[1]},{do:'领取奖励后存入箱子'},{judgment:'亲自取出'},{state:'judged'}]
+      .map(mod=>({plan:{steps:[pending.plan.steps[0]!,{...credit,...mod}]}}))
+  ])expect(r.creditNote({...pending,...patch},2,cmd.judgment,9200)).toBeUndefined();
+  expect(pending).toEqual(frozen);
+});
+
+it('passes the server-derived credit through ordinary goal checks and never changes an independent step',()=>{
+  const {e,saved,feed}=boundReview();
+  feed(wire(past));
+  Object.assign(saved,{status:'active',blockerReason:null,blockedSince:null,blockerKind:null});
+  const credit={state:'pending',do:'领取奖励',judgment:'领奖回执'};
+  saved.plan.steps[0]=credit;
+  const before=structuredClone(saved),reject=vi.fn();
+  const clock=vi.spyOn(Date,'now').mockReturnValue(9200);
+  try{
+    const hint=e.rpgProgress.settlementHint([saved],9200);
+    const req=JSON.parse(hint.match(/mc_goal (\{"milestone":\{[^{}]+\}\})/u)[1]);
+    const copy=structuredClone(req);
+    e.setGoal({milestone:{...req.milestone,judgment:req.milestone.judgment+' ?'}},reject);
+    expect(reject).toHaveBeenCalledOnce();
+    expect(saved).toEqual(before);
+    if(!('goalConflict' in e))return;
+    const answer=e.setGoal(req);
+    expect(req).toEqual(copy);
+    expect(saved.plan.steps[0].state,answer).toBe('judged');
+    expect(JSON.stringify(saved.plan.steps[0])).toContain('已记账待入箱');
+    expect(JSON.stringify(saved.plan.steps[0])).not.toContain(req.milestone.judgment);
+    expect(saved.plan.steps[1]).toEqual(before.plan.steps[1]);
+    expect(saved.status).toBe('active');
+    expect(e.setGoal(req)).toContain('未写入');
+  }finally{clock.mockRestore();}
+});
