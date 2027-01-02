@@ -74,7 +74,7 @@ export function storeAdmission(command: string, reservations: () => readonly Res
  * receipts report a transfer delta with no destination slots, never a balance. */
 export class StashMaterials {
   private viewer?: Viewer;
-  private readonly pages = new Map<number, { checkedAt: number; stock: Stock[]; exam?:string }>();
+  private readonly pages = new Map<number, { checkedAt: number; stock: Stock[]; ordinary: Map<number,string>; exam?:string }>();
   private readonly deposits = new Map<string, number>();
   // Only locations. Matching a base ID is not proof the item is usable.
   private readonly locations=new Map<string,{checkedAt:number;pages:readonly number[]}>();
@@ -167,7 +167,7 @@ export class StashMaterials {
     const d = receipt.reply.data;
     if (!Number.isFinite(checkedAt) || checkedAt < receipt.sentAtMs || !object(d) || d.page !== page
       || d.source !== 'personal_stash' || d.complete !== true || !Array.isArray(d.items) || d.occupiedOnPage !== d.items.length) return;
-    const stock: Stock[] = [];
+    const stock: Stock[] = [], ordinary=new Map<number,string>();
     const slots = new Set<number>();
     for (const row of d.items) {
       if (!object(row) || typeof row.id !== 'string' || !/^minecraft:[a-z0-9_]+$/.test(row.id)
@@ -178,10 +178,11 @@ export class StashMaterials {
       // list of ordinary construction materials offered for withdrawal.
       if(row.displayName!=null||row.enchantments!=null||row.tier!=null||
         (this.locations.get(plainId(row.id))?.checkedAt??0)>checkedAt)continue;
+      ordinary.set(row.slot,plainId(row.id));
       stock.push({ item: plainId(row.id), count: row.count, checkedAt,
         source: `个人箱第${page}页 · /mycli arena stash take ${row.slot} <数量1–${Math.min(row.count, 64)}>` });
     }
-    this.pages.set(page, { checkedAt, stock, exam });
+    this.pages.set(page, { checkedAt, stock, ordinary, exam });
     return true;
   }
 
@@ -196,6 +197,18 @@ export class StashMaterials {
     }
     return [...this.pages.values()].flatMap(sample => sample.stock);
   }
+
+  // Keep the public stock contract unchanged. Only a complete page for
+  // this owner can associate a rejected withdrawal with a provision.
+  matchesSlot(view: Viewer, item: string, slot: number, now: number) {
+    if(!this.bind(view))return false;
+    const page=this.pages.get(Math.ceil(slot/54));
+    return !!page && now>=page.checkedAt && now-page.checkedAt<60_000 && page.ordinary.get(slot)===item;
+  }
+
+  // An attempted write or authoritative transfer invalidates any old lead
+  // even when its page has already expired. This does not refresh the cache.
+  unchangedSince(at: number) { return at>this.invalidatedAt; }
 
   hasPage(view: Viewer | undefined, page: number, now = Date.now()) {
     this.stock(view, now);
