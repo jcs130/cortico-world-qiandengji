@@ -135,6 +135,8 @@ test('compact model-facing schemas retain structural signatures, with exact SDK 
   assert.match(description('mc_goal'), /evidenceId only from this step’s receipt/);
   assert.doesNotMatch(description('mc_goal'), /evidenceId only [^.]*landmark/);
   assert.match(description('mc_voice'), /Not audience commentary, private chat or shout/);
+  assert.match(description('mc_voice'), /sent不代表听到.*status.*requestId.*禁换ID重播/);
+  assert.match(description('mc_bag'), /slots.*不传at.*storage.*at:.*历史记录不证明所有权或现存量.*mc_do.*use.*勿传open/);
   assert.match(description('mc_svc'), /No body lease/);
   assert.match(description('mc_tool_help'), /full:true returns the exact selected node in structured data/);
   assert.match(description('mc_blueprint_submit'), /mc_tool_help/);

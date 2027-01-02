@@ -67,6 +67,14 @@ const revisionHint = revisionSchema?.properties?.restartAttempt
   ? ' Verified new attempt only: revise same slot with target, restartAttempt:true and new plan. Progress resets.'
   : '';
 const discoveryDescriptions: Record<string, string> = {
+  // Reserve room for changing SDK contracts. Keep evidence boundaries and
+  // retry instructions here so a provider never cuts them off mid-sentence.
+  mc_bag: '只读，不动身体或队列。detail:"slots"查随身36格、手持与装备，不传at。item按名称筛选，requirements中required为总量、keep为预留。'
+    + '仅detail:"storage"可带at:[x,y,z]查上次箱内存量。detail:"camp"列营地，加camp名查上次设施和库存，可带item、offset。'
+    + '历史记录不证明所有权或现存量。现场开箱用mc_do steps:[{skill:"use",at:[x,y,z]}]，勿传open。windowSlot/pages仅用于detail:"book"。',
+  mc_voice: 'Nearby players only. Not audience commentary, private chat or shout. {}查可用性和模式。{action:"speak",text,requestId?}发一句。'
+    + '已认证的mcagent按服选音，限200 UTF-16单元，仅游戏。SVC本地合成≤30s。仅同步已确认的附近文字，禁改发公屏或私聊。'
+    + 'live-and-game同音频另排直播。分查game/nearbyText/broadcast，sent不代表听到。超时用{action:"status",requestId}查原单，结果不明禁换ID重播。',
   mc_goal: 'One op. {} lists slots. add:{text,plan:[{do,verify|judgment}],target?,kind?}, revise:{slot,expectedRevision,text,plan,reason' + (revisionSchema?.required?.includes('reason') ? '' : '?') + '}, milestone:{slot,step,judgment}, step from 1, judgment only. verify auto-advances. evidenceId only from this step’s receipt. '
     + 'Verify must directly establish its milestone result. If stuck, adapt, block:{slot,reason,step?} or pause:slot to defer. Recheck to resume:slot. '
     + 'done:slot after all milestones. Permanent cancellation only: drop:{slot,expectedRevision,reason}. mc_tool_help: reopen, anchorSign, project fields.' + revisionHint + gearHint,
