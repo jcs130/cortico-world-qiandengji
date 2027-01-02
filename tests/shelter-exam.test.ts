@@ -558,3 +558,68 @@ it('reads one background page before selection and ignores an old attempt termin
     expect(e.extensionMaterialStock()).toMatchObject([{source:expect.stringContaining('第2页')}]);
   }finally{e.serverQueries.reset('done');emit.mockRestore();vi.useRealTimers();}
 });
+
+const bedHere={x:20,y:63,z:10},bedOther={...bedHere,x:21};
+const firstCover={...bedHere,y:66},lastCover={...bedOther,y:66};
+const roofGap={policy:v2,reason:'roof_placement_unverified',ready:false,available:true,
+  checks:{bed:true,roof:true},placementProofs:{bed:true,roof:false},missingProofs:['roof_placement'],unchecked:[],
+  bedFoot:bedHere,bedHead:bedOther,footCover:firstCover,headCover:lastCover,
+  issue:{...firstCover,check:'roof',observed:'solid'},visualReview:{policy:v2,status:'roof_placement_unverified'}};
+const absent={policy:v2,ready:false,available:true,reason:'place_complete_bed',
+  checks:{bed:false,roof:false},missingProofs:['bed'],unchecked:['roof']};
+function placementFeed(s:ShelterExam,result:unknown,patch:Record<string,unknown>={},now=Date.now()){
+  s.observe(wire({...newRule,phase:'awaiting_structure',canSubmit:false,result,...patch}),player,'example',now);
+  const card=s.current(player,now);
+  return card&&examCue(card,now);
+}
+it('separates both physical columns from personal placement and only suggests an unverified inner cell',()=>{
+  const s=new ShelterExam();
+  const both=placementFeed(s,{...roofGap,reason:'bed_placement_unverified',visualReview:undefined,
+    placementProofs:{bed:false,roof:false},missingProofs:['roof_placement','bed_placement'],
+    issue:{...bedHere,check:'bed',observed:'bed'}});
+  expect(both).toContain('床、屋顶放置凭证');
+  expect(both).not.toContain('内侧');
+  const cue=placementFeed(s,roofGap);
+  expect(cue).toContain('缺本人屋顶放置凭证');
+  expect(cue).toContain('现场为空');
+  expect(cue).toContain('内侧 [20,65,10]');
+  expect(cue).toContain('勿叠放或拆屋');
+  expect(cue).not.toMatch(/20,66,10|21,65,10|已通过/);
+  expect(s.current(player)?.phase).toBe('active');
+  expect(placementFeed(s,{...roofGap,issue:{...roofGap.issue,...lastCover}})).toContain('[21,65,10]');
+  expect(placementFeed(s,{...roofGap,issue:{...roofGap.issue,y:65},footCover:{...firstCover,y:65}})).toContain('无加层余地');
+});
+it('requires consistent actor, attempt, policy, evidence and geometry before suggesting a cell',()=>{
+  for(const patch of [{actorUuid:visualProof.worldUuid},{runId:'another'},{policy:bed.policy},
+    {unchecked:['roof']},{checks:{bed:true,roof:false}},{missingProofs:['bed_placement']},{missingProofs:['roof_placement','roof_placement']},
+    {placementProofs:{roof:false}}, {worldKey:'other'}, {ready:true}, {headCover:{...lastCover,y:64}},
+    {bedHead:{...bedOther,z:9}},{issue:{...roofGap.issue,y:65}},{footCover:{...firstCover,x:0}},
+    {issue:{...roofGap.issue,observed:'air'}},{observedAt:current.startedAt-1},
+    {visualReview:{policy:v2,status:'ready'}}]){
+    const s=new ShelterExam();
+    const text=placementFeed(s,{...roofGap,...patch});
+    expect(text??'').not.toContain('内侧');
+    expect(s.current(player)?.gap).toBeUndefined();
+  }
+  expect(placementFeed(new ShelterExam(),roofGap,{subjectUuid:visualProof.worldUuid})).toBeUndefined();
+  const s=new ShelterExam();
+  placementFeed(s,roofGap);
+  expect(placementFeed(s,{...roofGap,visualReview:{policy:v2,status:'review_pending'}})).toContain('等待服务端');
+  expect(placementFeed(s,fileV2.result,fileV2)).toContain('证书已入档');
+  expect(placementFeed(s,roofGap)).not.toContain('内侧');
+});
+it('keeps only the last diagnosis off site and never refreshes its age or attaches it to another run or world',()=>{
+  const now=Date.now(),s=new ShelterExam();
+  placementFeed(s,roofGap,{},now);
+  const note=placementFeed(s,absent,{},now+2000);
+  expect(note).toContain('上次床旁还缺本人屋顶放置凭证');
+  expect(note).not.toContain('20,65,10');
+  expect(placementFeed(s,absent,{},now+590000)).toContain('上次床旁');
+  expect(placementFeed(s,absent,{},now+600001)).not.toContain('上次床旁');
+  placementFeed(s,roofGap,{},now+601000);
+  expect(placementFeed(s,absent,{runId:'two',startedAt:now+601100},now+602000)).not.toContain('上次床旁');
+  const t=new ShelterExam();
+  placementFeed(t,roofGap,{},now);
+  expect(t.current({...player,worldKey:'another'},now)).toBeUndefined();
+  expect(placementFeed(t,absent,{},now+5000)).not.toContain('上次床旁');
+});
