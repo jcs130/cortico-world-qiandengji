@@ -3274,7 +3274,7 @@
     },
     {
       "name": "mc_bag",
-      "description": "Read inventory now, or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, what is in your hand, and what armour you are wearing. Read-only and instant — it never moves you, never touches the world and never touches the work queue. Use detail:\"camp\" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock.… mc_tool_help",
+      "description": "只读，不动身体或队列。detail:\"slots\"查随身36格、手持与装备，不传at。item按名称筛选，requirements中required为总量、keep为预留。仅detail:\"storage\"可带at:[x,y,z]查上次箱内存量。detail:\"camp\"列营地，加camp名查上次设施和库存，可带item、offset。历史记录不证明所有权或现存量。现场开箱用mc_do steps:[{skill:\"use\",at:[x,y,z]}]，勿传open。windowSlot/pages仅用于detail:\"book\"。 mc_tool_help",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3490,7 +3490,7 @@
     },
     {
       "name": "mc_voice",
-      "description": "Optional speech to nearby Minecraft players, using the existing authenticated game connection. Uses standard SVC with a configured local artifact producer on SVC-only profiles, or the connected mcagent voice service. Not audience commentary, private chat or shout. {} shows availability and output mode. {action:\"speak\",text,requestId?} speaks one line. Server speech uses the server-selected voice, supports up to 200 UTF-16 units and is game-only. Artifact speech uses the configured audio producer (generated audio must also fit 30s).… mc_tool_help",
+      "description": "Nearby players only. Not audience commentary, private chat or shout. {}查可用性和模式。{action:\"speak\",text,requestId?}发一句。已认证的mcagent按服选音，限200 UTF-16单元，仅游戏。SVC本地合成≤30s。仅同步已确认的附近文字，禁改发公屏或私聊。live-and-game同音频另排直播。分查game/nearbyText/broadcast，sent不代表听到。超时用{action:\"status\",requestId}查原单，结果不明禁换ID重播。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
