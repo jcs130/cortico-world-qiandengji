@@ -1,19 +1,18 @@
 {
-  "version": "0.5.7-rc.160-preview.357",
-  "file": "agent-mc-world-0.5.7-rc.160-preview.357-21a4950b.tgz",
-  "sha256": "21a4950bdb364f19f8746969c345084201d8efda5c3e8a9fdbea283de7a67302",
+  "version": "0.5.7-rc.160-preview.360.joint.241",
+  "file": "agent-mc-world-0.5.7-rc.160-preview.360.joint.241-bc7e629a.tgz",
+  "sha256": "bc7e629a7fc12da6e69a1e8582998c846a48cc261265d5a7d1de85d596d4c3be",
   "repository": "https://github.com/jcs130/minecraft-ai-friend",
   "sourceDirectory": "packages/agent-mc-world",
-  "sourceCommit": "97a61cfd7284d765a904a026ab8a5fd9ac7cdcf5",
+  "sourceCommit": "bc41a921293cbd2756f88b580ab2bc62c29b027c",
   "integrationBranch": "main",
   "sourcePushed": true,
-  "channel": "github-prerelease",
-  "viewerIncluded": true,
+  "channel": "local-deployment-candidate",
+  "viewerIncluded": false,
   "viewer": {
-    "mode": "bundled",
-    "sourceSHA256": "28def67c20140aeafc5531982cba1e3d4f4cac8df92b5b70677487807388ab5b"
+    "mode": "external"
   },
   "registryPublished": false,
-  "assetUrl": "https://github.com/jcs130/minecraft-ai-friend/releases/download/agent-mc-world-v0.5.7-rc.160-preview.357/agent-mc-world-0.5.7-rc.160-preview.357.tgz",
-  "rebuildNote": "GitHub prerelease built from the recorded repository commit with the locked Viewer input."
+  "assetUrl": "file:vendor/agent-mc-world-0.5.7-rc.160-preview.360.joint.241-bc7e629a.tgz",
+  "rebuildNote": "Build the pinned source with pnpm run build:engine, then pnpm pack. Use separately supplied Viewer assets for Viewer checks."
 }
